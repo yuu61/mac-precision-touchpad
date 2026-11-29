@@ -4,8 +4,9 @@
 use super::common;
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_WRITTEN_LEN;
 
+use super::model::{completed, device, upper};
 use amtptp_usb_bt::bluetooth as core_;
-use common::dispatch::dispatch_internal_ioctl;
+use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use common::*;
 
 use amtptp_core::hid::common::{MAX_FINGERS, PTP_COLLECTION_WINDOWS};
@@ -246,10 +247,11 @@ fn replay_ioctl(r: &Rec) {
     } else {
         c_outlen
     };
-    let mut m = Mock::new();
-    let req = m.add_upper(Upper::with_output(outlen, 0xCC));
+    let mut m = device();
+    let req = upper(&mut m, outlen, 0xCC);
     dispatch_internal_ioctl(&mut m, &state, req, outlen, 0, code);
-    let (s, info) = m.uppers[req].completed.expect("completed");
+    let (s, info) = completed(&m, req).expect("completed");
+    let output = &m.fw.uppers[&req].output;
     assert_eq!(st(s), r.get("status"), "{}", r.case());
     let expected_info = if s == 0 && code == ioctl::IOCTL_HID_GET_REPORT_DESCRIPTOR {
         r.num("info") + REPORT_DESCRIPTOR_DELTA as i128
@@ -261,34 +263,24 @@ fn replay_ioctl(r: &Rec) {
     match (s, code) {
         (0, ioctl::IOCTL_HID_GET_DEVICE_ATTRIBUTES) => {
             expected[10..32].fill(0);
-            assert_eq!(m.uppers[req].buf, expected, "{}", r.case());
+            assert_eq!(*output, expected, "{}", r.case());
         }
         (0, ioctl::IOCTL_HID_GET_DEVICE_DESCRIPTOR) => {
-            assert_eq!(
-                &m.uppers[req].buf[..9],
-                &core_::HID_DESCRIPTOR,
-                "{}",
-                r.case()
-            );
+            assert_eq!(&output[..9], &core_::HID_DESCRIPTOR, "{}", r.case());
             expected[7..9].copy_from_slice(&(core_::REPORT_DESCRIPTOR.len() as u16).to_le_bytes());
-            assert_eq!(m.uppers[req].buf, expected, "{}", r.case());
+            assert_eq!(*output, expected, "{}", r.case());
         }
         (0, ioctl::IOCTL_HID_GET_REPORT_DESCRIPTOR) => {
             let n = core_::REPORT_DESCRIPTOR.len();
+            assert_eq!(&output[..n], &core_::REPORT_DESCRIPTOR, "{}", r.case());
             assert_eq!(
-                &m.uppers[req].buf[..n],
-                &core_::REPORT_DESCRIPTOR,
-                "{}",
-                r.case()
-            );
-            assert_eq!(
-                to_legacy_c(&m.uppers[req].buf[..n]),
+                to_legacy_c(&output[..n]),
                 expected[..C_REPORT_DESCRIPTOR_LEN],
                 "{}",
                 r.case()
             );
             assert!(
-                m.uppers[req].buf[n..].iter().all(|&b| b == 0xCC)
+                output[n..].iter().all(|&b| b == 0xCC)
                     && expected[C_REPORT_DESCRIPTOR_LEN..]
                         .iter()
                         .all(|&b| b == 0xCC),
@@ -297,10 +289,10 @@ fn replay_ioctl(r: &Rec) {
             );
         }
         (_, ioctl::IOCTL_HID_GET_REPORT_DESCRIPTOR) if outlen != c_outlen => {
-            assert!(m.uppers[req].buf.iter().all(|&b| b == 0xCC), "{}", r.case());
+            assert!(output.iter().all(|&b| b == 0xCC), "{}", r.case());
         }
         _ => {
-            assert_eq!(m.uppers[req].buf, expected, "{}", r.case());
+            assert_eq!(*output, expected, "{}", r.case());
         }
     }
     let expected_ev: Vec<String> = events(r)
@@ -314,7 +306,12 @@ fn replay_ioctl(r: &Rec) {
             }
         })
         .collect();
-    assert_eq!(m.ev, expected_ev, "{}", r.case());
+    assert_eq!(
+        port_calls(&m.fw.calls),
+        c_calls(&expected_ev),
+        "{}",
+        r.case()
+    );
     assert_eq!(
         state.snapshot(),
         parse_state(r.get("st_in")),

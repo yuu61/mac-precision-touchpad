@@ -8,40 +8,23 @@ use core::ffi::c_void;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
-use amtptp_usb_bt::bluetooth::{
-    CompletionQueue, ContactTracker, DeviceState, NtStatus, ReadTicket, ReadTracker,
-};
+use amtptp_core::hid::pipeline::ReadPipeline;
+use amtptp_usb_bt::bluetooth::DeviceState;
 
 use wdf_support::declare_context_type;
-use wdf_support::handle::{ContextPtr, WdfHandle};
+use wdf_support::handle::WdfHandle;
+use wdf_support::pipeline::{LowerReadContext, LowerReadType, RequestHandle};
 use wdf_support::sync::SpinLocked;
 use wdk_sys::{
     _DEVICE_OBJECT, PDEVICE_OBJECT, WDFDEVICE, WDFDEVICE__, WDFIOTARGET, WDFIOTARGET__,
-    WDFLOOKASIDE, WDFLOOKASIDE__, WDFMEMORY__, WDFQUEUE, WDFQUEUE__, WDFREQUEST__, WDFTIMER,
-    WDFTIMER__, WDFWORKITEM, WDFWORKITEM__,
+    WDFLOOKASIDE, WDFLOOKASIDE__, WDFQUEUE, WDFQUEUE__, WDFREQUEST__, WDFTIMER, WDFTIMER__,
+    WDFWORKITEM, WDFWORKITEM__,
 };
 
-/// A lower read (an `IRP_MJ_READ` of the data source) as the read tracker stores it.
-pub(crate) type LowerRead = WdfHandle<WDFREQUEST__>;
-/// An upper `IOCTL_HID_READ_REPORT` queued for serialized completion outside the spinlock.
-pub(crate) type QueuedCompletion = (WdfHandle<WDFREQUEST__>, NtStatus);
-
-/// Serialized lower-read tracking, contact liftoff tracking, and FIFO upper-read completion state.
-pub(crate) struct InputPipeline {
-    pub(crate) reads: ReadTracker<LowerRead>,
-    pub(crate) contacts: ContactTracker,
-    pub(crate) completions: CompletionQueue<QueuedCompletion>,
-}
-
-impl InputPipeline {
-    pub(crate) const fn new() -> Self {
-        Self {
-            reads: ReadTracker::new(),
-            contacts: ContactTracker::new(),
-            completions: CompletionQueue::new(),
-        }
-    }
-}
+/// The state behind the pipeline lock: the lower reads (`IRP_MJ_READ`s of the data source) in
+/// flight, the contacts the host last saw and the serialized upper completions. Both kinds of
+/// request are held as raw handles, so nothing inside the lock can complete an upper `READ_REPORT`.
+pub(crate) type BtPipeline = ReadPipeline<RequestHandle, RequestHandle>;
 
 /// Longest string kept from the data source, in UTF-16 units (HID strings hold at most 126).
 pub(crate) const MAX_STRING_UNITS: usize = 127;
@@ -143,7 +126,7 @@ pub(crate) struct DeviceContext {
     /// `HidTransportRecoveryWorkItem`: re-issues a lower read at `PASSIVE_LEVEL`.
     hid_transport_recovery_work_item: AtomicPtr<WDFWORKITEM__>,
     /// Lower-read epoch, contact tracker, and upper-completion queue under one spinlock.
-    pub(crate) pipeline: SpinLocked<InputPipeline>,
+    pub(crate) pipeline: SpinLocked<BtPipeline>,
     /// The data source's strings (not in C). The spin lock is created in `create_device`.
     pub(crate) strings: SpinLocked<SourceStrings>,
     /// The link the interface notification found, for the source work item (not in C). The spin
@@ -173,7 +156,7 @@ impl DeviceContext {
             source_state: AtomicU8::new(SourceState::Closed as u8),
             hid_transport_recovery_timer: AtomicPtr::new(null_mut()),
             hid_transport_recovery_work_item: AtomicPtr::new(null_mut()),
-            pipeline: SpinLocked::new(InputPipeline::new()),
+            pipeline: SpinLocked::new(ReadPipeline::new()),
             strings: SpinLocked::new(SourceStrings::UNKNOWN),
             pending_link: SpinLocked::new(PendingLink {
                 units: [0; MAX_LINK_UNITS],
@@ -324,16 +307,10 @@ pub(crate) struct QueueContext {
 
 declare_context_type!(pub(crate) QueueContext, QUEUE_CONTEXT_TYPE_INFO, queue_get_context, name = "QUEUE_CONTEXT");
 
-/// `WORKER_REQUEST_CONTEXT` (Device.h:65-70), attached to every lower `IOCTL_HID_READ_REPORT`
-/// request; its address is also the completion routine's context (Input.c:100).
-pub(crate) struct WorkerRequestContext {
-    /// `DeviceContext`: back pointer to the device context (the request is a child of the device).
-    pub(crate) device_context: ContextPtr<DeviceContext>,
-    /// `RequestMemory`: the lookaside buffer formatted as the request's output buffer.
-    pub(crate) request_memory: WdfHandle<WDFMEMORY__>,
-    /// The read's ticket (not in C): `None` until it is registered, written right before the send.
-    pub(crate) ticket: Option<ReadTicket>,
-}
+/// `WORKER_REQUEST_CONTEXT` (Device.h:65-70), attached to every lower read; its address is also the
+/// completion routine's context (Input.c:100). It holds the device context, the lookaside buffer
+/// formatted as the read's output (`RequestMemory`) and the read's ticket (not in C).
+pub(crate) type WorkerRequestContext = LowerReadContext<DeviceContext>;
 
 declare_context_type!(
     pub(crate) WorkerRequestContext,
@@ -341,3 +318,12 @@ declare_context_type!(
     worker_request_get_context,
     name = "WORKER_REQUEST_CONTEXT"
 );
+
+/// What creates, arms and sends the device's lower reads.
+// SAFETY: the static and the getter that the `declare_context_type!` above generated.
+pub(crate) static LOWER_READS: LowerReadType<DeviceContext> = unsafe {
+    LowerReadType::new(
+        &WORKER_REQUEST_CONTEXT_TYPE_INFO,
+        worker_request_get_context::<WDFREQUEST__>,
+    )
+};

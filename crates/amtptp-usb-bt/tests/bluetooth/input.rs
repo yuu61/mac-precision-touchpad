@@ -1,18 +1,29 @@
 //! Replays `fixtures/input_bt.txt` and `fixtures/input_usb.txt`: the lower-read completion
 //! (`PtpFilterInputRequestCompletionCallback`) on every edge and pseudo-random packet.
 //!
+//! Each record runs the scenario of the fixtures (README 3) on the recording framework model: at most
+//! one parked upper read, one lower read issued by the driver's own `issue_lower_read`, and its
+//! completion through the driver's completion routine (`lower_read_completed`). The framework calls of
+//! the completion are compared, in order, with the ones C made (`common::calls`).
+//!
 //! Every record completes successfully (C never read the status). Two P3 fixes change the outcome of
 //! some records, which are checked against the outcome the port defines and counted separately:
 //! `Information` above the 1024-byte buffer (HF-B29) and a first byte that is not the transport's
 //! multitouch report ID (HF-B8).
+//!
+//! No record has `Information` equal to the padded report length (140), so none is decoded as a padded
+//! report of the data source; `power.rs` covers those.
 
 use super::common;
 
+use super::model::{complete_read, completed, device, read_buffer, upper};
+use amtptp_core::hid::pipeline::Issued;
+use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
+use amtptp_usb_bt::bluetooth::io::{LowerRead, issue_lower_read};
 use amtptp_usb_bt::bluetooth::{
     Bcm5974Param, DeviceSnapshot, DeviceState, HID_VID_APPLE_USB, REPORT_BUFFER_SIZE,
     STATUS_SUCCESS, multitouch_report_id,
 };
-use common::pipeline::complete_lower_read;
 use common::*;
 
 use amtptp_core::hid::common::MAX_FINGERS;
@@ -98,24 +109,30 @@ struct Outcome {
 
 fn run(r: &Rec, snap: &DeviceSnapshot, tail: u8) -> Outcome {
     let state = DeviceState::with(snap);
-    let mut m = Mock::new();
-    m.counter = r.num("freq") as i64;
-    let packet = r.bytes("in");
-    m.lower_buf = vec![tail; 1024];
-    m.lower_buf[..packet.len()].copy_from_slice(&packet);
-    if r.get("upper") != "none" {
-        let req = m.add_upper(Upper::with_output(r.num("upper") as usize, 0xEE));
-        m.read_queue.push_back(req);
-    }
+    let mut m = device();
+    m.fw.counter = r.num("freq") as i64;
+    let request = (r.get("upper") != "none").then(|| {
+        let request = upper(&mut m, r.num("upper") as usize, 0xEE);
+        m.fw.parked.push_back(request);
+        request
+    });
+    assert_eq!(
+        issue_lower_read(&mut m, &state),
+        LowerRead::Issued(Issued::Sent),
+        "{}",
+        r.case()
+    );
+    let _issue = m.take_calls();
     let information = usize::try_from(r.num("rinfo")).expect("64-bit ULONG_PTR");
-    let ticket = sent_read(&mut m, 0);
-    complete_lower_read(&mut m, &state, 0, (), ticket, STATUS_SUCCESS, information);
-    let (completed, buf) = match m.uppers.first() {
-        Some(u) => (u.completed, u.buf.clone()),
+    assert_ne!(information, PADDED_REPORT_LEN, "{}", r.case());
+    let buffer = read_buffer(&r.bytes("in"), tail);
+    let _completion = complete_read(&mut m, &state, 1, STATUS_SUCCESS, information, &buffer);
+    let (completed, buf) = match request {
+        Some(request) => (completed(&m, request), m.fw.uppers[&request].output.clone()),
         None => (None, Vec::new()),
     };
     Outcome {
-        ev: m.ev,
+        ev: port_calls(&m.fw.calls),
         completed,
         buf,
         state: state.snapshot(),
@@ -210,9 +227,6 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
             ev_for_act(act)
         } else if r.get("kind") == "edge" {
             events(r)
-                .into_iter()
-                .map(|event| event.replace("freq_ptr=nonnull", "freq_ptr=null"))
-                .collect()
         } else {
             ev_for_act(act)
         };
@@ -220,7 +234,7 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
             "outmem_fail" | "copy_fail" => with_b9_completion(c_ev),
             _ => c_ev,
         };
-        assert_eq!(a.ev, expected_ev, "{}", r.case());
+        assert_eq!(a.ev, c_calls(&expected_ev), "{}", r.case());
 
         // Upper request outcome.
         match act {
@@ -318,18 +332,25 @@ fn lower_read_scan_time_uses_counter_instead_of_frequency() {
     let mut snap = started(0x004C, 4);
     snap.qpc_frequency = 24_000_000;
     let state = DeviceState::with(&snap);
-    let mut m = Mock::new();
-    m.lower_buf = vec![0x31, 0, 0, 0];
-    for (counter, expected) in [(100_000, 0_u16), (102_400, 1), (716_800, 257)] {
-        m.counter = counter;
-        let req = m.add_upper(Upper::with_output(PTP_REPORT_LEN, 0xEE));
-        m.read_queue.push_back(req);
-        let ticket = sent_read(&mut m, 0);
-        complete_lower_read(&mut m, &state, 0, (), ticket, STATUS_SUCCESS, 4);
-        assert_eq!(m.uppers[req].completed, Some((0, PTP_REPORT_LEN)));
+    let mut m = device();
+    let buffer = read_buffer(&[0x31, 0, 0, 0], 0);
+    for (read, (counter, expected)) in [(100_000, 0_u16), (102_400, 1), (716_800, 257)]
+        .into_iter()
+        .enumerate()
+    {
+        m.fw.counter = counter;
+        let req = upper(&mut m, PTP_REPORT_LEN, 0xEE);
+        m.fw.parked.push_back(req);
+        assert_eq!(
+            issue_lower_read(&mut m, &state),
+            LowerRead::Issued(Issued::Sent)
+        );
+        let _completion =
+            complete_read(&mut m, &state, read as u32 + 1, STATUS_SUCCESS, 4, &buffer);
+        assert_eq!(completed(&m, req), Some((0, PTP_REPORT_LEN)));
         let offset = PTP_REPORT_SCAN_TIME_OFFSET;
         assert_eq!(
-            m.uppers[req].buf[offset..offset + 2],
+            m.fw.uppers[&req].output[offset..offset + 2],
             expected.to_le_bytes()
         );
     }

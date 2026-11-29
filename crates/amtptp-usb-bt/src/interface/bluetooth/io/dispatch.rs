@@ -1,29 +1,85 @@
 //! `FilterEvtIoIntDeviceControl` (Queue.c:56-117) and the synchronous IOCTL handlers (Hid.c).
 
-use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
-
-use super::Filter;
-use super::pipeline::issue_lower_read;
-use amtptp_usb_bt::bluetooth::DeviceState;
-use amtptp_usb_bt::bluetooth::{
+use amtptp_core::hid::hidport::{HID_DEVICE_ATTRIBUTES_LEN, XferPacket, XferPacketMut};
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::pipeline::UpperReads;
+use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
     STATUS_SUCCESS, nt_success,
 };
-use amtptp_usb_bt::bluetooth::{check_xfer_length, decode_set_feature, get_feature_report};
-use amtptp_usb_bt::bluetooth::{device_attributes, hid_descriptor_for, report_descriptor_for};
 
-pub use amtptp_core::hid::ioctl::InternalIoctl;
+use super::{FilterIo, read_report};
+use crate::application::bluetooth::DeviceState;
+use crate::bluetooth::{
+    check_xfer_length, decode_set_feature, device_attributes, get_feature_report,
+    hid_descriptor_for, report_descriptor_for,
+};
+
+/// The framework calls on a request from HIDCLASS that the dispatcher answers itself. The request is
+/// the dispatcher's until it completes it ([`UpperReads::complete_upper`]).
+pub trait UpperRequests: UpperReads {
+    /// The output memory of a request.
+    type OutputMemory: Copy;
+
+    /// `WdfRequestRetrieveOutputMemory`.
+    ///
+    /// # Errors
+    /// The status of the call.
+    fn retrieve_output_memory(
+        &mut self,
+        request: Self::Upper,
+    ) -> Result<Self::OutputMemory, NtStatus>;
+
+    /// `WdfMemoryCopyFromBuffer(memory, 0, bytes)`.
+    fn copy_to_memory(&mut self, memory: Self::OutputMemory, bytes: &[u8]) -> NtStatus;
+
+    /// `WdfRequestSetInformation`.
+    fn set_information(&mut self, request: Self::Upper, information: usize);
+
+    /// `WdfRequestRetrieveOutputBuffer(request, minimum_length)`: at least `minimum_length` bytes.
+    ///
+    /// # Errors
+    /// The status of the call.
+    fn retrieve_output_buffer(
+        &mut self,
+        request: Self::Upper,
+        minimum_length: usize,
+    ) -> Result<&mut [u8], NtStatus>;
+
+    /// The `HID_XFER_PACKET` behind `Irp->UserBuffer` of a `GET_FEATURE`: its report ID and the
+    /// `reportBufferLen` bytes at `reportBuffer`. `None` for a NULL `UserBuffer`.
+    fn get_feature_packet(&mut self, request: Self::Upper) -> Option<XferPacketMut<'_>>;
+
+    /// The same for a `SET_FEATURE`.
+    fn set_feature_packet(&mut self, request: Self::Upper) -> Option<XferPacket<'_>>;
+
+    /// Copies the string that `request` (an `IOCTL_HID_GET_STRING`) asks for into its output buffer,
+    /// from the strings the driver read from the data source when it opened it. Returns the bytes
+    /// written.
+    ///
+    /// # Errors
+    /// `STATUS_INVALID_DEVICE_STATE` until the source has been opened, `STATUS_INVALID_PARAMETER`
+    /// for an unknown string ID, or the status of retrieving the output buffer.
+    fn copy_string(&mut self, request: Self::Upper) -> Result<usize, NtStatus>;
+}
 
 /// `FilterEvtIoIntDeviceControl`: handles one internal IOCTL from the default (parallel) queue.
 ///
-/// The request is completed, parked or forwarded exactly once. Synchronous handlers complete it with
-/// their status and leave `Information` as they set it (only the descriptor and attribute handlers set
-/// it). `output_buffer_length` / `input_buffer_length` are the callback's arguments (the same values
-/// the C handlers read with `WdfRequestGetParameters`).
-pub(crate) fn dispatch_internal_ioctl(
-    io: &mut Filter<'_>,
+/// The request is completed or parked exactly once. The synchronous handlers complete it with their
+/// status and leave `Information` as they set it (only the descriptor, attribute and string
+/// handlers set it). `output_buffer_length` and `input_buffer_length` are the callback's arguments
+/// (the values the C handlers read with `WdfRequestGetParameters`).
+///
+/// - `GET_DEVICE_DESCRIPTOR`, `GET_REPORT_DESCRIPTOR`, `GET_DEVICE_ATTRIBUTES`: answered from the
+///   device's static identity;
+/// - `GET_STRING`: answered from the data source's strings (C forwarded it to the PDO);
+/// - `READ_REPORT`: [`read_report`];
+/// - `GET_FEATURE`, `SET_FEATURE`: handled in software, `Information` untouched (HF-B21);
+/// - every other code: `STATUS_NOT_SUPPORTED`, never passed down.
+pub fn dispatch_internal_ioctl<Io: FilterIo + UpperRequests>(
+    io: &mut Io,
     state: &DeviceState,
-    request: super::UpperRequest,
+    request: Io::Upper,
     output_buffer_length: usize,
     input_buffer_length: usize,
     io_control_code: u32,
@@ -38,26 +94,26 @@ pub(crate) fn dispatch_internal_ioctl(
         InternalIoctl::GetDeviceAttributes => get_device_attributes(io, state, request),
         InternalIoctl::GetString => get_string(io, request),
         InternalIoctl::ReadReport => {
-            process_read_report(io, state, request);
+            let _parked = read_report(io, state, request);
             return;
         }
         InternalIoctl::GetFeature => get_feature(io, request, output_buffer_length),
         InternalIoctl::SetFeature => set_feature(io, state, request, input_buffer_length),
         InternalIoctl::NotSupported => STATUS_NOT_SUPPORTED,
     };
-    io.complete(request, status);
+    io.complete_upper(request, status);
 }
 
 /// `PtpFilterGetHidDescriptor` / `PtpFilterGetReportDescriptor` (Hid.c:6-56, 91-140): retrieve the
 /// output memory first (its failure wins), then select by product ID, then copy and set
 /// `Information` to the descriptor length.
-fn copy_descriptor(
-    io: &mut Filter<'_>,
-    request: super::UpperRequest,
+fn copy_descriptor<Io: UpperRequests>(
+    io: &mut Io,
+    request: Io::Upper,
     descriptor: Option<&'static [u8]>,
 ) -> NtStatus {
     let memory = match io.retrieve_output_memory(request) {
-        Ok(m) => m,
+        Ok(memory) => memory,
         Err(status) => return status,
     };
     let Some(bytes) = descriptor else {
@@ -73,10 +129,10 @@ fn copy_descriptor(
 
 /// `PtpFilterGetDeviceAttribs` (Hid.c:58-89): `Size`, VID 0x8910, the real PID and version 0x0100;
 /// `Reserved` zeroed; `Information = 32`.
-fn get_device_attributes(
-    io: &mut Filter<'_>,
+fn get_device_attributes<Io: UpperRequests>(
+    io: &mut Io,
     state: &DeviceState,
-    request: super::UpperRequest,
+    request: Io::Upper,
 ) -> NtStatus {
     let attributes = device_attributes(state.product_id());
     match io.retrieve_output_buffer(request, HID_DEVICE_ATTRIBUTES_LEN) {
@@ -93,36 +149,22 @@ fn get_device_attributes(
 }
 
 /// `PtpFilterGetStrings` (Hid.c:142-174) forwarded the request to the PDO, where the detour delivered
-/// it to `HidBth`. Without the detour the strings come from the data source: the glue reads the
-/// vendor collection's manufacturer, product and serial-number strings when it opens it, and
-/// `copy_string` copies the requested one; `Information` is the bytes written.
-fn get_string(io: &mut Filter<'_>, request: super::UpperRequest) -> NtStatus {
+/// it to `HidBth`. Without the detour the strings come from the data source
+/// ([`UpperRequests::copy_string`]); `Information` is the bytes written.
+fn get_string<Io: UpperRequests>(io: &mut Io, request: Io::Upper) -> NtStatus {
     match io.copy_string(request) {
-        Ok(len) => {
-            io.set_information(request, len);
+        Ok(length) => {
+            io.set_information(request, length);
             STATUS_SUCCESS
         }
         Err(status) => status,
     }
 }
 
-/// `PtpFilterInputProcessRequest` (Input.c:6-28): park the upper read in `HidReadQueue` (complete it
-/// with the error if that fails), then issue one lower read if `DeviceConfigured`.
-fn process_read_report(io: &mut Filter<'_>, state: &DeviceState, request: super::UpperRequest) {
-    let status = io.forward_to_read_queue(request);
-    if !nt_success(status) {
-        io.complete(request, status);
-        return;
-    }
-    if state.device_configured() {
-        issue_lower_read(io, state);
-    }
-}
-
 /// `PtpFilterGetHidFeatures` (Hid.c:176-262). `Information` is never set (HF-B21).
-fn get_feature(
-    io: &mut Filter<'_>,
-    request: super::UpperRequest,
+fn get_feature<Io: UpperRequests>(
+    io: &mut Io,
+    request: Io::Upper,
     output_buffer_length: usize,
 ) -> NtStatus {
     if let Err(status) = check_xfer_length(output_buffer_length) {
@@ -134,11 +176,12 @@ fn get_feature(
     }
 }
 
-/// `PtpFilterSetHidFeatures` (Hid.c:264-345). `Information` is never set (HF-B21).
-fn set_feature(
-    io: &mut Filter<'_>,
+/// `PtpFilterSetHidFeatures` (Hid.c:264-345). `Information` is never set (HF-B21). A change that
+/// turns surface reporting off forgets the tracked contacts.
+fn set_feature<Io: UpperRequests>(
+    io: &mut Io,
     state: &DeviceState,
-    request: super::UpperRequest,
+    request: Io::Upper,
     input_buffer_length: usize,
 ) -> NtStatus {
     if let Err(status) = check_xfer_length(input_buffer_length) {
@@ -152,7 +195,7 @@ fn set_feature(
         Ok(change) => {
             state.apply_feature_change(change);
             if !state.effective_reporting().surface_report {
-                io.reset_contacts();
+                io.with_delivery(|_, delivery| delivery.contacts.reset());
             }
             STATUS_SUCCESS
         }

@@ -1,7 +1,7 @@
 //! Device creation and the PnP/power, timer and work-item callbacks (`Driver.c:45-66`, `Device.c`,
 //! `Queue.c:10-54`, `Input.c:30-37`).
 //!
-//! `evt_device_add` runs [`add_device`] with [`AddDevice`], which makes the C `WdfDeviceInit*` /
+//! `evt_device_add` runs `add_device` with [`AddDevice`], which makes the C `WdfDeviceInit*` /
 //! `Wdf*Create` calls in C order with the C configuration (`amtptp_usb_bt::bluetooth::config`), except
 //! the recorded P2 deltas: the lookaside list is parented to the device (HF-B15), the timer and
 //! work item use `AutomaticSerialization = FALSE` (HF-B16), and every creation failure fails
@@ -12,18 +12,16 @@
 //! C, see [`crate::source`]). Nothing else (no `ReleaseHardware`, no SelfManagedIoSuspend/Flush, no
 //! power-policy settings, no file-object configuration, no device cleanup callback).
 
-mod add;
-
 use core::ptr::{null, null_mut};
 
-use crate::io::{
-    d0_entry, d0_exit, prepare_hardware, recovery_timer_callback, self_managed_io_init,
-    self_managed_io_restart, work_item_callback,
-};
 use amtptp_usb_bt::bluetooth::config::{
     READ_BUFFER_LOOKASIDE_PARENT_IS_DEVICE, READ_BUFFER_POOL_TAG, READ_QUEUE_POWER_MANAGED,
     RECOVERY_TIMER_AUTOMATIC_SERIALIZATION, RECOVERY_TIMER_PERIOD,
     RECOVERY_WORK_ITEM_AUTOMATIC_SERIALIZATION,
+};
+use amtptp_usb_bt::bluetooth::io::{
+    DeviceAdd, add_device, d0_entry, d0_exit, prepare_hardware, recovery_timer, recovery_work_item,
+    self_managed_io_init, self_managed_io_restart,
 };
 use amtptp_usb_bt::bluetooth::{NtStatus, REPORT_BUFFER_SIZE, STATUS_INVALID_DEVICE_STATE};
 
@@ -70,7 +68,7 @@ pub(crate) unsafe extern "C" fn evt_device_add(
         device: null_mut(),
         context: null(),
     };
-    let status = add::add_device(&mut glue);
+    let status = add_device(&mut glue);
     tlg::write_event!(
         PROVIDER,
         "DeviceAdd",
@@ -81,8 +79,9 @@ pub(crate) unsafe extern "C" fn evt_device_add(
     status
 }
 
-/// the object creations of `AddDevice`. Only used inside `evt_device_add`
-/// (`PASSIVE_LEVEL`), before the device can receive any other callback.
+/// The object creations of `AddDevice`. Only used inside `evt_device_add` (`PASSIVE_LEVEL`, `PAGE`),
+/// before the device can receive any other callback. No method takes a spin lock (`AddDevice` is
+/// paged code); `create_device` only creates them.
 pub(crate) struct AddDevice {
     /// The framework's `WDFDEVICE_INIT`; set to NULL by a successful `WdfDeviceCreate`.
     device_init: PWDFDEVICE_INIT,
@@ -111,7 +110,9 @@ impl AddDevice {
             win_ntstatus("Status", &status)
         );
     }
+}
 
+impl DeviceAdd for AddDevice {
     fn fdo_init_set_filter(&mut self) {
         // SAFETY: the framework's live WDFDEVICE_INIT of this EvtDriverDeviceAdd call. "We do not
         // own power control. In addition we do not own every I/O request." (Driver.c:56-59)
@@ -361,11 +362,8 @@ unsafe extern "C" fn evt_device_prepare_hardware(
 ) -> NTSTATUS {
     // SAFETY: PnP callback of a live device of this driver.
     let ctx = unsafe { device_context(device) };
-    let status = prepare_hardware(&ctx.state);
-    // SAFETY: live device context; spinlock created in `create_device`.
-    unsafe {
-        ctx.pipeline.with(|p| p.contacts.reset());
-    };
+    // Not paged: the core takes the pipeline lock to forget the contacts.
+    let status = prepare_hardware(&mut Filter::new(ctx), &ctx.state);
     tlg::write_event!(
         PROVIDER,
         "PrepareHardware",
@@ -410,16 +408,18 @@ unsafe extern "C" fn evt_device_d0_exit(
         unsafe { call_unsafe_wdf_function_binding!(WdfDeviceGetSystemPowerAction, device) };
     // SAFETY: power callback of a live device of this driver.
     let ctx = unsafe { device_context(device) };
-    let status = d0_exit(&mut Filter::new(ctx), &ctx.state);
+    let exited = d0_exit(&mut Filter::new(ctx), &ctx.state);
     tlg::write_event!(
         PROVIDER,
         "D0Exit",
         level(Informational),
         keyword(KW_DEVICE),
         i32("TargetState", &target_state),
-        i32("SystemPowerAction", &system_power_action)
+        i32("SystemPowerAction", &system_power_action),
+        usize("CancelledReads", &exited.cancelled),
+        usize("DrainedReads", &exited.drained)
     );
-    status
+    exited.status
 }
 
 /// Traces the identification state after a configuration attempt.
@@ -502,7 +502,7 @@ unsafe extern "C" fn evt_recovery_timer(timer: WDFTIMER) {
         level(Informational),
         keyword(KW_DEVICE)
     );
-    recovery_timer_callback(&mut Filter::new(ctx), &ctx.state);
+    recovery_timer(&mut Filter::new(ctx), &ctx.state);
 }
 
 /// `PtpFilterWorkItemCallback` (Input.c:30-37), `PASSIVE_LEVEL`: while the device is configured, issues
@@ -513,5 +513,5 @@ unsafe extern "C" fn evt_recovery_work_item(work_item: WDFWORKITEM) {
         unsafe { call_unsafe_wdf_function_binding!(WdfWorkItemGetParentObject, work_item) };
     // SAFETY: the work item's parent is our WDFDEVICE, alive while its child work item runs.
     let ctx = unsafe { device_context(device.cast()) };
-    work_item_callback(&mut Filter::new(ctx), &ctx.state);
+    let _mode_switch = recovery_work_item(&mut Filter::new(ctx), &ctx.state);
 }

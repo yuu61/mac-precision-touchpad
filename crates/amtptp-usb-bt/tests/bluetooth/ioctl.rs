@@ -6,8 +6,9 @@
 
 use super::common;
 
+use super::model::{Feature, completed, device, upper};
+use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use amtptp_usb_bt::bluetooth::{DeviceState, REPORT_DESCRIPTOR};
-use common::dispatch::dispatch_internal_ioctl;
 use common::*;
 
 use amtptp_core::hid::ioctl::{
@@ -27,11 +28,10 @@ fn replay_ioctl_routing() {
         let outlen = r.num("outlen") as usize;
         let inlen = r.num("inlen") as usize;
         let state = DeviceState::with(&started(0x004C, 4));
-        let mut m = Mock::new();
-        // The UserBuffer is 1024 bytes prefilled with 0xCC; OutputBufferLength is `outlen`.
-        let mut upper = Upper::with_output(1024, 0xCC);
-        upper.out_len = outlen;
-        upper.feature = match code {
+        let mut m = device();
+        // The output buffer is `outlen` bytes prefilled with 0xCC.
+        let req = upper(&mut m, outlen, 0xCC);
+        let feature = match code {
             IOCTL_HID_GET_FEATURE => Some(Feature {
                 rid: 0x07,
                 buf: vec![0; 3],
@@ -44,41 +44,39 @@ fn replay_ioctl_routing() {
             }),
             _ => None,
         };
-        let req = m.add_upper(upper);
+        if let Some(feature) = feature {
+            m.ext.features.insert(req, feature);
+        }
         if code == IOCTL_HID_GET_STRING {
             // The source's product string, "Magic Trackpad" and its NUL in UTF-16: 30 bytes.
-            m.faults.string = Some(Ok(30));
+            m.ext.string = Some(Ok(30));
             dispatch_internal_ioctl(&mut m, &state, req, outlen, inlen, code);
             assert_eq!(r.get("disp"), "forwarded", "{}", r.case());
             assert_eq!(
-                m.ev,
+                m.fw.calls,
                 [
-                    "CopyString(req=upper1)",
-                    "WdfRequestSetInformation(req=upper1,info=30)",
-                    "WdfRequestComplete(req=upper1,status=0x00000000,info=30)",
+                    "CopyString(u1)",
+                    "WdfRequestSetInformation(u1,30)",
+                    "WdfRequestComplete(u1,00000000,info=30)",
                 ],
                 "{}",
                 r.case()
             );
-            assert_eq!(m.uppers[req].completed, Some((0, 30)), "{}", r.case());
+            assert_eq!(completed(&m, req), Some((0, 30)), "{}", r.case());
             tally.add("GET_STRING answered from the data source");
             continue;
         }
         dispatch_internal_ioctl(&mut m, &state, req, outlen, inlen, code);
 
-        let u = &m.uppers[req];
-        let disp = match (u.completed, m.read_queue.contains(&req)) {
+        let done = completed(&m, req);
+        let disp = match (done, m.fw.parked.contains(&req)) {
             (Some(_), false) => "completed",
             (None, true) => "queued",
-            (None, false) => {
-                // Forwarded with send-and-forget: the lower driver now owns it.
-                assert!(m.ev.iter().any(|e| e.contains("opts=0x8")), "{}", r.case());
-                "forwarded"
-            }
+            (None, false) => panic!("{}: neither completed nor queued", r.case()),
             (Some(_), true) => panic!("{}: completed and queued", r.case()),
         };
         assert_eq!(disp, r.get("disp"), "{}", r.case());
-        if let Some((s, info)) = u.completed {
+        if let Some((s, info)) = done {
             assert_eq!(st(s), r.get("status"), "{}", r.case());
             let want_info = if code == IOCTL_HID_GET_REPORT_DESCRIPTOR && s == 0 {
                 REPORT_DESCRIPTOR.len() as i128
@@ -91,7 +89,7 @@ fn replay_ioctl_routing() {
             assert_eq!(r.get("info"), "-");
         }
         if let Some(changed) = r.opt("out_changed") {
-            let any = u.buf.iter().any(|&b| b != 0xCC);
+            let any = m.fw.uppers[&req].output.iter().any(|&b| b != 0xCC);
             assert_eq!(u8::from(any).to_string(), changed, "{}", r.case());
         }
         if r.opt("ev").is_some() {
@@ -106,11 +104,11 @@ fn replay_ioctl_routing() {
                     }
                 })
                 .collect();
-            assert_eq!(m.ev, want_ev, "{}", r.case());
+            assert_eq!(port_calls(&m.fw.calls), c_calls(&want_ev), "{}", r.case());
             tally.add("routing + ev");
         } else {
             // Sweep codes record no ev: the only call must be the NOT_SUPPORTED completion.
-            assert_eq!(m.ev.len(), 1, "{}", r.case());
+            assert_eq!(m.fw.calls.len(), 1, "{}", r.case());
             tally.add("routing (sweep, no ev)");
         }
     }

@@ -1,10 +1,9 @@
-//! Completion, buffers, and queue operations for requests from HIDCLASS.
-
-use core::ptr::null_mut;
+//! The framework calls on requests from HIDCLASS that the dispatcher answers itself.
 
 use amtptp_core::hid::hidport::{
     HID_STRING_ID_IMANUFACTURER, HID_STRING_ID_IPRODUCT, HID_STRING_ID_ISERIALNUMBER,
 };
+use amtptp_usb_bt::bluetooth::io::UpperRequests;
 use amtptp_usb_bt::bluetooth::{
     FeatureChange, NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
     XferPacket, XferPacketMut, decode_set_feature,
@@ -13,58 +12,19 @@ use tracelogging as tlg;
 use wdf_support::hid as wdf_hid;
 use wdf_support::init::request_parameters_init;
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_PARAMETER};
-use wdf_support::request::Request;
-use wdk_sys::{ULONG, ULONG_PTR, WDFMEMORY, WDFREQUEST, call_unsafe_wdf_function_binding};
+use wdf_support::pipeline::RequestHandle;
+use wdk_sys::{ULONG_PTR, WDFMEMORY, call_unsafe_wdf_function_binding};
 
 use super::Filter;
 use crate::{KW_HID, KW_INPUT, PROVIDER};
 
-#[expect(
-    clippy::unused_self,
-    reason = "Callbacks use the same operation receiver for live requests and for the recording backend."
-)]
-#[expect(
-    clippy::needless_pass_by_ref_mut,
-    reason = "The exclusive receiver limits the lifetime of borrowed framework request and report buffers."
-)]
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "HIDCLASS request operations are implemented together in this module."
-)]
-impl Filter<'_> {
-    pub(super) fn complete(&mut self, request: WDFREQUEST, status: NtStatus) {
-        tlg::write_event!(
-            PROVIDER,
-            "RequestCompleted",
-            level(Verbose),
-            keyword(KW_HID),
-            pointer("Request", &(request as usize)),
-            win_ntstatus("Status", &status)
-        );
-        // SAFETY: the core hands over a framework-delivered request it owns (presented to the
-        // dispatch callback or retrieved from HidReadQueue) and calls `complete` at most once per
-        // request, as its last use (verified by the fixture mock's double-completion assertion on
-        // every record). `complete` consumes the guard, so it completes exactly once here.
-        unsafe { Request::from_raw(request, status) }.complete(status);
-    }
+impl UpperRequests for Filter<'_> {
+    type OutputMemory = WDFMEMORY;
 
-    pub(super) fn set_information(&mut self, request: WDFREQUEST, information: usize) {
-        // ULONG_PTR is u64 on x64/ARM64 (the only targets): lossless.
-        let information = information as ULONG_PTR;
-        // SAFETY: `request` is a live request owned by the core (not yet completed).
-        unsafe {
-            call_unsafe_wdf_function_binding!(WdfRequestSetInformation, request, information);
-        };
-    }
-
-    pub(super) fn retrieve_output_memory(
-        &mut self,
-        request: WDFREQUEST,
-    ) -> Result<WDFMEMORY, NtStatus> {
+    fn retrieve_output_memory(&mut self, request: RequestHandle) -> Result<WDFMEMORY, NtStatus> {
         // SAFETY: the dispatcher owns the live request; its output memory is used before completion.
-        let output = unsafe { wdf_hid::retrieve_output_memory(request) };
+        let output = unsafe { wdf_hid::retrieve_output_memory(request.get()) };
         if let Err(status) = output {
-            // Input.c:228 (also reached from the descriptor IOCTLs, where it is an error too).
             tlg::write_event!(
                 PROVIDER,
                 "RetrieveOutputMemoryFailed",
@@ -76,12 +36,11 @@ impl Filter<'_> {
         output
     }
 
-    pub(super) fn copy_to_memory(&mut self, memory: WDFMEMORY, source: &[u8]) -> NtStatus {
-        // SAFETY: the memory belongs to the pending request and is writable. The source is
-        // a descriptor or a locally produced report that cannot overlap it.
-        let status = unsafe { wdf_hid::copy_to_output_memory(memory, source) };
+    fn copy_to_memory(&mut self, memory: WDFMEMORY, bytes: &[u8]) -> NtStatus {
+        // SAFETY: the memory belongs to the pending request and is writable. The source is a
+        // static descriptor that cannot overlap it.
+        let status = unsafe { wdf_hid::copy_to_output_memory(memory, bytes) };
         if !NT_SUCCESS(status) {
-            // Input.c:236 (also reached from the descriptor IOCTLs, where it is an error too).
             tlg::write_event!(
                 PROVIDER,
                 "CopyToOutputMemoryFailed",
@@ -93,13 +52,23 @@ impl Filter<'_> {
         status
     }
 
-    pub(super) fn retrieve_output_buffer(
+    fn set_information(&mut self, request: RequestHandle, information: usize) {
+        // ULONG_PTR is u64 on x64/ARM64 (the only targets): lossless.
+        let information = information as ULONG_PTR;
+        // SAFETY: `request` is a live request owned by the core (not yet completed).
+        unsafe {
+            call_unsafe_wdf_function_binding!(WdfRequestSetInformation, request.get(), information);
+        };
+    }
+
+    fn retrieve_output_buffer(
         &mut self,
-        request: WDFREQUEST,
+        request: RequestHandle,
         minimum_length: usize,
     ) -> Result<&mut [u8], NtStatus> {
         // SAFETY: the dispatcher owns this live request and keeps it pending while the output is used.
-        let (buffer, _) = unsafe { wdf_hid::retrieve_output_buffer(request, minimum_length) }?;
+        let (buffer, _) =
+            unsafe { wdf_hid::retrieve_output_buffer(request.get(), minimum_length) }?;
         if buffer.is_null() {
             // Defensive (P2): KMDF does not return success with a NULL buffer for a non-zero
             // minimum length; C would write through it.
@@ -111,9 +80,9 @@ impl Filter<'_> {
         Ok(unsafe { core::slice::from_raw_parts_mut(buffer, minimum_length) })
     }
 
-    pub(super) fn get_feature_packet(&mut self, request: WDFREQUEST) -> Option<XferPacketMut<'_>> {
+    fn get_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacketMut<'_>> {
         // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
-        let packet = unsafe { wdf_hid::read_xfer_packet(request) }?;
+        let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
         let (buffer, length, report_id) =
             (packet.reportBuffer, packet.reportBufferLen, packet.reportId);
         let report_buffer: &mut [u8] = if buffer.is_null() {
@@ -141,9 +110,9 @@ impl Filter<'_> {
         })
     }
 
-    pub(super) fn set_feature_packet(&mut self, request: WDFREQUEST) -> Option<XferPacket<'_>> {
+    fn set_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacket<'_>> {
         // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
-        let packet = unsafe { wdf_hid::read_xfer_packet(request) }?;
+        let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
         let (buffer, length, report_id) =
             (packet.reportBuffer, packet.reportBufferLen, packet.reportId);
         let report_buffer: &[u8] = if buffer.is_null() {
@@ -159,72 +128,15 @@ impl Filter<'_> {
         })
     }
 
-    pub(super) fn forward_to_read_queue(&mut self, request: WDFREQUEST) -> NtStatus {
-        let queue = self.ctx.hid_read_queue();
-        // SAFETY: live owned request; `queue` is this device's manual HidReadQueue (created in
-        // AddDevice, lives as long as the device). On success the queue owns the request.
-        let status = unsafe {
-            call_unsafe_wdf_function_binding!(WdfRequestForwardToIoQueue, request, queue)
-        };
-        if !NT_SUCCESS(status) {
-            tlg::write_event!(
-                PROVIDER,
-                "ForwardToReadQueueFailed",
-                level(Error),
-                keyword(KW_INPUT),
-                win_ntstatus("Status", &status)
-            );
-        }
-        status
-    }
-
-    pub(super) fn retrieve_next_parked_read(&mut self) -> Result<WDFREQUEST, NtStatus> {
-        let mut request: WDFREQUEST = null_mut();
-        // SAFETY: HidReadQueue is a live manual queue of this device; `request` is a valid out
-        // pointer. A retrieved request is owned by the core, which completes it.
-        let status = unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfIoQueueRetrieveNextRequest,
-                self.ctx.hid_read_queue(),
-                &raw mut request
-            )
-        };
-        if NT_SUCCESS(status) {
-            Ok(request)
-        } else {
-            if self.trace_input_drop {
-                // Input.c:176-180: no parked upper read, the packet is dropped.
-                tlg::write_event!(
-                    PROVIDER,
-                    "InputDroppedNoParkedRead",
-                    level(Error),
-                    keyword(KW_INPUT),
-                    win_ntstatus("Status", &status)
-                );
-            }
-            Err(status)
-        }
-    }
-
-    pub(super) fn parked_read_count(&mut self) -> usize {
-        let mut queued: ULONG = 0;
-        // SAFETY: HidReadQueue is a live manual queue of this device; DriverRequests is optional (NULL).
-        let _state = unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfIoQueueGetState,
-                self.ctx.hid_read_queue(),
-                &raw mut queued,
-                null_mut()
-            )
-        };
-        queued as usize
-    }
-
-    pub(super) fn copy_string(&mut self, request: WDFREQUEST) -> Result<usize, NtStatus> {
+    fn copy_string(&mut self, request: RequestHandle) -> Result<usize, NtStatus> {
         let mut params = request_parameters_init();
         // SAFETY: live owned request; initialized parameters structure.
         unsafe {
-            call_unsafe_wdf_function_binding!(WdfRequestGetParameters, request, &raw mut params);
+            call_unsafe_wdf_function_binding!(
+                WdfRequestGetParameters,
+                request.get(),
+                &raw mut params
+            );
         }
         // SAFETY: an internal device-control request: KMDF fills `DeviceIoControl`, whose
         // Type3InputBuffer carries the string ID (low 16 bits) and language ID (high 16 bits).

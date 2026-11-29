@@ -260,6 +260,9 @@ pub struct Model<X> {
     pub faults: Faults,
     /// The name of the format call in the log.
     pub format_call: &'static str,
+    /// Runs inside the format call: another callback that gets there before the read is sent (the
+    /// lower device going away).
+    pub during_format: Option<fn(&mut Self)>,
     /// Runs inside `WdfRequestSend`, after the send succeeded: another callback that gets there
     /// before the sender continues (a suspend, or the read's completion).
     pub during_send: Option<fn(&mut Self, Read, Memory, ReadTicket)>,
@@ -278,6 +281,7 @@ impl<X> Model<X> {
             pipeline: ReadPipeline::new(),
             faults: Faults::default(),
             format_call: "WdfIoTargetFormatRequestForInternalIoctl",
+            during_format: None,
             during_send: None,
             ext,
             memories: BTreeMap::new(),
@@ -431,6 +435,9 @@ impl<X> LowerReads for Model<X> {
     }
 
     fn format_read(&mut self, (): (), read: Read, memory: Memory) -> NtStatus {
+        if let Some(during_format) = self.during_format {
+            during_format(self);
+        }
         let status = self.faults.format.unwrap_or(0);
         let lower = self.fw.unsent(read);
         lower.memory = Some(memory);

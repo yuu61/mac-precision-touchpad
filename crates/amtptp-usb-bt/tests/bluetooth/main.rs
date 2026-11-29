@@ -7,5 +7,6 @@ mod golden;
 mod input;
 mod ioctl;
 mod lifecycle;
+mod model;
 mod power;
 mod wire;
