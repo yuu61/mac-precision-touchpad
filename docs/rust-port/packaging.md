@@ -111,7 +111,9 @@ cargo xtask help
   - `host`: `cargo test` and Clippy on all targets in the host workspace (core crates and xtask).
   - `drivers`: Clippy in the driver workspace for each target, with `clippy-driver` as the
     compiler wrapper of `cargo check`. This also lints the shared WDF crate and the host crates
-    in their driver configuration.
+    in their driver configuration. The host's own architecture is checked without `--target`:
+    with it, Cargo would not apply `build.rustflags` (the strict lint groups and `-Dwarnings`)
+    to the driver build script.
 
   Name steps to run only those (`cargo xtask check lines fmt`). `--arch` selects the targets of
   `spi-deps` and `drivers` and defaults to `all`, as in CI. `--package` (repeatable) limits

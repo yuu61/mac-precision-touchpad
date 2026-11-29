@@ -218,6 +218,11 @@ fn host(packages: &[&str]) -> Result<(), String> {
 /// workspace members, so Clippy runs as the rustc wrapper of `cargo check`
 /// to also lint the path dependencies in the build graph (`wdf-support` and the
 /// host crates in their driver configuration).
+///
+/// With `--target`, Cargo applies `build.rustflags` (the strict lint groups and
+/// `-Dwarnings`) to target artifacts only, so build scripts would get Clippy's
+/// defaults alone. The host's own architecture is therefore checked without
+/// `--target`, which also lints the shared driver build script strictly.
 fn drivers(arches: &[Arch], packages: &[&str]) -> Result<(), String> {
     let clippy_driver =
         Path::new(&cargo_program()).with_file_name(format!("clippy-driver{EXE_SUFFIX}"));
@@ -230,13 +235,10 @@ fn drivers(arches: &[Arch], packages: &[&str]) -> Result<(), String> {
         let mut cmd = driver_cargo();
         cmd.env_remove("RUSTC_WORKSPACE_WRAPPER")
             .env("RUSTC_WRAPPER", &clippy_driver)
-            .args([
-                "check",
-                "--locked",
-                "--all-features",
-                "--target",
-                arch.triple(),
-            ]);
+            .args(["check", "--locked", "--all-features"]);
+        if !(cfg!(windows) && arch == Arch::host()) {
+            cmd.args(["--target", arch.triple()]);
+        }
         package_args(&mut cmd, packages);
         cmd.args(["--config", r#"build.rustflags=["-Dwarnings"]"#]);
         let what = format!("Clippy (drivers, {})", arch.name());
