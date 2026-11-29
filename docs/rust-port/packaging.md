@@ -45,7 +45,7 @@ Run these from the repository root. `.cargo/config.toml` defines the `cargo xtas
 cargo xtask build   [--arch x64|arm64|all] [--release]
 cargo xtask package [--arch x64|arm64|all] [--release]
                     [--driver-version a.b.c.d] [--sign <signtool sign args...>]
-cargo xtask test
+cargo xtask check   [step...] [--arch x64|arm64|all] [--package <name>]...
 cargo xtask help
 ```
 
@@ -100,17 +100,29 @@ cargo xtask help
 - `drivers/infrastructure/version.rs` generates `OUT_DIR/version.rc` and links the compiled resource into each KMDF
   image as `VFT_DRV`. It rebuilds when the package version changes. Plain driver builds,
   including `cargo xtask build`, use the crate version as `major.minor.patch.0`.
-- `test`: runs these steps, all of them, then reports every failure:
-  - `cargo test --workspace` in the host workspace (core crates and xtask);
-  - Clippy on all host targets, including integration tests.
-  - Clippy in the driver workspace via `clippy-driver` as the compiler wrapper.
-    This also checks the shared WDF crate and the driver build script.
+- `check`: runs the checks of Rust CI. CI calls the same steps, so a passing local run covers
+  everything CI checks before packaging. The steps run in this order, every one of them even
+  after a failure, and the command then reports every failed step:
+  - `lines`: every Rust file that git tracks or would add has at most 600 lines, counting
+    comments, blank lines and tests.
+  - `fmt`: `cargo fmt --all -- --check` in the host and driver workspaces.
+  - `spi-deps`: `cargo tree` shows no `amtptp-usb-bt` among the normal and build dependencies of
+    the MIT SPI driver, for each target.
+  - `host`: `cargo test` and Clippy on all targets in the host workspace (core crates and xtask).
+  - `drivers`: Clippy in the driver workspace for each target, with `clippy-driver` as the
+    compiler wrapper of `cargo check`. This also lints the shared WDF crate and the host crates
+    in their driver configuration.
+
+  Name steps to run only those (`cargo xtask check lines fmt`). `--arch` selects the targets of
+  `spi-deps` and `drivers` and defaults to `all`, as in CI. `--package` (repeatable) limits
+  `host` and `drivers` to the listed packages, and a step skips itself when none of its
+  workspace's packages is listed; CI's scoped jobs use it. All cargo runs use `--locked`.
 
   [`.cargo/config.toml`](../../.cargo/config.toml) enables the `all`, `pedantic`, `nursery`, and
   `restriction` groups and records the reasons for individual exceptions. The Cargo manifests
   enable the `cargo` group and check dependency versions at the workspace level.
   [`clippy.toml`](../../clippy.toml) configures the lints, including allowances for test
-  assertions. Warnings fail `cargo xtask test`. The strict profile was verified with Clippy 1.100.
+  assertions. Warnings fail `cargo xtask check`. The strict profile was verified with Clippy 1.100.
   Fix lint findings in the code. For an unavoidable local exception, use
   `#[expect(lint, reason = "...")]` where the lint reliably fires. Document recurring
   exceptions once in the shared configuration.
@@ -295,10 +307,9 @@ The following comparison and verification records describe the original port. St
   `$(BuildEnvironment)=='AzurePipeline'` and `$(PipelineReleaseID)`, the latter giving the
   `2021.<id>.1.1000` DriverVer.
 - That pipeline cannot build the Rust drivers, and its badge no longer reflects this code. The
-  in-repo CI is `.github/workflows/rust-ci.yml` (`.github/workflows/github-issue-sync.yml` only
-  syncs issues):
-  - host tests and Clippy, and Clippy (`cargo check` with `clippy-driver`) of the driver workspace
-    for x64 and ARM64, scoped to the packages a change affects;
+  in-repo CI is `.github/workflows/rust-ci.yml`. Each job runs steps of `cargo xtask check`:
+  - `lines`, `fmt` and `spi-deps` on Linux for every change;
+  - `host` and `drivers` (x64 and ARM64), scoped to the packages a change affects;
   - the **Driver package** job, for x64 and ARM64, whenever a driver, the INF template or xtask
     changes: `cargo xtask package --arch <arch> --release`, unsigned. It links the KMDF drivers,
     compiles the generated version resources and runs stampinf, `InfVerif /w` and Inf2Cat.
