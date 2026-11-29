@@ -103,6 +103,7 @@ impl LowerReads for Io<'_> {
     type Read = RequestHandle;
     type Memory = MemoryHandle;
     type LockedReads = LockedQueue;
+    type Session = ();
 
     fn create_read(&mut self, (): ()) -> Result<RequestHandle, NTSTATUS> {
         // SAFETY: a live device and its local I/O target (`new`).

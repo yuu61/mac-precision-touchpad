@@ -47,28 +47,42 @@ impl<U> Default for Delivery<U> {
 }
 
 /// The state behind the pipeline lock of a driver that issues its own lower reads.
+///
+/// `S` is what the driver keeps under the same lock (`()` when it keeps nothing there), so that a
+/// decision about the driver's state and the registration of a read happen in one hold of the lock.
 #[derive(Debug)]
-pub struct ReadPipeline<R, U> {
+pub struct ReadPipeline<R, U, S = ()> {
     /// The lower reads in flight and the epoch that makes the ones of a suspended device stale.
     pub reads: ReadTracker<R>,
     /// Contacts and completions.
     pub delivery: Delivery<U>,
+    /// The driver's own state.
+    pub session: S,
+}
+
+impl<R: Copy, U, S> ReadPipeline<R, U, S> {
+    /// No reads in flight, no contacts, nothing to complete, and the driver's state `session`.
+    #[must_use]
+    pub const fn with_session(session: S) -> Self {
+        Self {
+            reads: ReadTracker::new(),
+            delivery: Delivery::new(),
+            session,
+        }
+    }
 }
 
 impl<R: Copy, U> ReadPipeline<R, U> {
     /// No reads in flight, no contacts, nothing to complete.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            reads: ReadTracker::new(),
-            delivery: Delivery::new(),
-        }
+        Self::with_session(())
     }
 }
 
-impl<R: Copy, U> Default for ReadPipeline<R, U> {
+impl<R: Copy, U, S: Default> Default for ReadPipeline<R, U, S> {
     fn default() -> Self {
-        Self::new()
+        Self::with_session(S::default())
     }
 }
 
@@ -147,6 +161,8 @@ pub trait LowerReads: UpperReads {
     type Memory: Copy;
     /// The calls available under the lock: [`UpperReads::Locked`] of the same driver.
     type LockedReads: LockedReads<Upper = Self::Upper, Read = Self::Read>;
+    /// The driver's own state under the lock ([`ReadPipeline::session`]).
+    type Session;
 
     /// `WdfRequestCreate`, with the device as parent.
     ///
@@ -191,7 +207,10 @@ pub trait LowerReads: UpperReads {
     /// here also guards the lower reads.
     fn with_pipeline<T, F>(&mut self, f: F) -> T
     where
-        F: FnOnce(&mut Self::LockedReads, &mut ReadPipeline<Self::Read, Self::Upper>) -> T;
+        F: FnOnce(
+            &mut Self::LockedReads,
+            &mut ReadPipeline<Self::Read, Self::Upper, Self::Session>,
+        ) -> T;
 }
 
 /// A lower read that completed, as its completion routine sees it.
@@ -326,7 +345,7 @@ pub fn unserved_parked_reads<Io: LowerReads>(io: &mut Io) -> usize {
 pub fn cancel_in_flight_reads<Io, S>(io: &mut Io, suspend: S) -> usize
 where
     Io: LowerReads,
-    S: FnOnce(&mut ReadPipeline<Io::Read, Io::Upper>) -> SuspendedReads<Io::Read>,
+    S: FnOnce(&mut ReadPipeline<Io::Read, Io::Upper, Io::Session>) -> SuspendedReads<Io::Read>,
 {
     let suspended = io.with_pipeline(|locked, pipeline| {
         let suspended = suspend(pipeline);

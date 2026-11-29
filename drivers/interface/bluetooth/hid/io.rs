@@ -108,6 +108,7 @@ impl LowerReads for Filter<'_> {
     type Read = RequestHandle;
     type Memory = MemoryHandle;
     type LockedReads = LockedQueue;
+    type Session = ();
 
     fn create_read(&mut self, target: WDFIOTARGET) -> Result<RequestHandle, NTSTATUS> {
         // SAFETY: a live device; `target` is the source's remote target, which the driver never
