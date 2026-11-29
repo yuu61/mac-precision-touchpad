@@ -116,16 +116,6 @@ impl<H: Copy, const N: usize> ReadTracker<H, N> {
         Some(ticket)
     }
 
-    /// Convenience for single-step registration in synchronous tests (`prepare` + `Sent`).
-    pub fn claim(&mut self, read: H) -> Option<ReadTicket>
-    where
-        H: PartialEq,
-    {
-        let ticket = self.prepare(read)?;
-        let _action = self.complete_send(read, ticket, true);
-        Some(ticket)
-    }
-
     /// Records the result of `WdfRequestSend` for a previously prepared read.
     #[must_use]
     pub fn complete_send(&mut self, read: H, ticket: ReadTicket, sent: bool) -> PostSendAction
@@ -231,27 +221,37 @@ impl<H: Copy, const N: usize> SuspendedReads<H, N> {
 mod tests {
     use super::*;
 
+    /// `prepare` + a successful send, as the glue registers a read.
+    fn sent<const N: usize>(tracker: &mut ReadTracker<u32, N>, read: u32) -> Option<ReadTicket> {
+        let ticket = tracker.prepare(read)?;
+        assert_eq!(
+            tracker.complete_send(read, ticket, true),
+            PostSendAction::None
+        );
+        Some(ticket)
+    }
+
     #[test]
-    fn claims_fill_the_slots() {
+    fn reads_fill_the_slots() {
         let mut tracker = ReadTracker::<u32, 2>::new();
-        let first = tracker.claim(1).expect("free slot");
-        let _second = tracker.claim(2).expect("free slot");
-        assert_eq!(tracker.claim(3), None);
+        let first = sent(&mut tracker, 1).expect("free slot");
+        let _second = sent(&mut tracker, 2).expect("free slot");
+        assert_eq!(tracker.prepare(3), None);
         assert_eq!(tracker.in_flight(), 2);
         assert_eq!(tracker.finish(1, first), LowerReadOrigin::Current);
         assert_eq!(tracker.in_flight(), 1);
-        assert!(tracker.claim(3).is_some());
+        assert!(sent(&mut tracker, 3).is_some());
     }
 
     #[test]
     fn suspend_hands_out_the_reads_and_makes_them_stale() {
         let mut tracker = ReadTracker::<u32, 4>::new();
-        let old = tracker.claim(10).expect("free slot");
+        let old = sent(&mut tracker, 10).expect("free slot");
         let reads = tracker.suspend();
         assert!(reads.iter().eq([10]));
         assert_eq!(tracker.in_flight(), 0);
         assert_eq!(tracker.epoch(), 1);
-        let new = tracker.claim(11).expect("free slot");
+        let new = sent(&mut tracker, 11).expect("free slot");
         assert_eq!(tracker.finish(10, old), LowerReadOrigin::Stale);
         assert_eq!(tracker.in_flight(), 1);
         assert_eq!(tracker.finish(11, new), LowerReadOrigin::Current);
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn suspend_during_prepare_defers_cancel_until_send_succeeds() {
         let mut tracker = ReadTracker::<u32, 4>::new();
-        let sent_t = tracker.claim(1).expect("slot");
+        let sent_t = sent(&mut tracker, 1).expect("slot");
         let prep_ok = tracker.prepare(2).expect("slot");
         let prep_fail = tracker.prepare(3).expect("slot");
 

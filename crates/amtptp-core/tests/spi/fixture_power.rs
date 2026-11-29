@@ -22,8 +22,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, SpiTrackpadInfo, lookup_trackpad};
 use amtptp_core::spi::runtime::{
-    ContactTracker, D0_EXIT_DRAIN_STATUS, DeviceRuntime, LowerReadOrigin, ReadTicket, ReadTracker,
-    RecoveryAction,
+    ContactTracker, D0_EXIT_DRAIN_STATUS, DeviceRuntime, LowerReadOrigin, PostSendAction,
+    ReadTicket, ReadTracker, RecoveryAction,
 };
 use amtptp_core::spi::status::NtStatus;
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
@@ -136,7 +136,7 @@ impl Framework {
     }
 
     /// `AmtPtpSpiInputIssueRequest` as the glue performs it, with the record's injected WDF failures:
-    /// create, memory, format and completion routine, then the claim, then the send.
+    /// create, memory, format and completion routine, then `prepare`, the send and `complete_send`.
     fn issue_lower_read(&mut self, wdf: &[(String, String)]) {
         let failed = |name: &str| wdf.iter().any(|(f, _)| f == name);
         if failed("WdfRequestCreate") {
@@ -150,11 +150,14 @@ impl Framework {
         {
             return; // deleted again; the upstream request stays queued
         }
-        let Ok(ticket) = self.rt.claim_lower_read(&mut self.tracker, number) else {
+        let Ok(ticket) = self.rt.prepare_lower_read(&mut self.tracker, number) else {
             return; // deleted without being sent
         };
-        if failed("WdfRequestSend") {
-            let _origin = self.rt.finish_lower_read(&mut self.tracker, number, ticket);
+        let sent = !failed("WdfRequestSend");
+        let action = self
+            .rt
+            .complete_lower_read_send(&mut self.tracker, number, ticket, sent);
+        if action == PostSendAction::DeleteUnsent {
             return;
         }
         self.inflight.push((label, ticket));

@@ -304,21 +304,6 @@ impl DeviceRuntime {
         tracker.prepare(read).ok_or(ClaimRefused::TooManyInFlight)
     }
 
-    /// Convenience single-step claim for synchronous host tests (`prepare` + `Sent`).
-    ///
-    /// # Errors
-    /// Returns [`ClaimRefused`] if not configured or all slots are full.
-    pub fn claim_lower_read<H: Copy + PartialEq, const N: usize>(
-        &self,
-        tracker: &mut ReadTracker<H, N>,
-        read: H,
-    ) -> Result<ReadTicket, ClaimRefused> {
-        if self.device_status() != DeviceStatus::D0ActiveAndConfigured {
-            return Err(ClaimRefused::NotConfigured);
-        }
-        tracker.claim(read).ok_or(ClaimRefused::TooManyInFlight)
-    }
-
     /// Finalizes `WdfRequestSend` in `tracker`.
     #[must_use]
     pub fn complete_lower_read_send<H: Copy + PartialEq, const N: usize>(
@@ -412,20 +397,29 @@ mod tests {
         assert_eq!(rt.device_status(), DeviceStatus::D3);
     }
 
+    /// `prepare_lower_read` + a successful send, as the glue registers a read.
+    fn send(rt: &DeviceRuntime, tracker: &mut Tracker, read: u32) -> ReadTicket {
+        let ticket = rt.prepare_lower_read(tracker, read).expect("free slot");
+        assert_eq!(
+            rt.complete_lower_read_send(tracker, read, ticket, true),
+            PostSendAction::None
+        );
+        ticket
+    }
+
     #[test]
     fn claims_need_a_configured_device_and_a_free_slot() {
         let rt = DeviceRuntime::new();
         let mut tracker = Tracker::new();
         assert_eq!(
-            rt.claim_lower_read(&mut tracker, 1),
+            rt.prepare_lower_read(&mut tracker, 1),
             Err(ClaimRefused::NotConfigured)
         );
         rt.on_d0_entry(1);
         let _outcome = rt.on_self_managed_io_init_or_restart(&mut tracker, STATUS_SUCCESS, || 1);
-        let tickets =
-            [1, 2, 3, 4].map(|read| rt.claim_lower_read(&mut tracker, read).expect("free slot"));
+        let tickets = [1, 2, 3, 4].map(|read| send(&rt, &mut tracker, read));
         assert_eq!(
-            rt.claim_lower_read(&mut tracker, 5),
+            rt.prepare_lower_read(&mut tracker, 5),
             Err(ClaimRefused::TooManyInFlight)
         );
         assert_eq!(tracker.in_flight(), 4);
@@ -434,7 +428,7 @@ mod tests {
             rt.finish_lower_read(&mut tracker, 2, tickets[1]),
             LowerReadOrigin::Current
         );
-        let _reclaimed: ReadTicket = rt.claim_lower_read(&mut tracker, 5).expect("freed slot");
+        let _reclaimed = send(&rt, &mut tracker, 5);
     }
 
     #[test]
