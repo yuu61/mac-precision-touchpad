@@ -1,8 +1,8 @@
 //! PnP/power sequencing: `AmtPtpDeviceUsbKmEvtDevicePrepareHardware` (Device.c:130-272),
 //! `SelectInterruptInterface` (Device.c:418-501), `AmtPtpConfigContReaderForInterruptEndPoint`
 //! (Interrupt.c:14-87), `AmtPtpEvtDeviceD0Entry` / `AmtPtpEvtDeviceD0Exit` (Device.c:275-416), the
-//! continuous reader's `EvtUsbTargetPipeReadersFailed` and the queue's `EvtIoStop`, plus the static
-//! configuration the glue passes to WDF (queues and reader).
+//! continuous reader's `EvtUsbTargetPipeReadersFailed` and the queue's `EvtIoStop`, plus the reader
+//! configuration the glue passes to WDF.
 //!
 //! The WDF calls are behind [`UsbHardware`]; the order of the calls, which failures are returned and
 //! which are ignored, and every context update live here.
@@ -328,61 +328,6 @@ pub enum IoStopAction {
 pub const fn io_stop(_action_flags: u32) -> IoStopAction {
     IoStopAction::None
 }
-
-/// `WDF_IO_QUEUE_DISPATCH_TYPE` of a queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum QueueDispatch {
-    /// `WdfIoQueueDispatchParallel` (2).
-    Parallel = 2,
-    /// `WdfIoQueueDispatchManual` (3).
-    Manual = 3,
-}
-
-/// `WDF_TRI_STATE` of `WDF_IO_QUEUE_CONFIG.PowerManaged`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum PowerManaged {
-    /// `WdfFalse` (0).
-    False = 0,
-    /// `WdfUseDefault` (2). For a filter (`WdfFdoInitSetFilter`) this means "not power-managed".
-    UseDefault = 2,
-}
-
-/// The `WDF_IO_QUEUE_CONFIG` of one queue (Queue.c:24-103). Object attributes: none (parent = device).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct QueueSpec {
-    /// `DispatchType`.
-    pub dispatch: QueueDispatch,
-    /// `PowerManaged`.
-    pub power_managed: PowerManaged,
-    /// `DefaultQueue` (`WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE`).
-    pub default_queue: bool,
-    /// `EvtIoInternalDeviceControl` registered (the dispatcher, see [`crate::usb::hid::route_internal_ioctl`]).
-    pub internal_device_control: bool,
-    /// `EvtIoStop` registered ([`io_stop`]).
-    pub io_stop: bool,
-}
-
-/// The default queue: `WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&cfg, WdfIoQueueDispatchParallel)` with
-/// `EvtIoInternalDeviceControl` and `EvtIoStop`. The handle is not kept.
-pub const DEFAULT_QUEUE: QueueSpec = QueueSpec {
-    dispatch: QueueDispatch::Parallel,
-    power_managed: PowerManaged::UseDefault,
-    default_queue: true,
-    internal_device_control: true,
-    io_stop: true,
-};
-
-/// The `InputQueue` for pended `READ_REPORTs`: `WDF_IO_QUEUE_CONFIG_INIT(&cfg, WdfIoQueueDispatchManual)`,
-/// `PowerManaged = WdfFalse`, no callbacks. Never started, stopped or purged by the driver.
-pub const INPUT_QUEUE: QueueSpec = QueueSpec {
-    dispatch: QueueDispatch::Manual,
-    power_managed: PowerManaged::False,
-    default_queue: false,
-    internal_device_control: false,
-    io_stop: false,
-};
 
 #[cfg(test)]
 mod tests;

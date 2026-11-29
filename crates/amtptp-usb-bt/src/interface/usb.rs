@@ -16,7 +16,7 @@
 //! - [`reader`]: the reader's completion and the parked `READ_REPORT`s, over [`reader::ReaderIo`] and
 //!   the read pipeline of `amtptp_core::hid::pipeline`.
 //! - [`lifecycle`]: `PrepareHardware` / `D0Entry` / `D0Exit` sequencing over [`lifecycle::UsbHardware`], the
-//!   readers-failed and `EvtIoStop` decisions, and the queue and reader configuration.
+//!   readers-failed and `EvtIoStop` decisions, and the reader configuration.
 //! - [`status`]: the NTSTATUS values and the [`status::Completion`] (status + Information) type.
 //! - [`output`]: the request output buffer as written by `WdfMemoryCopyFromBuffer` ([`output::OutputMemory`]).
 //!

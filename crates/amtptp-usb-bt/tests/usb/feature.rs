@@ -143,7 +143,7 @@ fn expected_gates(r: &Record, st_out: &std::collections::BTreeMap<String, String
     }
 }
 
-fn check(r: &Record, o: &Outcome) -> usize {
+fn check(r: &Record, o: &Outcome) {
     let id = r.id();
     assert_eq!(r.req("completed"), "1", "{id}");
     assert_eq!(
@@ -167,9 +167,7 @@ fn check(r: &Record, o: &Outcome) -> usize {
     assert_eq!(o.wsm_out, st_out["wsm"] == "1", "{id}: wsm");
     assert_eq!(o.gates_out, expected_gates(r, &st_out), "{id}: gates");
     assert_eq!(o.wire, r.req("wire"), "{id}: wire");
-    let (expected_ops, null_deletes) = normalize_ops(r.req("ops"));
-    assert_eq!(o.ops, expected_ops, "{id}: ops");
-    null_deletes
+    assert_eq!(o.ops, normalize_ops(r.req("ops")), "{id}: ops");
 }
 
 #[test]
@@ -241,23 +239,21 @@ fn feature_fixture() {
             tally.add("b4_fixed/mode0_switches_off");
             continue;
         }
-        let null_deletes = check(r, &o);
-        let bucket = if r.has_tag("c_bugcheck_B4") {
-            // ops identical except the C's WdfObjectDelete(NULL), which the port does not do.
-            "p2_fixed/c_bugcheck_B4"
-        } else if r.has_tag("c_pool_overrun_B3") {
-            // The harness models the P2 allocation (4 zeroed bytes): asserted as written.
+        if r.has_tag("c_bugcheck_B4") {
+            // The C driver's per-transfer WdfMemoryCreate failed. The port keeps one transfer
+            // buffer, so there is no allocation to fail.
+            assert!(r.req("inject").starts_with("mem_create:"), "{id}");
+            tally.add("retired/c_transfer_allocation_B4");
+            continue;
+        }
+        check(r, &o);
+        let bucket = if r.has_tag("c_pool_overrun_B3") {
+            // The transfer buffer is 4 bytes, as the C driver's wLength needs (it allocated 2).
             "driver/c_pool_overrun_B3_as_written"
         } else {
             assert!(r.tags().is_empty(), "{id}: unhandled tags");
             "driver"
         };
-        if null_deletes > 0 {
-            assert!(
-                r.has_tag("c_bugcheck_B4"),
-                "{id}: obj_delete:null only on the B4 path"
-            );
-        }
         tally.add(bucket);
     }
     // Two of the four ub_oob_read records (mode byte 3 past the report) had STATUS_SUCCESS in C.
@@ -270,7 +266,7 @@ fn feature_fixture() {
             ("b4_fixed/short_report_0x04", 4),
             ("driver", 124),
             ("driver/c_pool_overrun_B3_as_written", 6),
-            ("p2_fixed/c_bugcheck_B4", 2),
+            ("retired/c_transfer_allocation_B4", 2),
         ],
     );
 }

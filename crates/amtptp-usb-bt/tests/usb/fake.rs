@@ -2,15 +2,17 @@
 //! model"): one interrupt IN pipe (EP 0x83) by default, `GET_REPORT` answered with `02 00`, at most `mdlen`
 //! (4) bytes delivered, failure injection per WDF call, and a call log in the fixtures' `ops` notation
 //! (normalized: only the arguments the Rust port is expected to reproduce).
+//!
+//! The C driver allocated a `WDFMEMORY` for every control transfer. The port keeps one transfer
+//! buffer under its mode-switch lock, and so does the fake: the allocation and its deletion are not
+//! in the log, and are dropped from the C records ([`normalize_ops`]).
 #![allow(
     dead_code,
     reason = "Each integration test target uses a different subset of these helpers"
 )]
 
 use amtptp_usb_bt::usb::status::STATUS_INVALID_DEVICE_STATE;
-use core::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use amtptp_usb_bt::usb::lifecycle::{
     ContinuousReaderConfig, UsbHardware, UsbPipeInfo, UsbPipeType,
@@ -23,27 +25,12 @@ use amtptp_usb_bt::usb::wellspring::{
 
 use super::common::{status_str, to_hex};
 
-/// The transfer buffer; its drop is `WdfObjectDelete(memory)`.
-pub struct FakeBuffer {
-    data: [u8; WELLSPRING_DATA_LEN],
-    ops: Rc<RefCell<Vec<String>>>,
-}
-
-impl AsMut<[u8; WELLSPRING_DATA_LEN]> for FakeBuffer {
-    fn as_mut(&mut self) -> &mut [u8; WELLSPRING_DATA_LEN] {
-        &mut self.data
-    }
-}
-
-impl Drop for FakeBuffer {
-    fn drop(&mut self) {
-        self.ops.borrow_mut().push("obj_delete:memory".to_owned());
-    }
-}
-
 pub struct FakeHw {
-    pub ops: Rc<RefCell<Vec<String>>>,
+    pub ops: Vec<String>,
     pub wire: Vec<String>,
+    /// The transfer buffer the mode-switch lock guards. Not zero at first: the core must fill in
+    /// every byte it sends.
+    pub transfer_buffer: [u8; WELLSPRING_DATA_LEN],
     /// Injected failures by harness point name (`usbdev_create`, `ctl_read`, ...). 0 = no failure.
     pub inject: BTreeMap<String, i32>,
     /// `GET_REPORT` response (`02 00` by default).
@@ -63,8 +50,9 @@ pub struct FakeHw {
 impl FakeHw {
     pub fn new(product_id: u16) -> Self {
         Self {
-            ops: Rc::default(),
+            ops: Vec::new(),
             wire: Vec::new(),
+            transfer_buffer: [0xEE; WELLSPRING_DATA_LEN],
             inject: BTreeMap::new(),
             ctl_read_response: vec![0x02, 0x00],
             pipes: vec![(4, 0x83)],
@@ -93,11 +81,11 @@ impl FakeHw {
         self.inject.get(point).copied()
     }
 
-    fn log(&self, op: String) {
-        self.ops.borrow_mut().push(op);
+    fn log(&mut self, op: String) {
+        self.ops.push(op);
     }
 
-    fn log_st(&self, name: &str, args: &str, st: Option<i32>) {
+    fn log_st(&mut self, name: &str, args: &str, st: Option<i32>) {
         let mut op = name.to_owned();
         let mut parts: Vec<String> = Vec::new();
         if !args.is_empty() {
@@ -115,7 +103,7 @@ impl FakeHw {
 
     /// Takes the ops and wire logs (for one fixture step).
     pub fn take_logs(&mut self) -> (Vec<String>, String) {
-        let ops = core::mem::take(&mut *self.ops.borrow_mut());
+        let ops = core::mem::take(&mut self.ops);
         let wire = core::mem::take(&mut self.wire);
         let wire = if wire.is_empty() {
             "-".to_owned()
@@ -123,19 +111,6 @@ impl FakeHw {
             wire.join(";")
         };
         (ops, wire)
-    }
-
-    fn allocate_transfer_buffer(&self) -> Result<FakeBuffer, NtStatus> {
-        let st = self.injected("mem_create");
-        self.log_st("mem_create", "", st);
-        match st {
-            Some(st) => Err(st),
-            // Deliberately not zero: the core must zero the buffer itself (RtlZeroMemory).
-            None => Ok(FakeBuffer {
-                data: [0xEE; WELLSPRING_DATA_LEN],
-                ops: Rc::clone(&self.ops),
-            }),
-        }
     }
 
     fn control_transfer(
@@ -277,22 +252,15 @@ impl UsbHardware for FakeHw {
 }
 
 /// Normalizes a fixture `ops` string to the notation [`FakeHw`] logs: keeps only the arguments the Rust
-/// port reproduces. Returns the normalized ops and the number of `obj_delete:null` entries removed
-/// (`WdfObjectDelete(NULL)`, spec B4, fixed in Rust).
-pub fn normalize_ops(ops: &str) -> (Vec<String>, usize) {
+/// port reproduces, and drops the C driver's per-transfer `WdfMemoryCreate` and `WdfObjectDelete`.
+pub fn normalize_ops(ops: &str) -> Vec<String> {
     if ops == "-" {
-        return (Vec::new(), 0);
+        return Vec::new();
     }
     let mut out = Vec::new();
-    let mut null_deletes = 0;
     for op in ops.split('|') {
         let (name, args) = op.split_once(':').unwrap_or((op, ""));
-        if name == "obj_delete" {
-            if args == "null" {
-                null_deletes += 1;
-            } else {
-                out.push(format!("obj_delete:{args}"));
-            }
+        if matches!(name, "mem_create" | "obj_delete") {
             continue;
         }
         let keep: &[&str] = match name {
@@ -342,7 +310,7 @@ pub fn normalize_ops(ops: &str) -> (Vec<String>, usize) {
         }
         out.push(s);
     }
-    (out, null_deletes)
+    out
 }
 
 impl ControlTransfer for FakeHw {
@@ -350,14 +318,12 @@ impl ControlTransfer for FakeHw {
         assert_eq!(self.serialized_depth, 0);
         self.serialized_depth += 1;
         let result = f(&mut |register, on| {
-            // The C fixture records transient allocation and deletion around the wire exchange.
-            let mut buffer = match self.allocate_transfer_buffer() {
-                Ok(buffer) => buffer,
-                Err(status) => return status,
-            };
-            register.set_mode(buffer.as_mut(), on, |setup, data| {
+            let mut buffer = self.transfer_buffer;
+            let status = register.set_mode(&mut buffer, on, |setup, data| {
                 self.control_transfer(*setup, data)
-            })
+            });
+            self.transfer_buffer = buffer;
+            status
         });
         self.serialized_depth -= 1;
         result
