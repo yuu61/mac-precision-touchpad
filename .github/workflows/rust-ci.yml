@@ -10,8 +10,10 @@ on:
       - 'crates/**'
       - 'drivers/**'
       - 'tools/xtask/**'
+      - 'tools/tracing/**'
       - '**/*.rs'
       - 'packaging/*.inx'
+      - 'README.md'
       - '.github/workflows/rust-ci.yml'
       - '.github/scripts/rust-ci*.ps1'
   push:
@@ -24,8 +26,10 @@ on:
       - 'crates/**'
       - 'drivers/**'
       - 'tools/xtask/**'
+      - 'tools/tracing/**'
       - '**/*.rs'
       - 'packaging/*.inx'
+      - 'README.md'
       - '.github/workflows/rust-ci.yml'
       - '.github/scripts/rust-ci*.ps1'
   workflow_dispatch:
@@ -61,10 +65,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check Rust file lengths
-        shell: pwsh
-        run: ./.github/scripts/rust-ci-file-length.ps1
-
       - name: Detect impacted packages
         id: detect
         shell: pwsh
@@ -73,6 +73,26 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: ./.github/scripts/rust-ci-scope.ps1 -EventName $env:EVENT_NAME -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA
+
+  checks:
+    # The cheap whole-repository steps of `cargo xtask check`. None needs the WDK, so they run on
+    # Linux for every change, next to the scoped jobs.
+    name: File length, rustfmt and SPI dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust and rustfmt
+        run: ./.github/scripts/rust-ci-toolchain.ps1 -Toolchain $env:RUSTUP_TOOLCHAIN -Components rustfmt
+
+      - name: cargo xtask check lines fmt spi-deps
+        run: cargo xtask check lines fmt spi-deps
 
   host:
     name: Host tests and Clippy
@@ -99,7 +119,9 @@ jobs:
           workspaces: ". -> target"
 
       - name: Host tests and Clippy (${{ needs.scope.outputs.host_packages }})
-        run: ./.github/scripts/rust-ci-host.ps1 -Packages $env:HOST_PACKAGES
+        run: |
+          $packages = -split $env:HOST_PACKAGES | ForEach-Object { '--package', $_ }
+          cargo xtask check host @packages
 
       - name: Check host Cargo.lock
         run: git diff --exit-code -- Cargo.lock
@@ -120,7 +142,6 @@ jobs:
       DRIVER_ARCH: ${{ matrix.arch }}
       DRIVER_TARGET: ${{ matrix.target }}
       DRIVER_PACKAGES: ${{ matrix.packages }}
-      LINT_SUPPORT: ${{ matrix.lint_support }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -134,11 +155,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "v1-kmdf-${{ matrix.arch }}-${{ matrix.lint_support }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.KIT_PACKAGE_VERSION }}"
-          workspaces: "drivers -> target"
+          prefix-key: "v2-kmdf-${{ matrix.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.KIT_PACKAGE_VERSION }}"
+          workspaces: |
+            . -> target
+            drivers -> target
 
       - name: Driver Clippy (${{ matrix.packages }})
-        run: ./.github/scripts/rust-ci-driver.ps1 -Target $env:DRIVER_TARGET -Packages $env:DRIVER_PACKAGES -Toolchain $env:RUSTUP_TOOLCHAIN -LintSupport:($env:LINT_SUPPORT -eq 'true')
+        run: |
+          $packages = -split $env:DRIVER_PACKAGES | ForEach-Object { '--package', $_ }
+          cargo xtask check drivers --arch $env:DRIVER_ARCH @packages
 
       - name: Check driver Cargo.lock
         run: git diff --exit-code -- drivers/Cargo.lock
@@ -195,7 +220,7 @@ jobs:
 
   ci:
     name: Rust CI
-    needs: [scope, host, drivers, package]
+    needs: [scope, checks, host, drivers, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -209,7 +234,8 @@ jobs:
         shell: pwsh
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
           HOST_RESULT: ${{ needs.host.result }}
           DRIVERS_RESULT: ${{ needs.drivers.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
-        run: ./.github/scripts/rust-ci-verify.ps1 -ScopeResult $env:SCOPE_RESULT -HostResult $env:HOST_RESULT -DriversResult $env:DRIVERS_RESULT -PackageResult $env:PACKAGE_RESULT
+        run: ./.github/scripts/rust-ci-verify.ps1 -ScopeResult $env:SCOPE_RESULT -ChecksResult $env:CHECKS_RESULT -HostResult $env:HOST_RESULT -DriversResult $env:DRIVERS_RESULT -PackageResult $env:PACKAGE_RESULT
