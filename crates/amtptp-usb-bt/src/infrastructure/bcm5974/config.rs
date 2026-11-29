@@ -75,18 +75,6 @@ impl TrackpadType {
         // All operands are small positive constants; the C computes this in `size_t`.
         (self.header() + self.finger_size() * MAX_FINGERS as i32) as usize
     }
-
-    /// The C enumerator name (`"TYPE1"` ... `"TYPE5"`).
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Type1 => "TYPE1",
-            Self::Type2 => "TYPE2",
-            Self::Type3 => "TYPE3",
-            Self::Type4 => "TYPE4",
-            Self::Type5 => "TYPE5",
-        }
-    }
 }
 
 /// Raw coordinate limits for one axis.

@@ -108,12 +108,6 @@ impl UsbMsg {
         }
     }
 
-    /// Whether the device returned the mode byte for raw multitouch input.
-    #[must_use]
-    pub fn is_enabled(self, data: &[u8; MODE_SWITCH_TRANSFER_LEN]) -> bool {
-        data.get(self.mode_offset) == Some(&self.mode_on)
-    }
-
     /// Replaces the mode byte and preserves the other bytes returned by `GET_REPORT`.
     pub fn apply_mode(self, data: &mut [u8; MODE_SWITCH_TRANSFER_LEN], enabled: bool) {
         if let Some(byte) = data.get_mut(self.mode_offset) {

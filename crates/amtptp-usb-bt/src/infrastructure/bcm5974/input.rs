@@ -1,8 +1,7 @@
 //! USB input report assembly and contact decoding for Wellspring and Magic Trackpad 2.
 
 use amtptp_core::domain::Contact;
-use amtptp_core::hid::common::{MAX_FINGERS, PTP_CONTACT_SLOTS};
-use amtptp_core::hid::input::{PtpContact, PtpReport};
+use amtptp_core::hid::common::MAX_FINGERS;
 
 use crate::bcm5974::config::{Bcm5974Config, MAGIC_TRACKPAD_2, TrackpadType};
 
@@ -45,37 +44,6 @@ pub const fn usb_contact_count(format: TrackpadType, packet_len: usize) -> Optio
     } else {
         None
     }
-}
-
-/// Assembles a stateless PTP report from a USB frame without contact tracking.
-#[must_use]
-pub fn build_usb_report<F>(
-    format: TrackpadType,
-    packet: &[u8],
-    report_touch: bool,
-    report_button: bool,
-    mut decode_contact: F,
-) -> PtpReport
-where
-    F: FnMut(&[u8], usize) -> PtpContact,
-{
-    let mut report = PtpReport::EMPTY;
-    if report_touch {
-        let header = format.header() as usize;
-        let stride = format.finger_size() as usize;
-        let count = (packet.len().saturating_sub(header) / stride).min(PTP_CONTACT_SLOTS);
-        report.contact_count = count as u8;
-        let base = header + format.delta() as usize;
-        for (slot, contact) in report.contacts.iter_mut().take(count).enumerate() {
-            let start = base + slot * stride;
-            let finger = packet.get(start..).unwrap_or_default();
-            *contact = decode_contact(finger, slot);
-        }
-    }
-    if report_button && usb_button_pressed(format, packet) {
-        report.is_button_clicked = 1;
-    }
-    report
 }
 
 /// Decodes up to the supported number of observations from a validated USB frame.

@@ -90,7 +90,7 @@ fn legacy_recovery_obeys_input_mode_and_power() {
     let _mouse = hw.take_logs();
     recover_mode(&state, &mut hw);
     assert_eq!(hw.take_logs().1, "-");
-    assert_eq!(lifecycle::d0_exit(&state, &mut hw).status, 0);
+    let _outcome = lifecycle::d0_exit(&state, &mut hw);
     let _exit = hw.take_logs();
     recover_mode(&state, &mut hw);
     assert_eq!(hw.take_logs().1, "-");

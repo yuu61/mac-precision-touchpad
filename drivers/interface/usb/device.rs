@@ -19,7 +19,9 @@ use wdf_support::init::{
     object_attributes_init, object_attributes_init_context_type, pnppower_event_callbacks_init,
     workitem_config_init,
 };
-use wdf_support::ntstatus::{NT_SUCCESS, STATUS_CANCELLED, STATUS_INVALID_DEVICE_STATE};
+use wdf_support::ntstatus::{
+    NT_SUCCESS, STATUS_CANCELLED, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS,
+};
 use wdf_support::queue::drain_manual_queue;
 use wdk_sys::{
     NTSTATUS, PWDFDEVICE_INIT, WDF_POWER_DEVICE_STATE, WDFCMRESLIST, WDFDEVICE, WDFDRIVER,
@@ -321,5 +323,5 @@ unsafe extern "C" fn evt_device_d0_exit(
             win_ntstatus("Status", &mode_switch_status)
         );
     }
-    outcome.status
+    STATUS_SUCCESS
 }
