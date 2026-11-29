@@ -30,7 +30,7 @@ use wdk_sys::{
 };
 
 use crate::PROVIDER;
-use crate::context::DeviceContext;
+use crate::context::{DeviceContext, ParkedRead};
 use crate::trace::KW_QUEUE;
 use crate::usb::UsbIo;
 
@@ -128,10 +128,11 @@ pub(crate) fn complete(request: Request, completion: Completion) {
 }
 
 /// The `WDFMEMORY` of `WdfRequestRetrieveOutputMemory`, written with `WdfMemoryCopyFromBuffer` (so the
-/// framework produces the copy status, as for the C). Valid while the request is not completed.
+/// framework produces the copy status, as for the C). Valid while the request is not completed: it
+/// borrows the request (or its handle) that owns it.
 pub(crate) struct RequestOutputMemory<'r> {
     memory: WDFMEMORY,
-    _request: PhantomData<&'r Request>,
+    _request: PhantomData<&'r ()>,
 }
 
 impl OutputMemory for RequestOutputMemory<'_> {
@@ -147,8 +148,24 @@ impl OutputMemory for RequestOutputMemory<'_> {
 pub(crate) fn retrieve_output_memory(
     request: &Request,
 ) -> Result<RequestOutputMemory<'_>, NtStatus> {
-    // SAFETY: the borrowed request remains live for the memory object's lifetime.
-    let memory = unsafe { wdf_hid::retrieve_output_memory(request.as_raw()) }?;
+    // SAFETY: the borrowed request is owned and stays live for the memory object's lifetime.
+    unsafe { output_memory_of(request.as_raw()) }
+}
+
+/// [`retrieve_output_memory`] of a parked read held as a raw handle (under the pipeline lock).
+pub(crate) fn retrieve_parked_output_memory(
+    request: &ParkedRead,
+) -> Result<RequestOutputMemory<'_>, NtStatus> {
+    // SAFETY: a parked read taken from `InputQueue` is owned by the driver until it is completed
+    // outside the lock, after the memory object's last use (it borrows the handle).
+    unsafe { output_memory_of(request.get()) }
+}
+
+/// # Safety
+/// `request` is a live request the driver owns for at least `'r`.
+unsafe fn output_memory_of<'r>(request: WDFREQUEST) -> Result<RequestOutputMemory<'r>, NtStatus> {
+    // SAFETY: caller contract.
+    let memory = unsafe { wdf_hid::retrieve_output_memory(request) }?;
     if memory.is_null() {
         // Impossible (success always returns a memory object); never complete as success without data.
         return Err(STATUS_INVALID_DEVICE_STATE);

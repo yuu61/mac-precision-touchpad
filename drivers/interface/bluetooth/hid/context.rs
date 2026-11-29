@@ -6,7 +6,7 @@
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 use amtptp_usb_bt::bluetooth::{
     CompletionQueue, ContactTracker, DeviceState, NtStatus, ReadTicket, ReadTracker,
@@ -92,6 +92,20 @@ pub(crate) struct PendingLink {
     pub(crate) len: usize,
 }
 
+/// Where the data source's target is in its open/close cycle (not in C).
+///
+/// Only the source work item opens the target by name, and only from `Closed` (`Opening` keeps two
+/// runs of it apart). An arrival while the collection is closed for a query-remove does not open it:
+/// the removal callbacks reopen or close it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SourceState {
+    Closed = 0,
+    Opening = 1,
+    Open = 2,
+    QueryRemoved = 3,
+}
+
 /// `DEVICE_CONTEXT` (Device.h:26-60).
 ///
 /// The non-handle fields (IDs, transport parameters, `DeviceConfigured`, `LastReportTime`, the
@@ -112,9 +126,18 @@ pub(crate) struct DeviceContext {
     hid_read_queue: AtomicPtr<WDFQUEUE__>,
     /// `HidReadBufferLookaside`: 1024-byte `NonPagedPoolNx` buffers for lower reads.
     hid_read_buffer_lookaside: AtomicPtr<WDFLOOKASIDE__>,
-    /// The data source's remote I/O target (the trackpad's vendor collection, `Col03`); NULL while it
-    /// is not open. C's `HidIoTarget` was the default local target, usable after the detour.
+    /// The data source's remote I/O target (the trackpad's vendor collection, `Col03`) while it is
+    /// open, NULL otherwise: what every request to the source is sent to. C's `HidIoTarget` was the
+    /// default local target, usable after the detour.
     hid_io_target: AtomicPtr<WDFIOTARGET__>,
+    /// The remote I/O target object behind `hid_io_target` (not in C): created once at the first
+    /// start (parent = the device), opened and closed as the collection comes and goes, and never
+    /// deleted by the driver (the framework deletes it with the device). A sender that read
+    /// `hid_io_target` just before the source closed therefore holds a closed but valid handle, whose
+    /// requests fail, instead of a deleted one, which would bugcheck.
+    source_target: AtomicPtr<WDFIOTARGET__>,
+    /// [`SourceState`] of `source_target`.
+    source_state: AtomicU8,
     /// `HidTransportRecoveryTimer`: one-shot passive-level retry timer.
     hid_transport_recovery_timer: AtomicPtr<WDFTIMER__>,
     /// `HidTransportRecoveryWorkItem`: re-issues a lower read at `PASSIVE_LEVEL`.
@@ -146,6 +169,8 @@ impl DeviceContext {
             hid_read_queue: AtomicPtr::new(null_mut()),
             hid_read_buffer_lookaside: AtomicPtr::new(null_mut()),
             hid_io_target: AtomicPtr::new(null_mut()),
+            source_target: AtomicPtr::new(null_mut()),
+            source_state: AtomicU8::new(SourceState::Closed as u8),
             hid_transport_recovery_timer: AtomicPtr::new(null_mut()),
             hid_transport_recovery_work_item: AtomicPtr::new(null_mut()),
             pipeline: SpinLocked::new(InputPipeline::new()),
@@ -214,6 +239,48 @@ impl DeviceContext {
         self.hid_io_target.store(target, Ordering::Release);
     }
 
+    /// Unpublishes the data source's target; the previous value (NULL if it was not published).
+    pub(crate) fn take_hid_io_target(&self) -> WDFIOTARGET {
+        self.hid_io_target.swap(null_mut(), Ordering::AcqRel)
+    }
+
+    /// The data source's target object; NULL before the first start.
+    pub(crate) fn source_target(&self) -> WDFIOTARGET {
+        self.source_target.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_source_target(&self, target: WDFIOTARGET) {
+        self.source_target.store(target, Ordering::Release);
+    }
+
+    pub(crate) fn set_source_state(&self, state: SourceState) {
+        self.source_state.store(state as u8, Ordering::Release);
+    }
+
+    /// `Closed` -> `Opening`, for the source work item; false in any other state.
+    pub(crate) fn begin_source_open(&self) -> bool {
+        self.source_state
+            .compare_exchange(
+                SourceState::Closed as u8,
+                SourceState::Opening as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// `Opening` -> `Open`; false if a query-remove came in between.
+    pub(crate) fn finish_source_open(&self) -> bool {
+        self.source_state
+            .compare_exchange(
+                SourceState::Opening as u8,
+                SourceState::Open as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
     pub(crate) fn recovery_timer(&self) -> WDFTIMER {
         self.hid_transport_recovery_timer.load(Ordering::Relaxed)
     }
@@ -264,8 +331,8 @@ pub(crate) struct WorkerRequestContext {
     pub(crate) device_context: ContextPtr<DeviceContext>,
     /// `RequestMemory`: the lookaside buffer formatted as the request's output buffer.
     pub(crate) request_memory: WdfHandle<WDFMEMORY__>,
-    /// The epoch the read was registered in (not in C); written right before the send.
-    pub(crate) ticket: ReadTicket,
+    /// The read's ticket (not in C): `None` until it is registered, written right before the send.
+    pub(crate) ticket: Option<ReadTicket>,
 }
 
 declare_context_type!(

@@ -16,7 +16,6 @@ use wdf_support::init::{
     timer_config_init,
 };
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
-use wdf_support::request::Request;
 use wdf_support::sync::SpinLocked;
 use wdk_sys::{
     _POOL_TYPE, _WDF_DEVICE_FAILED_ACTION, _WDF_EXECUTION_LEVEL, NTSTATUS, PWDFDEVICE_INIT,
@@ -38,11 +37,16 @@ use power::{
 /// A lower read request as the read tracker stores it.
 pub(crate) type LowerRead = WdfHandle<WDFREQUEST__>;
 
+/// An upstream `READ_REPORT` taken from `HidQueue` under the read lock, held as a raw handle: it
+/// becomes a [`Request`](wdf_support::request::Request), whose drop completes it, only outside the lock, so no path inside the lock
+/// can complete it (HIDCLASS would send the next read into the same lock).
+pub(crate) type ParkedRead = WdfHandle<WDFREQUEST__>;
+
 /// Guarded pipeline state: lower reads, contact tracker, and serialized upper completions.
 pub(crate) type SpiPipeline = (
     ReadTracker<LowerRead>,
     ContactTracker,
-    CompletionQueue<(Request, NTSTATUS)>,
+    CompletionQueue<(ParkedRead, NTSTATUS)>,
 );
 
 /// Port of the C `DEVICE_CONTEXT` (Device.h:56-84). Named `DEVICE_CONTEXT` for `!wdfkd`.

@@ -1,12 +1,21 @@
 //! Power and read behavior while the vendor collection opens and closes.
 
+use std::rc::Rc;
+
 use super::{bluetooth, read_report, start};
 use crate::common::pipeline::work_item_callback;
 use crate::common::pnp::{
     d0_entry, d0_exit, recovery_timer_callback, self_managed_io_init, self_managed_io_restart,
     source_closed, source_opened,
 };
-use amtptp_usb_bt::bluetooth::STATUS_SUCCESS;
+use crate::common::{FORMAT_FAIL, Mock};
+use amtptp_usb_bt::bluetooth::{DeviceState, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
+
+fn device_failures(m: &Mock) -> usize {
+    m.ev.iter()
+        .filter(|e| e.starts_with("WdfDeviceSetFailed("))
+        .count()
+}
 
 /// Until the data source opens, the start sends nothing and parks the upper reads; when it opens, the
 /// mode switch goes out and every parked read gets its lower read.
@@ -93,4 +102,42 @@ fn the_source_opening_out_of_d0_waits_for_the_restart() {
     assert_eq!(self_managed_io_restart(&mut m, &state), STATUS_SUCCESS);
     assert!(state.device_configured());
     assert_eq!(m.sends.len(), 1);
+}
+
+/// A query-remove of the source between the target read and the format of a lower read fails the
+/// format: the read is dropped quietly and the device is not restarted. The same format failure
+/// with the source still open restarts it.
+#[test]
+fn a_source_closing_during_a_lower_read_does_not_fail_the_device() {
+    let state = Rc::new(DeviceState::new());
+    let mut m = Mock::new();
+    start(&state, &mut m);
+    m.faults.source_closes_on_format = Some(Rc::clone(&state));
+    m.faults.lower_format = Some(STATUS_INVALID_DEVICE_STATE);
+    let _req = read_report(&state, &mut m);
+    assert!(!state.source_open());
+    assert_eq!(device_failures(&m), 0, "{:?}", m.ev);
+    assert_eq!((m.in_flight(), m.lower_reads_pending), (0, 0));
+    assert_eq!(m.read_queue.len(), 1, "the upper read stays parked");
+
+    let (state, mut m) = bluetooth();
+    start(&state, &mut m);
+    m.faults.lower_format = Some(FORMAT_FAIL);
+    let _req = read_report(&state, &mut m);
+    assert_eq!(device_failures(&m), 1, "{:?}", m.ev);
+}
+
+/// A lower read that finds no published target (the source just closed) sends nothing.
+#[test]
+fn a_lower_read_without_a_published_target_sends_nothing() {
+    let (state, mut m) = bluetooth();
+    start(&state, &mut m);
+    let events = m.ev.len();
+    m.faults.no_lower_target = true;
+    let _req = read_report(&state, &mut m);
+    assert_eq!(
+        m.ev[events..],
+        ["WdfRequestForwardToIoQueue(req=upper1,queue=queue_read)=0x00000000"]
+    );
+    assert_eq!((m.read_queue.len(), m.in_flight()), (1, 0));
 }

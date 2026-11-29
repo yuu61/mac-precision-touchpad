@@ -19,7 +19,7 @@ use crate::hid::BufferTooSmall;
 use crate::hid::bytes::{concat, write_prefix};
 use crate::hid::common::{
     PTP_BUTTON_TYPE_CLICK_PAD, PTP_MAX_CONTACT_POINTS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH,
-    REPORTID_PTPHQA, REPORTID_REPORTMODE,
+    REPORTID_PTPHQA,
 };
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -137,33 +137,6 @@ pub fn write_hqa_report(buf: &mut [u8]) -> Result<(), BufferTooSmall> {
 pub const INPUT_MODE_REPORT_LEN: usize = 2;
 /// Offset of the `Mode` byte in feature report 0x04.
 pub const INPUT_MODE_OFFSET: usize = 1;
-
-/// Feature report 0x04 (`PTP_DEVICE_INPUT_MODE_REPORT`): `[0x04, Mode]`.
-///
-/// `mode` is kept raw: [`crate::hid::common::PTP_COLLECTION_MOUSE`] (0), [`crate::hid::common::PTP_COLLECTION_WINDOWS`]
-/// (3), or any other value Windows sends (the drivers ignore other values in different ways).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InputModeReport {
-    /// `Mode` (byte 1), usage Input Mode (0x52).
-    pub mode: u8,
-}
-
-impl InputModeReport {
-    /// Encodes the report, ID included.
-    #[must_use]
-    pub const fn to_bytes(self) -> [u8; INPUT_MODE_REPORT_LEN] {
-        [REPORTID_REPORTMODE, self.mode]
-    }
-
-    /// Decodes byte 1. Returns `None` if `buf` is shorter than 2 bytes. Byte 0 is not checked.
-    #[must_use]
-    pub const fn from_bytes(buf: &[u8]) -> Option<Self> {
-        match buf.first_chunk::<INPUT_MODE_REPORT_LEN>() {
-            Some(&[_, mode]) => Some(Self { mode }),
-            None => None,
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------------------------------
 // 0x06 selective reporting (function switch)
@@ -330,22 +303,6 @@ mod tests {
         assert_eq!(write_hqa_report(&mut long), Ok(()));
         assert_eq!(long[..HQA_REPORT_LEN], HQA_REPORT);
         assert!(long[HQA_REPORT_LEN..].iter().all(|&b| b == 0x55));
-    }
-
-    #[test]
-    fn input_mode() {
-        assert_eq!(InputModeReport { mode: 3 }.to_bytes(), [0x04, 0x03]);
-        assert_eq!(
-            InputModeReport::from_bytes(&[0x04, 0x00]),
-            Some(InputModeReport { mode: 0 })
-        );
-        // Byte 0 is not validated; extra bytes are ignored.
-        assert_eq!(
-            InputModeReport::from_bytes(&[0xEE, 0x05, 0x77]),
-            Some(InputModeReport { mode: 5 })
-        );
-        assert_eq!(InputModeReport::from_bytes(&[0x04]), None);
-        assert_eq!(InputModeReport::from_bytes(&[]), None);
     }
 
     #[test]

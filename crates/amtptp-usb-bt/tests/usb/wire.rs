@@ -289,7 +289,6 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
                 (lifecycle::d0_entry(state, &mut s.hw), false)
             } else {
                 let outcome = lifecycle::d0_exit(state, &mut s.hw);
-                assert_eq!(outcome.status, 0, "{id}: D0Exit always succeeds");
                 let failed = outcome.mode_switch_status != 0;
                 (outcome.mode_switch_status, failed)
             };

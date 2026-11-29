@@ -33,11 +33,19 @@ type DecodedFrame = ([Contact; MAX_FINGERS as usize], usize, bool);
 /// `PtpFilterInputIssueTransportRequest` (Input.c:39-117): creates, formats and sends one lower read
 /// with two-phase `prepare` / `complete_send` ownership so `WdfRequestCancelSentRequest` is never
 /// called before `WdfRequestSend` succeeds.
+///
+/// The source's target is read once and used for the create, the format and the send. The source can
+/// close in between (a query-remove of `Col03`); the target then stays valid but closed, and the
+/// format or the send fails. A format that fails once the source is closed drops the read quietly,
+/// like a refused registration, instead of restarting the device.
 pub(crate) fn issue_lower_read(io: &mut Filter<'_>, state: &DeviceState) {
     if !state.source_open() {
         return;
     }
-    let Ok(read) = io.create_lower_read() else {
+    let Some(target) = io.lower_read_target() else {
+        return;
+    };
+    let Ok(read) = io.create_lower_read(target) else {
         state.set_device_configured(false);
         io.start_recovery_timer(TRANSPORT_RETRY_DUE_TIME);
         return;
@@ -47,10 +55,12 @@ pub(crate) fn issue_lower_read(io: &mut Filter<'_>, state: &DeviceState) {
         io.set_failed(FailedAction::AttemptRestart);
         return;
     };
-    if !nt_success(io.format_lower_read(read, memory)) {
+    if !nt_success(io.format_lower_read(target, read, memory)) {
         io.delete_lower_memory(memory);
         io.delete_lower_read(read);
-        io.set_failed(FailedAction::AttemptRestart);
+        if state.source_open() {
+            io.set_failed(FailedAction::AttemptRestart);
+        }
         return;
     }
     io.set_lower_read_completion(read);
@@ -59,7 +69,7 @@ pub(crate) fn issue_lower_read(io: &mut Filter<'_>, state: &DeviceState) {
         io.delete_lower_read(read);
         return;
     };
-    let sent = io.send_lower_read(read, ticket);
+    let sent = io.send_lower_read(target, read, ticket);
     if io.complete_lower_read_send(read, ticket, sent) == PostSendAction::DeleteUnsent {
         state.set_device_configured(false);
         io.start_recovery_timer(TRANSPORT_RETRY_DUE_TIME);
@@ -183,11 +193,12 @@ fn deliver_in_lock(
     contacts: &mut ContactTracker,
     completions: &mut CompletionQueue<QueuedCompletion>,
 ) -> Option<EnqueueOutcome<QueuedCompletion>> {
+    // Before the upper read is taken: once it is out of the queue, every path must complete it.
+    let (fingers, count, button_pressed) = decoded?;
     let Ok(upper) = io.retrieve_next_parked_read() else {
         return None;
     };
     let scan_time = state.sample_scan_time(io.query_performance_counter());
-    let (fingers, count, button_pressed) = decoded?;
     let slice = fingers.get(..*count).unwrap_or_default();
     let mut staged = *contacts;
     let report: [u8; PTP_REPORT_LEN] = finish_tracked_report(

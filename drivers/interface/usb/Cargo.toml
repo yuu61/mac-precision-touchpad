@@ -1,6 +1,6 @@
 [package]
 name = "amtptp-device-usb-km"
-description = "AmtPtpDeviceUsbKm: KMDF Precision Touchpad driver for Apple T2 USB trackpads"
+description = "AmtPtpDeviceUsbKm: KMDF Precision Touchpad driver for Apple USB trackpads"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

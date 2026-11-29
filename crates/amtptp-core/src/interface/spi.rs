@@ -94,10 +94,13 @@
 //! - `NotSupported`: complete with [`ioctl::NOT_SUPPORTED_STATUS`].
 //!
 //! **Issue a lower read**: `WdfRequestCreate` (parent: device), `WdfMemoryCreateFromLookaside`, format
-//! [`wire::LOWER_READ_IOCTL`] with the memory as output, set the completion routine,
-//! `runtime.claim_lower_read(tracker, request)` (store the ticket in the request context), `WdfRequestSend`
-//! (on failure `runtime.finish_lower_read`). Any failure deletes what was created and returns silently; the
-//! upstream request stays queued.
+//! [`wire::LOWER_READ_IOCTL`] with the memory as output, set the completion routine, then
+//! `runtime.prepare_lower_read(tracker, request)` under the lock (store the ticket in the request
+//! context), `WdfRequestSend` outside it, and `runtime.complete_lower_read_send(tracker, request, ticket,
+//! sent)` under the lock again: `DeleteUnsent` deletes the request and its memory; `CancelSent` (a
+//! suspend ran during the send) cancels the request once the send has succeeded, so a cancel never
+//! precedes the send. Any failure deletes what was created and returns silently; the upstream request
+//! stays queued.
 //!
 //! **Lower read completion**: `runtime.finish_lower_read(tracker, request, ticket)`; a stale read skips to
 //! cleanup. Otherwise `WdfIoQueueRetrieveNextRequest(HidQueue)`; if none, skip to cleanup (data

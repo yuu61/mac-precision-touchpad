@@ -63,18 +63,22 @@ impl<T, const N: usize> CompletionQueue<T, N> {
     }
 
     /// Pops the next FIFO item for the active drainer, or clears `draining` when empty.
+    ///
+    /// An empty slot (unreachable: `enqueue` fills every slot it counts) is skipped. Returning `None`
+    /// for it would end the drain while `draining` stays set, and every later completion would then
+    /// be queued behind a drainer that no longer runs.
     pub fn next_to_complete(&mut self) -> Option<T> {
-        if self.len == 0 || N == 0 {
-            self.draining = false;
-            return None;
+        // `len > 0` implies `N > 0` (`enqueue` never queues into an empty ring).
+        while self.len > 0 {
+            let item = self.buf.get_mut(self.head).and_then(Option::take);
+            self.head = (self.head + 1) % N;
+            self.len -= 1;
+            if item.is_some() {
+                return item;
+            }
         }
-        let item = self.buf.get_mut(self.head).and_then(Option::take);
-        self.head = (self.head + 1) % N;
-        self.len -= 1;
-        if item.is_none() && self.len == 0 {
-            self.draining = false;
-        }
-        item
+        self.draining = false;
+        None
     }
 }
 
@@ -101,6 +105,24 @@ mod tests {
         // Next arrival starts a fresh drain cycle.
         assert_eq!(q.enqueue(4), EnqueueOutcome::StartDrain(4));
         assert_eq!(q.next_to_complete(), None);
+    }
+
+    #[test]
+    fn an_empty_slot_is_skipped_and_does_not_stall_the_drainer() {
+        let mut q = CompletionQueue::<u32, 4>::new();
+        assert_eq!(q.enqueue(1), EnqueueOutcome::StartDrain(1));
+        assert_eq!(q.enqueue(2), EnqueueOutcome::Queued);
+        assert_eq!(q.enqueue(3), EnqueueOutcome::Queued);
+        // A hole where item 2 was (not reachable through `enqueue`).
+        q.buf[q.head] = None;
+        assert_eq!(q.next_to_complete(), Some(3));
+        assert_eq!(q.next_to_complete(), None);
+        assert_eq!(q.enqueue(4), EnqueueOutcome::StartDrain(4));
+        // A hole as the last item ends the drain.
+        assert_eq!(q.enqueue(5), EnqueueOutcome::Queued);
+        q.buf[q.head] = None;
+        assert_eq!(q.next_to_complete(), None);
+        assert_eq!(q.enqueue(6), EnqueueOutcome::StartDrain(6));
     }
 
     #[test]

@@ -5,7 +5,7 @@
     reason = "Each integration test target uses a different subset of these helpers"
 )]
 
-use amtptp_usb_bt::bluetooth::NtStatus;
+use amtptp_usb_bt::bluetooth::{NtStatus, PostSendAction, ReadTicket};
 
 mod fixture;
 mod mock;
@@ -15,6 +15,17 @@ pub use fixture::{
     to_hex,
 };
 pub use mock::{Feature, Mock, Upper};
+
+/// Registers lower read `read` in the mock's tracker as sent (`prepare` + a successful send, as
+/// `issue_lower_read` does) and returns its ticket, for a completion the test delivers directly.
+pub fn sent_read(m: &mut Mock, read: usize) -> ReadTicket {
+    let ticket = m.tracker.prepare(read).expect("free slot");
+    assert_eq!(
+        m.tracker.complete_send(read, ticket, true),
+        PostSendAction::None
+    );
+    ticket
+}
 
 /// Information preset on every upper request (README 2.2).
 pub const INFO_IN: usize = 23130;

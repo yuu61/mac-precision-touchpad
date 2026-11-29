@@ -9,7 +9,7 @@
 use super::common;
 
 use amtptp_usb_bt::bluetooth::{
-    Bcm5974Param, DeviceSnapshot, DeviceState, HID_VID_APPLE_USB, REPORT_BUFFER_SIZE, ReadTicket,
+    Bcm5974Param, DeviceSnapshot, DeviceState, HID_VID_APPLE_USB, REPORT_BUFFER_SIZE,
     STATUS_SUCCESS, multitouch_report_id,
 };
 use common::pipeline::complete_lower_read;
@@ -108,15 +108,8 @@ fn run(r: &Rec, snap: &DeviceSnapshot, tail: u8) -> Outcome {
         m.read_queue.push_back(req);
     }
     let information = usize::try_from(r.num("rinfo")).expect("64-bit ULONG_PTR");
-    complete_lower_read(
-        &mut m,
-        &state,
-        0,
-        (),
-        ReadTicket::default(),
-        STATUS_SUCCESS,
-        information,
-    );
+    let ticket = sent_read(&mut m, 0);
+    complete_lower_read(&mut m, &state, 0, (), ticket, STATUS_SUCCESS, information);
     let (completed, buf) = match m.uppers.first() {
         Some(u) => (u.completed, u.buf.clone()),
         None => (None, Vec::new()),
@@ -331,15 +324,8 @@ fn lower_read_scan_time_uses_counter_instead_of_frequency() {
         m.counter = counter;
         let req = m.add_upper(Upper::with_output(PTP_REPORT_LEN, 0xEE));
         m.read_queue.push_back(req);
-        complete_lower_read(
-            &mut m,
-            &state,
-            0,
-            (),
-            ReadTicket::default(),
-            STATUS_SUCCESS,
-            4,
-        );
+        let ticket = sent_read(&mut m, 0);
+        complete_lower_read(&mut m, &state, 0, (), ticket, STATUS_SUCCESS, 4);
         assert_eq!(m.uppers[req].completed, Some((0, PTP_REPORT_LEN)));
         let offset = PTP_REPORT_SCAN_TIME_OFFSET;
         assert_eq!(

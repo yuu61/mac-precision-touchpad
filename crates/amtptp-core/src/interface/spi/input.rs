@@ -33,9 +33,9 @@ pub const NUM_OF_FINGERS_OFFSET: usize = 30;
 /// Offset of `Fingers[0]` in the packet.
 pub const FINGERS_OFFSET: usize = SPI_PACKET_HEADER_LEN;
 
-/// Offset of `OriginalX` in a finger (trace only).
+/// Offset of `OriginalX` in a finger (not read).
 pub const FINGER_ORIGINAL_X: usize = 0;
-/// Offset of `OriginalY` in a finger (trace only).
+/// Offset of `OriginalY` in a finger (not read).
 pub const FINGER_ORIGINAL_Y: usize = 2;
 /// Offset of `X` in a finger.
 pub const FINGER_X: usize = 4;
@@ -66,10 +66,6 @@ pub struct SpiPacket<'a> {
 /// The fields of one `SPI_TRACKPAD_FINGER` that the driver reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpiFinger {
-    /// `OriginalX` (trace only).
-    pub original_x: i16,
-    /// `OriginalY` (trace only).
-    pub original_y: i16,
     /// `X`.
     pub x: i16,
     /// `Y`.
@@ -124,8 +120,6 @@ impl<'a> SpiPacket<'a> {
         let base = FINGERS_OFFSET.saturating_add(index.saturating_mul(SPI_FINGER_LEN));
         let at = |off: usize| self.i16_at(base.saturating_add(off));
         SpiFinger {
-            original_x: at(FINGER_ORIGINAL_X),
-            original_y: at(FINGER_ORIGINAL_Y),
             x: at(FINGER_X),
             y: at(FINGER_Y),
             touch_major: at(FINGER_TOUCH_MAJOR),

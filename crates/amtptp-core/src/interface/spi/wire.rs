@@ -37,10 +37,6 @@ pub const SET_STATE_PACKET_LEN: usize = 255;
 /// `HID_REPORTID_MOUSE` (2): Apple's feature report ID, used as `reportId` and as report byte 0
 /// (`SPI_SET_FEATURE.BusLocation`).
 pub const SET_STATE_REPORT_ID: u8 = REPORTID_STANDARDMOUSE;
-/// `sizeof(SPI_SET_FEATURE)` (2): `reportBufferLen` of the mode switch.
-pub const SET_STATE_REPORT_LEN: u32 = 2;
-/// Offset of the report inside the mode-switch buffer: right after the `HID_XFER_PACKET` (16).
-pub const SET_STATE_REPORT_OFFSET: usize = HID_XFER_PACKET_LEN;
 
 /// IOCTL of the lower read: `IOCTL_HID_READ_REPORT` (0x000B000B).
 pub const LOWER_READ_IOCTL: u32 = IOCTL_HID_READ_REPORT;

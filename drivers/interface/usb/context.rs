@@ -25,17 +25,22 @@ use amtptp_usb_bt::usb::input::ContactTracker;
 use amtptp_usb_bt::usb::state::DeviceState;
 use amtptp_usb_bt::usb::status::Completion;
 use wdf_support::declare_context_type;
-use wdf_support::request::Request;
+use wdf_support::handle::WdfHandle;
 use wdf_support::sync::{SpinLocked, WaitLock};
 use wdk_sys::{
-    WDFQUEUE, WDFQUEUE__, WDFUSBDEVICE, WDFUSBDEVICE__, WDFUSBINTERFACE, WDFUSBINTERFACE__,
-    WDFUSBPIPE, WDFUSBPIPE__,
+    WDFQUEUE, WDFQUEUE__, WDFREQUEST__, WDFUSBDEVICE, WDFUSBDEVICE__, WDFUSBINTERFACE,
+    WDFUSBINTERFACE__, WDFUSBPIPE, WDFUSBPIPE__,
 };
 
 const RELAXED: Ordering = Ordering::Relaxed;
 
+/// A `READ_REPORT` taken from `InputQueue` under the pipeline lock, held as a raw handle: it becomes
+/// a [`Request`](wdf_support::request::Request), whose drop completes it, only outside the lock, so
+/// no path inside the lock can complete it (HIDCLASS would send the next read into the same lock).
+pub(crate) type ParkedRead = WdfHandle<WDFREQUEST__>;
+
 /// Serialized input-report state: active contacts paired with the FIFO completion queue.
-pub(crate) type InputPipeline = (ContactTracker, CompletionQueue<(Request, Completion)>);
+pub(crate) type InputPipeline = (ContactTracker, CompletionQueue<(ParkedRead, Completion)>);
 
 /// Per-device context (`DEVICE_CONTEXT`).
 pub(crate) struct DeviceContext {

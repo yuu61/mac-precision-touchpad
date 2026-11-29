@@ -249,11 +249,9 @@ pub fn d0_entry<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> NtS
     }
 }
 
-/// What `AmtPtpEvtDeviceD0Exit` did.
+/// What `AmtPtpEvtDeviceD0Exit` did. The callback itself always returns `STATUS_SUCCESS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct D0ExitOutcome {
-    /// The callback's return value: always `STATUS_SUCCESS`.
-    pub status: NtStatus,
     /// Status of the wellspring-OFF transfer (C returned it from the callback), for the trace.
     pub mode_switch_status: NtStatus,
 }
@@ -271,7 +269,6 @@ pub fn d0_exit<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> D0Ex
         hw.stop_pipe(pipe);
     }
     D0ExitOutcome {
-        status: STATUS_SUCCESS,
         mode_switch_status: hw.serialized(|hw| {
             state.request_raw(false);
             set_wellspring_mode(state, hw, false)

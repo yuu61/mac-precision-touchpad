@@ -9,7 +9,7 @@
 use super::common;
 
 use amtptp_usb_bt::bluetooth::{
-    DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, ReadTicket, STATUS_SUCCESS, config,
+    DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, STATUS_SUCCESS, config,
 };
 use common::add::add_device;
 use common::dispatch::dispatch_internal_ioctl;
@@ -394,15 +394,8 @@ fn replay_pipeline(r: &Rec, m: &mut Mock, state: &DeviceState) {
     );
     let packet = r.bytes("lower_in");
     m.lower_buf[..packet.len()].copy_from_slice(&packet);
-    complete_lower_read(
-        m,
-        state,
-        0,
-        (),
-        ReadTicket::default(),
-        STATUS_SUCCESS,
-        packet.len(),
-    );
+    let ticket = sent_read(m, 0);
+    complete_lower_read(m, state, 0, (), ticket, STATUS_SUCCESS, packet.len());
     m.lower_reads_pending -= 1;
     assert_eq!(
         format!(

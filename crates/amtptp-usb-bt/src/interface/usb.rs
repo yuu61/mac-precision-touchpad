@@ -1,8 +1,9 @@
 //! Hardware-independent logic of the `AmtPtpDeviceUsbKm` (KMDF, Wellspring, T2 and USB Magic Trackpad 2) driver.
 //!
-//! The C driver (`src/AmtPtpDeviceUsbKm`) is a KMDF lower filter under `mshidkmdf` that acts as the HID
-//! minidriver of interface 2 of the T2 keyboard/trackpad. Everything it does that does not need WDF is
-//! here, as pure functions or as sequences over small traits the WDF glue implements:
+//! The driver is a KMDF lower filter under `mshidkmdf` that acts as the HID minidriver of the trackpad's
+//! USB interface (`MI_01` on Wellspring laptops and the Magic Trackpad 2, `MI_02` on the T2
+//! keyboard/trackpad), as the C driver (`src/AmtPtpDeviceUsbKm`) did. Everything it does that does not
+//! need WDF is here, as pure functions or as sequences over small traits the WDF glue implements:
 //!
 //! - [`config`]: `Bcm5974ConfigTable` and the PID lookup (unknown PIDs get the 0xFFFF fallback row).
 //! - [`state`]: the shared per-device state (the non-handle part of `DEVICE_CONTEXT`), all atomics.
@@ -28,9 +29,11 @@
 //!
 //! - **`EvtDriverDeviceAdd`**: `WdfFdoInitSetFilter`; PnP callbacks PrepareHardware/D0Entry/D0Exit only;
 //!   `WdfDeviceCreate` with the context, `ptr.write(DeviceState::new())`, then
-//!   [`state::DeviceState::on_device_create`], the recovery work item and the queues [`lifecycle::DEFAULT_QUEUE`] and
-//!   [`lifecycle::INPUT_QUEUE`]. Return the first failure. (Do not call
-//!   `WdfPdoInitAllowForwardingRequestToParent`: spec B12.)
+//!   [`state::DeviceState::on_device_create`], the recovery work item and three queues: the parallel
+//!   default queue, the manual `InputQueue` of pended `READ_REPORT`s, and a parallel passive-level queue
+//!   (not power-managed) for the requests that send synchronous USB transfers (`GET_STRING`,
+//!   `SET_FEATURE`). Return the first failure. (Do not call `WdfPdoInitAllowForwardingRequestToParent`:
+//!   spec B12.)
 //! - **`EvtDevicePrepareHardware` / `EvtDeviceD0Entry` / `EvtDeviceD0Exit`**: implement
 //!   [`lifecycle::UsbHardware`] (+ [`wellspring::ControlTransfer`]) on a small per-call struct that wraps
 //!   the device's WDF handles, then return [`lifecycle::prepare_hardware`], [`lifecycle::d0_entry`] or
@@ -52,11 +55,13 @@
 //!   `information` is non-zero (the C calls it exactly on those paths), then `WdfRequestComplete(status)`.
 //!   (`WdfRequestCompleteWithInformation(status, 0)` would overwrite an incoming non-zero Information
 //!   that the C leaves in place.)
-//! - **Continuous reader completion** (≤ `DISPATCH_LEVEL`): sample the QPC counter, then
-//!   call [`input::process_packet`] with `state`, `&buffer[..NumBytesTransferred]`, and the counter. On
-//!   [`input::PacketAction::Deliver`], `WdfIoQueueRetrieveNextRequest(InputQueue)`; if there is none, drop
-//!   the packet; otherwise retrieve its output memory and complete it with
-//!   [`input::complete_read_report_to`] (this completes it on every path, fixing the C leaks B6/B7).
+//! - **Continuous reader completion** (≤ `DISPATCH_LEVEL`): a packet for which
+//!   [`input::needs_mode_recovery`] holds queues the mode-recovery work item; one that fails
+//!   [`input::is_valid_packet`] is dropped. Otherwise sample the QPC counter and, under the pipeline lock,
+//!   `WdfIoQueueRetrieveNextRequest(InputQueue)` (none: drop the packet), retrieve its output memory and
+//!   build the report into it with [`input::deliver_packet_to`], which updates the contact tracker only
+//!   if the copy succeeded; the completion is queued and made outside the lock, in FIFO order (every
+//!   retrieved request is completed, fixing the C leaks B6/B7).
 //! - **`EvtUsbTargetPipeReadersFailed`**: apply the restart, stop, or device failure decision from
 //!   [`lifecycle::on_readers_failed`].
 //! - **`EvtIoStop`**: [`lifecycle::io_stop`] (nothing to do).

@@ -3,11 +3,13 @@
 //! `evt_usb_interrupt_pipe_read_complete` runs at IRQL <= `DISPATCH_LEVEL`:
 //! 1. Validate framing (and trigger mode recovery if raw mode received a mouse/other packet) before
 //!    touching `InputQueue` or `ContactTracker`.
-//! 2. Inside the `pipeline` spinlock, dequeue the oldest `READ_REPORT` from `InputQueue`, build and
-//!    copy the 50-byte PTP report, commit `ContactTracker` only if the copy succeeded (so dropped
-//!    frames when `InputQueue` is empty never desynchronize liftoffs from the host), and enqueue
-//!    the completion into [`amtptp_core::hid::delivery::CompletionQueue`].
-//! 3. Outside the spinlock, drain `WdfRequestComplete` in strict generation FIFO order.
+//! 2. Inside the `pipeline` spinlock, dequeue the oldest `READ_REPORT` from `InputQueue` (as a raw
+//!    handle: nothing inside the lock can complete it), build and copy the 50-byte PTP report,
+//!    commit `ContactTracker` only if the copy succeeded (so dropped frames when `InputQueue` is
+//!    empty never desynchronize liftoffs from the host), and enqueue the completion into
+//!    [`amtptp_core::hid::delivery::CompletionQueue`].
+//! 3. Outside the spinlock, turn each queued handle into a `Request` and complete it, in strict
+//!    generation FIFO order.
 
 use core::ptr;
 use core::slice;
@@ -27,8 +29,8 @@ use wdk_sys::{
 };
 
 use crate::PROVIDER;
-use crate::context::DeviceContext;
-use crate::queue::{as_output, complete, retrieve_output_memory};
+use crate::context::{DeviceContext, ParkedRead};
+use crate::queue::{as_output, complete, retrieve_parked_output_memory};
 use crate::trace::KW_INPUT;
 
 /// `EvtUsbTargetPipeReadComplete` of the continuous reader. IRQL <= `DISPATCH_LEVEL`, non-paged.
@@ -123,8 +125,8 @@ pub(crate) unsafe extern "C" fn evt_usb_interrupt_pipe_read_complete(
             if !NT_SUCCESS(status) || raw_request.is_null() {
                 return None;
             }
-            let request = Request::from_raw(raw_request, STATUS_UNSUCCESSFUL);
-            let mut output = retrieve_output_memory(&request);
+            let request = ParkedRead::new(raw_request);
+            let mut output = retrieve_parked_output_memory(&request);
             let retrieve_err = output.as_ref().err().copied();
             let Some((report, completion)) = input::deliver_packet_to(
                 &context.state,
@@ -188,15 +190,15 @@ pub(crate) unsafe extern "C" fn evt_usb_interrupt_pipe_read_complete(
         );
     }
 
-    // SAFETY: `pipeline` lock is initialized and NOT held here; IRQL <= `DISPATCH_LEVEL`.
+    // SAFETY: `pipeline` lock is initialized and NOT held here; IRQL <= `DISPATCH_LEVEL`. Every
+    // queued handle is a READ_REPORT taken from `InputQueue` under the lock and queued exactly once,
+    // so the `Request` made from it is its only owner.
     unsafe {
         drain_completions(
             &context.pipeline,
             outcome,
             |(_, q)| q,
-            |(req, comp)| {
-                complete(req, comp);
-            },
+            |(req, comp)| complete(Request::from_raw(req.get(), STATUS_UNSUCCESSFUL), comp),
         );
     }
 }

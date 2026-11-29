@@ -41,8 +41,6 @@ pub const PTP_CONTACT_SLOTS: usize = crate::domain::MAX_CONTACTS;
 
 /// `PTP_BUTTON_TYPE_CLICK_PAD` (0): the pad type every driver reports in feature report 0x07.
 pub const PTP_BUTTON_TYPE_CLICK_PAD: u8 = 0;
-/// `PTP_BUTTON_TYPE_PRESSURE_PAD` (1). No driver uses it.
-pub const PTP_BUTTON_TYPE_PRESSURE_PAD: u8 = 1;
 
 /// `PTP_COLLECTION_MOUSE` (0): the input-mode value for "mouse collection" in feature report 0x04.
 pub const PTP_COLLECTION_MOUSE: u8 = 0;

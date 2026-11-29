@@ -6,7 +6,7 @@ use core::ptr::null_mut;
 use amtptp_usb_bt::bluetooth::bth::{PADDED_REPORT_LEN, PaddedReport, unpad_report};
 use amtptp_usb_bt::bluetooth::{
     CompletionQueue, ContactTracker, DeviceState, EnqueueOutcome, LowerReadClass, NtStatus,
-    PostSendAction, ReadTicket, ReadTracker, STATUS_INVALID_DEVICE_STATE,
+    PostSendAction, ReadTicket, ReadTracker,
 };
 use tracelogging as tlg;
 use wdf_support::handle::{ContextPtr, WdfHandle};
@@ -37,15 +37,30 @@ use crate::{KW_DEVICE, KW_INPUT, PROVIDER};
     reason = "The exclusive receiver limits the lifetime of borrowed framework request and report buffers."
 )]
 impl Filter<'_> {
-    pub(super) fn create_lower_read(&mut self) -> Result<LowerRead, NtStatus> {
-        let Some(target) = self.io_target() else {
-            return Err(STATUS_INVALID_DEVICE_STATE);
-        };
+    /// The source's target for one lower read, or `None` while the source is not open (a race with
+    /// its query-remove or removal; not an error).
+    pub(super) fn lower_read_target(&mut self) -> Option<WDFIOTARGET> {
+        let target = self.ctx.hid_io_target();
+        if target.is_null() {
+            tlg::write_event!(
+                PROVIDER,
+                "LowerReadNoSource",
+                level(Verbose),
+                keyword(KW_INPUT)
+            );
+            None
+        } else {
+            Some(target)
+        }
+    }
+
+    pub(super) fn create_lower_read(&mut self, target: WDFIOTARGET) -> Result<LowerRead, NtStatus> {
         let mut attributes = object_attributes_init_context_type(&WORKER_REQUEST_CONTEXT_TYPE_INFO);
         attributes.ParentObject = self.ctx.device().cast();
         let mut request: WDFREQUEST = null_mut();
         // SAFETY: `attributes` is initialized (context type, parent = this live device); `target`
-        // is the default local I/O target; `request` is a valid out pointer.
+        // is the source's remote target, which the driver never deletes (it lives as long as the
+        // device, open or closed); `request` is a valid out pointer.
         let status = unsafe {
             call_unsafe_wdf_function_binding!(
                 WdfRequestCreate,
@@ -100,16 +115,18 @@ impl Filter<'_> {
             worker_request_get_context(read.get()).write(WorkerRequestContext {
                 device_context: ContextPtr::new(self.ctx),
                 request_memory: WdfHandle::new(memory),
-                ticket: ReadTicket::default(),
+                ticket: None,
             });
         }
         Ok(memory)
     }
 
-    pub(super) fn format_lower_read(&mut self, read: LowerRead, memory: WDFMEMORY) -> NtStatus {
-        let Some(target) = self.io_target() else {
-            return STATUS_INVALID_DEVICE_STATE;
-        };
+    pub(super) fn format_lower_read(
+        &mut self,
+        target: WDFIOTARGET,
+        read: LowerRead,
+        memory: WDFMEMORY,
+    ) -> NtStatus {
         // One padded report: HIDCLASS completes a read with as many whole reports as fit.
         let mut offset = WDFMEMORY_OFFSET {
             BufferOffset: 0,
@@ -155,14 +172,16 @@ impl Filter<'_> {
         }
     }
 
-    pub(super) fn send_lower_read(&mut self, read: LowerRead, ticket: ReadTicket) -> bool {
-        let Some(target) = self.io_target() else {
-            return false;
-        };
+    pub(super) fn send_lower_read(
+        &mut self,
+        target: WDFIOTARGET,
+        read: LowerRead,
+        ticket: ReadTicket,
+    ) -> bool {
         let read = read.get();
         // SAFETY: the request is not sent yet, so nothing else reads its context; the context was
         // initialized in `create_lower_read_memory`.
-        unsafe { (*worker_request_get_context(read)).ticket = ticket };
+        unsafe { (*worker_request_get_context(read)).ticket = Some(ticket) };
         // SAFETY: `read` is formatted for `target` and has a completion routine; NULL options =
         // asynchronous send (Input.c:102). On TRUE the completion routine owns the request.
         let sent =
@@ -354,6 +373,15 @@ unsafe extern "C" fn evt_lower_read_completion(
         unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetInformation, request) };
     // ULONG_PTR -> usize: both 64-bit on x64/ARM64 (checked at compile time), lossless.
     let information = information as usize;
+    let Some(ticket) = ticket else {
+        // Unreachable: only a sent read completes, and its ticket is written before the send.
+        // SAFETY: our completed request and its lookaside memory, deleted in that order (HF-B10).
+        unsafe {
+            object_delete(request);
+            object_delete(request_memory);
+        }
+        return;
+    };
     // SAFETY: the request's own lookaside buffer, which it still owns.
     let information = unsafe { unpad(request_memory, status, information) };
     // SAFETY: the request is a child of the device whose context this is, so the device (and its

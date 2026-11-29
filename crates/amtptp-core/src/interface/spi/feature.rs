@@ -34,9 +34,6 @@ use crate::spi::status::{
 /// `reportId` u8 @12, 3 padding bytes).
 pub use crate::hid::hidport::HID_XFER_PACKET_LEN;
 
-/// Information of every `GET/SET_FEATURE` completion: neither handler calls `WdfRequestSetInformation`.
-pub const FEATURE_INFORMATION: usize = 0;
-
 /// The checks both handlers make before looking at the packet (Hid.c:608-618, 753-763), in C order:
 /// the IOCTL buffer length first (`< 16`: `STATUS_BUFFER_TOO_SMALL`, even when `UserBuffer` is NULL),
 /// then `UserBuffer == NULL` (`STATUS_INVALID_DEVICE_REQUEST`).
