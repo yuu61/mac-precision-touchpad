@@ -11,8 +11,9 @@ use amtptp_core::spi::device::{
     DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, PARAMETERS_KEY_ACCESS, ReportType,
     desired_report_type_value,
 };
-use amtptp_core::spi::runtime::{
-    DeviceRuntime, DeviceStatus, RECOVERY_TIMER_DUE_TIME, ReadTracker, RecoveryAction,
+use amtptp_core::spi::runtime::{DeviceRuntime, ReadTracker};
+use amtptp_core::spi::session::{
+    DeviceStatus, ModeSwitched, RECOVERY_TIMER_DUE_TIME, RecoveryAction, SpiSession,
 };
 use amtptp_core::spi::status::{
     NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
@@ -123,7 +124,7 @@ fn check_prepare_ops(r: &Record, used_registry: bool, ctx: &str) {
 }
 
 /// A device brought up like the harness: `PrepareHardware` with PID 0x0272 and no registry value, `D0Entry`.
-fn bring_up() -> (DeviceConfig, DeviceRuntime) {
+fn bring_up() -> (DeviceConfig, DeviceRuntime, SpiSession) {
     let mut cfg = DeviceConfig::new();
     let mut lower = [0_u8; 32];
     lower[..10].copy_from_slice(&[0x20, 0, 0, 0, 0xac, 0x05, 0x72, 0x02, 0x02, 0x01]);
@@ -132,8 +133,10 @@ fn bring_up() -> (DeviceConfig, DeviceRuntime) {
         (STATUS_SUCCESS, true)
     );
     let rt = DeviceRuntime::new();
-    rt.on_d0_entry(QPC_FREQUENCY);
-    (cfg, rt)
+    rt.restart_clock(QPC_FREQUENCY);
+    let mut session = SpiSession::new();
+    session.enter_d0();
+    (cfg, rt, session)
 }
 
 #[test]
@@ -170,16 +173,13 @@ fn wire_records() {
             check_config(r, &cfg, &ctx);
             check_prepare_ops(r, used, &ctx);
             // DeviceStatus is untouched by PrepareHardware (D3 from CreateDevice).
-            assert_eq!(
-                DeviceRuntime::new().device_status() as u32,
-                r.dec::<u32>("ds_out")
-            );
+            assert_eq!(SpiSession::new().status() as u32, r.dec::<u32>("ds_out"));
             tally.add(PREP);
         } else if case.starts_with("setstate-") {
-            let (cfg, rt) = bring_up();
+            let (cfg, rt, mut session) = bring_up();
             check_config(r, &cfg, &ctx);
             assert_eq!(
-                rt.device_status() as u32,
+                session.status() as u32,
                 r.dec::<u32>("ds_in"),
                 "{ctx}: ds_in"
             );
@@ -216,16 +216,10 @@ fn wire_records() {
             let ev = r.get("ev");
             if ev.starts_with("SelfManagedIo") {
                 let mut qpc = 0;
-                let out = rt.on_self_managed_io_init_or_restart(
-                    &mut ReadTracker::<u32>::new(),
-                    lower_status,
-                    || {
-                        qpc += 1;
-                        QPC_FREQUENCY
-                    },
-                );
-                assert_eq!(out.status, r.status("status"), "{ctx}");
-                if let Some(due) = out.start_recovery_timer {
+                let switched = session.mode_switched(lower_status);
+                // The callback always returns STATUS_SUCCESS.
+                assert_eq!(r.status("status"), STATUS_SUCCESS, "{ctx}");
+                if let ModeSwitched::StartRecoveryTimer(due) = switched {
                     assert_eq!(due, RECOVERY_TIMER_DUE_TIME);
                     assert_eq!(r.get("timer_armed"), "1", "{ctx}");
                     assert_eq!(r.dec::<i64>("timer_due"), due, "{ctx}");
@@ -234,6 +228,9 @@ fn wire_records() {
                         "{ctx}"
                     );
                 } else {
+                    // Configured: the reporting clock restarts with the QPC frequency.
+                    qpc += 1;
+                    rt.restart_clock(QPC_FREQUENCY);
                     assert!(!r.has("timer_armed"), "{ctx}");
                     assert_eq!(rt.qpc_frequency(), r.dec::<i64>("lrt_out"), "{ctx}");
                 }
@@ -245,36 +242,37 @@ fn wire_records() {
             } else {
                 assert_eq!(ev, "TimerCallback", "{ctx}");
                 assert_eq!(r.get("status"), "-", "{ctx}");
-                let mut tracker = ReadTracker::<u32>::new();
-                let ticket = rt.begin_recovery(&tracker).expect("unconfigured device");
+                let tracker = ReadTracker::<u32>::new();
+                let ticket = session
+                    .begin_recovery(&tracker)
+                    .expect("unconfigured device");
                 assert_eq!(
-                    rt.finish_recovery(&mut tracker, ticket, lower_status, || QPC_FREQUENCY),
+                    session.finish_recovery(&tracker, ticket, lower_status),
                     RecoveryAction::Configured
                 );
                 // SPI-B12 (P3): the C callback issued exactly one read whatever was queued; the port
                 // issues one per queued upstream read, and nothing is queued in this record.
                 assert_eq!(r.dec::<u32>("lower_reads"), 1, "{ctx}: C lower_reads");
-                assert_eq!(rt.backlog_reads(&tracker, 0), 0, "{ctx}: lower_reads");
-                assert_eq!(rt.backlog_reads(&tracker, 1), 1, "{ctx}: lower_reads");
+                assert_eq!(session.backlog_reads(&tracker, 0), 0, "{ctx}: lower_reads");
+                assert_eq!(session.backlog_reads(&tracker, 1), 1, "{ctx}: lower_reads");
             }
             assert_eq!(
-                rt.device_status() as u32,
+                session.status() as u32,
                 r.dec::<u32>("ds_out"),
                 "{ctx}: ds_out"
             );
             tally.add(SETSTATE);
         } else if case.starts_with("lower-read-") {
-            let (_, rt) = bring_up();
-            let _status = rt.on_self_managed_io_init_or_restart(
-                &mut ReadTracker::<u32>::new(),
-                STATUS_SUCCESS,
-                || QPC_FREQUENCY,
+            let (_, _rt, mut session) = bring_up();
+            assert_eq!(
+                session.mode_switched(STATUS_SUCCESS),
+                ModeSwitched::Configured
             );
-            assert_eq!(rt.device_status(), DeviceStatus::D0ActiveAndConfigured);
+            assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
             assert_eq!(r.dec::<u32>("ds_in"), 1);
             assert_eq!(r.hex32("code"), LOWER_READ_IOCTL);
             // The upstream read is queued and the driver decides to issue a lower read.
-            assert!(rt.should_issue_lower_read(), "{ctx}");
+            assert!(session.is_configured(), "{ctx}");
             assert_eq!(r.get("completed"), "queued", "{ctx}");
             assert_eq!(r.get("q_out"), "1", "{ctx}");
             let wdf = wdf_failures(r);

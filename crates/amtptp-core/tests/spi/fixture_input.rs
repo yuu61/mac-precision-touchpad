@@ -23,7 +23,8 @@ use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, Family, SpiTrackpadInfo, family_for_product, lookup_trackpad,
 };
 use amtptp_core::spi::input::{MAX_FILLED_CONTACTS, packet_len_for};
-use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime, DeviceStatus, ReadTracker};
+use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime};
+use amtptp_core::spi::session::{DeviceStatus, ModeSwitched, SpiSession};
 use amtptp_core::spi::status::{STATUS_BUFFER_TOO_SMALL, STATUS_DEVICE_DATA_ERROR, STATUS_SUCCESS};
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
 use common::{Tally, load, prefill, wdf_failures};
@@ -188,16 +189,18 @@ fn replay(e: &Expect) -> Tally {
 
         let lrt_in: i64 = r.dec("lrt_in");
         let qpcf: i64 = r.dec("qpcf");
-        // Bring the runtime to Configured with LastReportTime = lrt_in through the real API.
+        // Bring the device to Configured with LastReportTime = lrt_in, as D0Entry and
+        // SelfManagedIoInit do.
         let rt = DeviceRuntime::new();
-        rt.on_d0_entry(lrt_in);
-        let smio = rt.on_self_managed_io_init_or_restart(
-            &mut ReadTracker::<u32>::new(),
-            STATUS_SUCCESS,
-            || lrt_in,
+        let mut session = SpiSession::new();
+        rt.restart_clock(lrt_in);
+        session.enter_d0();
+        assert_eq!(
+            session.mode_switched(STATUS_SUCCESS),
+            ModeSwitched::Configured
         );
-        assert_eq!(smio.start_recovery_timer, None);
-        assert_eq!(rt.device_status(), DeviceStatus::D0ActiveAndConfigured);
+        rt.restart_clock(lrt_in);
+        assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
         assert_eq!(rt.qpc_frequency(), lrt_in);
 
         let input = r.bytes("in");
@@ -280,7 +283,7 @@ fn replay(e: &Expect) -> Tally {
         assert_eq!(infoset, r.dec::<u32>("infoset"), "{ctx}: infoset");
         assert_eq!(rt.qpc_frequency(), lrt_in, "{ctx}: cached frequency");
         assert_eq!(qpc_calls, r.dec::<u32>("qpc_calls"), "{ctx}: qpc_calls");
-        assert_eq!(rt.device_status(), DeviceStatus::D0ActiveAndConfigured);
+        assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
         if let Some(ops) = r.opt("ops") {
             let in_ops = ops
                 .matches("KeQueryPerformanceCounter(pfreq=nonnull)")

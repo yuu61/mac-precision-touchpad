@@ -5,6 +5,7 @@ use core::ptr::null_mut;
 use amtptp_core::hid::pipeline::ReadPipeline;
 use amtptp_core::spi::device::SharedDeviceConfig;
 use amtptp_core::spi::runtime::{DeviceRuntime, RECOVERY_TIMER_PERIOD};
+use amtptp_core::spi::session::SpiSession;
 use amtptp_core::spi::wire::{LOWER_READ_BUFFER_LEN, NO_IO_TARGET_STATUS, POOL_TAG};
 use tracelogging as tlg;
 use wdf_support::declare_context_type;
@@ -33,11 +34,11 @@ use power::{
     evt_device_self_managed_io_suspend, power_recovery_timer_callback, read_retry_timer_callback,
 };
 
-/// Guarded pipeline state: the lower reads in flight, the contacts the host last saw and the
-/// serialized upper completions. Both kinds of request are held as raw handles, so nothing inside the
-/// lock can complete an upstream `READ_REPORT` (HIDCLASS would send the next read into the same
-/// lock).
-pub(crate) type SpiPipeline = ReadPipeline<RequestHandle, RequestHandle>;
+/// Guarded pipeline state: the lower reads in flight, the contacts the host last saw, the
+/// serialized upper completions and the device's power phase ([`SpiSession`]). Both kinds of request
+/// are held as raw handles, so nothing inside the lock can complete an upstream `READ_REPORT`
+/// (HIDCLASS would send the next read into the same lock).
+pub(crate) type SpiPipeline = ReadPipeline<RequestHandle, RequestHandle, SpiSession>;
 
 /// `WORKER_REQUEST_CONTEXT`: the context of every driver-created lower read.
 pub(crate) type WorkerRequestContext = LowerReadContext<DeviceContext>;
@@ -105,17 +106,8 @@ impl DeviceContext {
             hid_read_buffer_lookaside: WdfHandle::NULL,
             config: SharedDeviceConfig::new(),
             runtime: DeviceRuntime::new(),
-            pipeline: SpinLocked::new(ReadPipeline::new()),
+            pipeline: SpinLocked::new(ReadPipeline::with_session(SpiSession::new())),
         }
-    }
-
-    /// Forgets the tracked contacts, under the pipeline lock.
-    ///
-    /// # Safety
-    /// The context was set up by [`create_device`] (so the lock exists); IRQL <= `DISPATCH_LEVEL`.
-    pub(crate) unsafe fn reset_contacts(&self) {
-        // SAFETY: the lock was created in `initialize_device` (caller contract); a pure reset.
-        unsafe { self.pipeline.with(|state| state.delivery.contacts.reset()) };
     }
 }
 

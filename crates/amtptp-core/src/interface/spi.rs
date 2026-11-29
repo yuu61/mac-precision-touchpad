@@ -4,10 +4,10 @@
 //! (`SPI\VID_05ac&PID_xxxx&MI_02`). It answers the HID-minidriver internal IOCTLs itself, with a synthetic
 //! identity (VID 0x8910 and its own Precision Touchpad report descriptor). Each upstream
 //! `IOCTL_HID_READ_REPORT` is queued and triggers one lower read if it arrives while the device is
-//! `D0ActiveAndConfigured` ([`runtime::DeviceRuntime::should_issue_lower_read`]); reads queued while
-//! unconfigured get their lower reads when the device becomes configured
-//! ([`runtime::DeviceRuntime::backlog_reads`]). Suspending the device stops the recovery timer and cancels
-//! the lower reads in flight, whose completions are then dropped ([`runtime`]). Apple's multitouch packet
+//! `D0ActiveAndConfigured` ([`session::SpiSession::is_configured`]); reads queued while unconfigured get
+//! their lower reads when the device becomes configured ([`session::SpiSession::backlog_reads`]).
+//! Suspending the device stops the timers and cancels the lower reads in flight, whose completions are
+//! then dropped ([`session`]). Apple's multitouch packet
 //! is converted into a 30-byte PTP input report. This crate holds everything that does not need WDF; the
 //! driver crate (`drivers/interface/spi`) is the glue.
 //!
@@ -19,8 +19,10 @@
 //! - [`ioctl`]: internal-IOCTL routing.
 //! - [`feature`]: the `GET/SET_FEATURE` handlers.
 //! - [`input`]: packet parsing, `ScanTime` arithmetic and report construction.
-//! - [`runtime`]: the shared mutable state (`DeviceStatus`, the reporting clock, PTP flags, all atomics),
-//!   the bookkeeping of the lower reads in flight and the power/read state machine.
+//! - [`runtime`]: the state every callback reads without the pipeline lock: the reporting clock and the
+//!   PTP flags (atomics).
+//! - [`session`]: the state under the pipeline lock: the power phase (`DeviceStatus`) with the budgets
+//!   of the mode-recovery and read-retry timers.
 //! - [`io`]: the callbacks of the read path and of power management, over the framework calls of
 //!   [`io::SpiIo`].
 //! - [`wire`]: the bytes and parameters of the requests sent to the lower device, and `AddDevice` constants.
@@ -36,7 +38,8 @@
 //! The device context holds a [`device::SharedDeviceConfig`] (per-field atomics; written only in
 //! `PrepareHardware`, which runs again on every restart while reads may still complete, so readers take a
 //! [`device::SharedDeviceConfig::load`] snapshot), a [`runtime::DeviceRuntime`] (atomics; shared by every
-//! callback) and a [`crate::hid::pipeline::ReadPipeline`] behind a `WDFSPINLOCK`, plus the WDF handles.
+//! callback) and a [`crate::hid::pipeline::ReadPipeline`] with a [`session::SpiSession`] behind a
+//! `WDFSPINLOCK`, plus the WDF handles.
 //!
 //! The callbacks of the read path and of power management are the functions of [`io`]. The driver crate
 //! implements [`io::SpiIo`] with one framework call per method and calls them; nothing about their order
@@ -45,8 +48,8 @@
 //! **`AddDevice`** (`WdfFdoInitSetFilter`; no `WdfPdoInitAllowForwardingRequestToParent`): the lookaside list
 //! uses [`wire::LOWER_READ_BUFFER_LEN`] and [`wire::POOL_TAG`] (parent: the device); the passive-level
 //! one-shot timers have period [`runtime::RECOVERY_TIMER_PERIOD`]; no local I/O target gives
-//! [`wire::NO_IO_TARGET_STATUS`]; the context starts as [`runtime::DeviceRuntime::new`] /
-//! [`device::SharedDeviceConfig::new`].
+//! [`wire::NO_IO_TARGET_STATUS`]; the context starts as [`runtime::DeviceRuntime::new`],
+//! [`session::SpiSession::new`] and [`device::SharedDeviceConfig::new`].
 //!
 //! **`PrepareHardware`**:
 //! 1. Send [`wire::LOWER_ATTRIBUTES_IOCTL`] synchronously with a zeroed [`wire::LOWER_ATTRIBUTES_LEN`]-byte
@@ -68,7 +71,8 @@
 //!   get [`descriptors::device_attributes`] for `&config` and write them to `buf`
 //!   (32 bytes including zeroed reserved fields).
 //!   Information = [`descriptors::DEVICE_ATTRIBUTES_INFORMATION`].
-//! - `GetFeature` / `SetFeature`: see the [`feature`] module docs (Information always 0).
+//! - `GetFeature` / `SetFeature`: see the [`feature`] module docs (Information always 0); `SetFeature`
+//!   goes through [`io::set_feature`].
 //! - `GetString`: format with the current type and send-and-forget to the lower target; on send failure
 //!   complete with `WdfRequestGetStatus`.
 //! - `ReadReport`: [`io::read_report`].
@@ -81,5 +85,6 @@ pub mod input;
 pub mod io;
 pub mod ioctl;
 pub mod runtime;
+pub mod session;
 pub mod status;
 pub mod wire;

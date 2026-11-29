@@ -6,11 +6,11 @@
 use core::ptr::null_mut;
 
 use amtptp_core::hid::pipeline::{
-    Clock, CompletedRead, Delivery, DeliveryStep, Issued, LowerReads, ReadPipeline, UpperReads,
+    Clock, CompletedRead, Delivery, DeliveryStep, Issued, LowerReads, UpperReads,
 };
 use amtptp_core::hid::read_tracker::ReadTicket;
 use amtptp_core::spi::io::{Escalation, ReadCompletion, SpiIo, lower_read_completed};
-use amtptp_core::spi::runtime::ClaimRefused;
+use amtptp_core::spi::session::{ClaimRefused, SpiSession};
 use amtptp_core::spi::wire::{
     LOWER_READ_IOCTL, SET_STATE_IOCTL, SET_STATE_PACKET_LEN, with_set_state_packet,
 };
@@ -23,7 +23,7 @@ use wdf_support::pipeline::{
 use wdf_support::time;
 use wdk_sys::{_WDF_DEVICE_FAILED_ACTION, NTSTATUS, ULONG, call_unsafe_wdf_function_binding};
 
-use crate::device::{DeviceContext, LOWER_READS};
+use crate::device::{DeviceContext, LOWER_READS, SpiPipeline};
 use crate::{PROVIDER, keyword};
 
 /// The device's framework calls, for one callback.
@@ -103,7 +103,7 @@ impl LowerReads for Io<'_> {
     type Read = RequestHandle;
     type Memory = MemoryHandle;
     type LockedReads = LockedQueue;
-    type Session = ();
+    type Session = SpiSession;
 
     fn create_read(&mut self, (): ()) -> Result<RequestHandle, NTSTATUS> {
         // SAFETY: a live device and its local I/O target (`new`).
@@ -194,7 +194,7 @@ impl LowerReads for Io<'_> {
 
     fn with_pipeline<T, F>(&mut self, f: F) -> T
     where
-        F: FnOnce(&mut LockedQueue, &mut ReadPipeline<RequestHandle, RequestHandle>) -> T,
+        F: FnOnce(&mut LockedQueue, &mut SpiPipeline) -> T,
     {
         // SAFETY: the lock was created in `create_device`, the core never nests it, and
         // `hid_queue` is the device's manual queue (`new`).

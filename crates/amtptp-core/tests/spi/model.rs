@@ -11,7 +11,8 @@ use amtptp_core::spi::io::{
     recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
 };
 use amtptp_core::spi::runtime::DeviceRuntime;
-use amtptp_core::spi::status::NtStatus;
+use amtptp_core::spi::session::{DeviceStatus, SpiSession};
+use amtptp_core::spi::status::{NtStatus, STATUS_SUCCESS};
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
 use framework::{Model, st};
 
@@ -43,7 +44,7 @@ pub struct SpiFramework {
     pub failed: Option<Escalation>,
 }
 
-pub type Spi = Model<SpiFramework>;
+pub type Spi = Model<SpiFramework, SpiSession>;
 
 impl SpiIo for Spi {
     fn start_recovery_timer(&mut self, due_time: i64) {
@@ -132,6 +133,11 @@ impl Device {
         self.io.ext.recovery_timer.snapshot()
     }
 
+    /// The device's phase by its C name.
+    pub fn status(&self) -> DeviceStatus {
+        self.io.pipeline.session.status()
+    }
+
     /// Mode switches to multitouch sent so far.
     pub fn mode_on_calls(&self) -> usize {
         self.io.ext.mode_switches.iter().filter(|on| **on).count()
@@ -184,10 +190,14 @@ impl Device {
         }
         self.completion = None;
         let ret = match name {
-            "D0Entry" => st(d0_entry(&mut self.io, &self.rt)),
+            "D0Entry" => {
+                d0_entry(&mut self.io, &self.rt);
+                st(STATUS_SUCCESS)
+            }
             "SelfManagedIoInit" | "SelfManagedIoRestart" => {
                 self.io.ext.set_state_status = hex_status(arg(args, "lower_setfeature"));
-                st(self_managed_io_init_or_restart(&mut self.io, &self.rt).status)
+                let _outcome = self_managed_io_init_or_restart(&mut self.io, &self.rt);
+                st(STATUS_SUCCESS)
             }
             "TimerCallback" => {
                 // The one-shot timer fired (or its callback was already queued when it was stopped).
@@ -201,7 +211,7 @@ impl Device {
                 let outlen: usize = arg(args, "outlen").parse().expect("outlen");
                 let upper = self.io.new_upper(prefill(outlen));
                 assert_eq!(format!("u{upper}"), label, "upper reads arrive in order");
-                let _parked = read_report(&mut self.io, &self.rt, upper);
+                let _parked = read_report(&mut self.io, upper);
                 "queued".to_owned()
             }
             "LowerReadComplete" => {
@@ -226,8 +236,9 @@ impl Device {
             }
             "D0Exit" => {
                 // KMDF calls SelfManagedIoSuspend before every D0Exit.
-                let _suspended = self_managed_io_suspend(&mut self.io, &self.rt);
-                st(d0_exit(&mut self.io, &self.rt).status)
+                let _suspended = self_managed_io_suspend(&mut self.io);
+                let _exited = d0_exit(&mut self.io);
+                st(STATUS_SUCCESS)
             }
             "FrameworkCancelsQueued" => {
                 let cancelled = self.io.framework_cancels_parked().expect("a parked read");

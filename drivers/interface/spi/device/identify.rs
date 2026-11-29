@@ -92,9 +92,8 @@ pub(super) unsafe extern "C" fn evt_device_prepare_hardware(
     }
 
     // Selective reporting is not kept across a (re)start: report contacts and the button again.
+    // (The contacts are forgotten by D0Entry, which always follows.)
     context.runtime.ptp_settings().reset_selective_reporting();
-    // SAFETY: live device context at PASSIVE_LEVEL.
-    unsafe { context.reset_contacts() };
 
     // SAFETY: valid device handle, PASSIVE_LEVEL.
     let desired_report_type = unsafe { query_desired_report_type(device) };

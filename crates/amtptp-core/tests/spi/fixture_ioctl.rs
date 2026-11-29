@@ -4,7 +4,7 @@
 use super::common;
 
 use amtptp_core::spi::ioctl::{InternalIoctl, NOT_SUPPORTED_STATUS, classify_internal_ioctl};
-use amtptp_core::spi::runtime::{DeviceRuntime, DeviceStatus, ReadTracker};
+use amtptp_core::spi::session::{DeviceStatus, SpiSession};
 use amtptp_core::spi::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
 use common::{Record, Tally, load, wdf_failures};
 
@@ -15,34 +15,24 @@ const STRING_FAIL: &str =
 const READ_QUEUED: &str = "READ_REPORT queued; lower read decided by DeviceStatus";
 const READ_FWD_FAIL: &str = "framework: WdfRequestForwardToIoQueue failed -> completed with it";
 
-/// A runtime in the record's `ds_in` state, reached through the public power API.
+/// A session in the record's `ds_in` state, reached through its power transitions.
 #[must_use]
-fn runtime_in(ds: u32) -> DeviceRuntime {
-    let rt = DeviceRuntime::new();
+fn session_in(ds: u32) -> SpiSession {
+    let mut session = SpiSession::new();
     match ds {
         0 => {}
-        2 => {
-            rt.on_d0_entry(10_000_000);
-        }
+        2 => session.enter_d0(),
         1 => {
-            rt.on_d0_entry(10_000_000);
-            let _status = rt.on_self_managed_io_init_or_restart(
-                &mut ReadTracker::<u32>::new(),
-                STATUS_SUCCESS,
-                || 10_000_000,
-            );
+            session.enter_d0();
+            let _switched = session.mode_switched(STATUS_SUCCESS);
         }
         _ => {
-            rt.on_d0_entry(10_000_000);
-            let _status = rt.on_self_managed_io_init_or_restart(
-                &mut ReadTracker::<u32>::new(),
-                STATUS_UNSUCCESSFUL,
-                || 0,
-            );
+            session.enter_d0();
+            let _switched = session.mode_switched(STATUS_UNSUCCESSFUL);
         }
     }
-    assert_eq!(rt.device_status() as u32, ds);
-    rt
+    assert_eq!(session.status() as u32, ds);
+    session
 }
 
 fn get_status_from_ops(r: &Record) -> i32 {
@@ -61,7 +51,7 @@ fn internal_ioctl_routing() {
     let mut tally = Tally::default();
     for r in &recs {
         let ctx = format!("ioctl.txt:{} {}", r.line, r.case());
-        let rt = runtime_in(r.dec("ds_in"));
+        let session = session_in(r.dec("ds_in"));
         let q_in: usize = r.dec("q_in");
         let wdf = wdf_failures(r);
         let (completed, status, q_out, lower_reads): (&str, Option<i32>, usize, u32) =
@@ -93,10 +83,10 @@ fn internal_ioctl_routing() {
                         )
                     } else {
                         tally.add(READ_QUEUED);
-                        let issue = rt.should_issue_lower_read();
+                        let issue = session.is_configured();
                         assert_eq!(
                             issue,
-                            rt.device_status() == DeviceStatus::D0ActiveAndConfigured
+                            session.status() == DeviceStatus::D0ActiveAndConfigured
                         );
                         ("queued", None, q_in + 1, u32::from(issue))
                     }

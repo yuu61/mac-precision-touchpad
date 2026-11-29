@@ -268,17 +268,18 @@ pub fn park_upper_read<Io: UpperReads>(io: &mut Io, upper: Io::Upper) -> bool {
 
 /// Creates, formats, registers and sends one lower read.
 ///
-/// `admit` runs under the lock, before the send. It registers the read
-/// ([`ReadTracker::prepare`]) unless the device may not read now. The result of the send is recorded
-/// under the lock again ([`ReadTracker::complete_send`]). So a suspend that runs during the send
-/// cancels the read only once the send has succeeded.
+/// `admit` runs under the lock, before the send, with the driver's state of the same hold
+/// ([`ReadPipeline::session`]). It registers the read ([`ReadTracker::prepare`]) unless the device
+/// may not read now. The result of the send is recorded under the lock again
+/// ([`ReadTracker::complete_send`]). So a suspend that runs during the send cancels the read only
+/// once the send has succeeded.
 ///
 /// Whatever was created is deleted on every path that does not send it: the memory first, then the
 /// read.
 pub fn issue_lower_read<Io, E, A>(io: &mut Io, target: Io::Target, admit: A) -> Issued<E>
 where
     Io: LowerReads,
-    A: FnOnce(&mut ReadTracker<Io::Read>, Io::Read) -> Result<ReadTicket, E>,
+    A: FnOnce(&mut ReadTracker<Io::Read>, &mut Io::Session, Io::Read) -> Result<ReadTicket, E>,
 {
     let read = match io.create_read(target) {
         Ok(read) => read,
@@ -298,7 +299,9 @@ where
         return Issued::Failed(IssueFailure::Format(status));
     }
     io.set_read_completion(read, memory);
-    let ticket = match io.with_pipeline(|_, pipeline| admit(&mut pipeline.reads, read)) {
+    let ticket = match io
+        .with_pipeline(|_, pipeline| admit(&mut pipeline.reads, &mut pipeline.session, read))
+    {
         Ok(ticket) => ticket,
         Err(refused) => {
             io.delete_read_memory(memory);

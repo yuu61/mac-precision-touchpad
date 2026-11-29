@@ -3,7 +3,7 @@
 use crate::model::{Device, PKT1_REPORT};
 use amtptp_core::hid::pipeline::CompletedRead;
 use amtptp_core::spi::io::{Escalation, ReadCompletion, lower_read_completed, read_retry_timer};
-use amtptp_core::spi::runtime::{
+use amtptp_core::spi::session::{
     DeviceStatus, MAX_READ_RETRIES, MAX_RECOVERY_RETRIES, READ_RETRY_INITIAL_DUE_TIME,
     RECOVERY_TIMER_DUE_TIME,
 };
@@ -15,7 +15,7 @@ fn run(steps: &[(&str, DeviceStatus, &str, &str, &str)]) -> Device {
     for (i, (ev, status, hidq, inflight, timer)) in steps.iter().enumerate() {
         let ctx = format!("step {i} {ev}");
         let _ret = dev.step(ev, &[]);
-        assert_eq!(dev.rt.device_status(), *status, "{ctx}: status");
+        assert_eq!(dev.status(), *status, "{ctx}: status");
         assert_eq!(dev.hidq(), *hidq, "{ctx}: hidq");
         assert_eq!(dev.inflight(), *inflight, "{ctx}: inflight");
         assert_eq!(dev.timer(), *timer, "{ctx}: timer");
@@ -106,7 +106,7 @@ fn recovery_timer_serves_the_whole_backlog() {
         ("READ_REPORT(u3,outlen=30)", UNCONF, "u1,u2,u3", "-", ARMED),
     ]);
     let _ret = dev.step("TimerCallback(lower_setfeature=00000000)", &[]);
-    assert_eq!(dev.rt.device_status(), ON);
+    assert_eq!(dev.status(), ON);
     assert_eq!(dev.inflight(), "l1,l2,l3");
     assert_eq!(dev.qpc_calls(), 1, "the timer restarts the reporting clock");
     for (read, served) in [("l1", "u1"), ("l2", "u2"), ("l3", "u3")] {
@@ -269,7 +269,7 @@ fn lower_read_failure_replenishes_with_backoff_and_escalates() {
     assert_eq!(dev.hidq(), "u1,u2,u3,u4,u5,u6");
 
     // The retry timer issues the reads the queued upstream reads are missing.
-    let issued = read_retry_timer(&mut dev.io, &dev.rt);
+    let issued = read_retry_timer(&mut dev.io);
     assert_eq!(issued, 6);
     assert_eq!(dev.inflight(), "l7,l8,l9,l10,l11,l12");
 

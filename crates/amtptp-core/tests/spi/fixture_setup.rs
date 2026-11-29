@@ -7,7 +7,8 @@
 
 use super::common;
 
-use amtptp_core::spi::runtime::{DeviceRuntime, DeviceStatus, RECOVERY_TIMER_PERIOD};
+use amtptp_core::spi::runtime::RECOVERY_TIMER_PERIOD;
+use amtptp_core::spi::session::{DeviceStatus, SpiSession};
 use amtptp_core::spi::wire::{LOWER_READ_BUFFER_LEN, NO_IO_TARGET_STATUS, POOL_TAG};
 use common::{Tally, load, wdf_failures};
 
@@ -48,7 +49,7 @@ fn setup_records() {
         }
         if let Some(ds) = r.opt("ds_out") {
             // The context after CreateDevice: DeviceStatus = D3.
-            assert_eq!(DeviceRuntime::new().device_status(), DeviceStatus::D3);
+            assert_eq!(SpiSession::new().status(), DeviceStatus::D3);
             assert_eq!(ds, "0", "{ctx}");
         }
         let status = r.status("status");
