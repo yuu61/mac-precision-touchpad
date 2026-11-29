@@ -91,7 +91,7 @@ fn framework_version_from_manifest(text: &str) -> Result<String, String> {
 
 /// Minimal TOML lookup of `key = value` inside `[section]` (enough for the
 /// flat driver-model table; comments after `#` are ignored).
-fn toml_value(text: &str, section: &str, key: &str) -> Option<String> {
+pub fn toml_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut in_section = false;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();

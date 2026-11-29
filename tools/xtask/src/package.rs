@@ -20,36 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::cli::{Arch, PackageOpts, parse_driver_version};
+use crate::driver_list::DRIVERS;
 use crate::drivers::{self, DriverBuild};
 use crate::paths::{package_arch_dir, repo_root, root_target_dir};
 use crate::process;
 use crate::wdk::{Tools, Wdk};
-
-/// One driver binary: cargo builds `<name>.dll` (+ `<name>.pdb`); the INF's
-/// `[SourceDisksFiles]` expects KMDF images as `<name>.sys`.
-#[derive(Debug)]
-struct Binary {
-    name: &'static str,
-}
-
-impl Binary {
-    fn packaged_name(&self) -> String {
-        format!("{}.sys", self.name)
-    }
-}
-
-const USB_KM: Binary = Binary {
-    name: "AmtPtpDeviceUsbKm",
-};
-const SPI_KM: Binary = Binary {
-    name: "AmtPtpDeviceSpiKm",
-};
-const HID_FILTER: Binary = Binary {
-    name: "AmtPtpHidFilter",
-};
-const BTH_FILTER: Binary = Binary {
-    name: "AmtPtpBthFilter",
-};
 
 /// INF/CAT base name and package directory name of the driver package.
 const PACKAGE: &str = "AmtPtpDevice";
@@ -58,9 +33,6 @@ const PACKAGE: &str = "AmtPtpDevice";
 /// INF claimed the USB Magic Trackpad 2 against the universal one and only matched one hardware
 /// revision; the universal package installs the filter for the Bluetooth trackpad.
 const OBSOLETE_PACKAGES: [&str; 2] = ["AmtPtpHidFilter", "AmtPtpHidFilter.symbols"];
-
-/// The driver binaries of the package. Must match the INF's `[SourceDisksFiles]`.
-const BINARIES: [Binary; 4] = [USB_KM, SPI_KM, HID_FILTER, BTH_FILTER];
 
 /// `packaging/AmtPtpDevice.inx`.
 fn inx() -> PathBuf {
@@ -258,16 +230,16 @@ fn package_one(cx: &Context<'_>, arch: Arch) -> Result<(), String> {
 
     // 1. Binaries (KMDF .dll -> .sys) and their PDBs.
     let mut payload = Vec::new();
-    for b in &BINARIES {
+    for driver in &DRIVERS {
         let out = cx.build.output_dir(arch);
-        let dll = out.join(format!("{}.dll", b.name));
+        let dll = out.join(format!("{}.dll", driver.binary));
         process::require_file(&dll, " (expected from the drivers build)")?;
-        let dest = pkg.join(b.packaged_name());
+        let dest = pkg.join(format!("{}.sys", driver.binary));
         copy(&dll, &dest)?;
         payload.push(dest);
-        let pdb = out.join(format!("{}.pdb", b.name));
+        let pdb = out.join(format!("{}.pdb", driver.binary));
         if pdb.is_file() {
-            copy(&pdb, &symbols.join(format!("{}.pdb", b.name)))?;
+            copy(&pdb, &symbols.join(format!("{}.pdb", driver.binary)))?;
         } else {
             println!("xtask: warning: no PDB at {}", pdb.display());
         }

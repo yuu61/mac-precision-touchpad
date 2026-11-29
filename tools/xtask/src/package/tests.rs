@@ -61,7 +61,10 @@ fn binaries_match_inx_source_disks_files() {
         .map(|f| f.trim().to_owned())
         .filter(|f| !f.is_empty() && !f.starts_with(';'))
         .collect();
-    let mut ours: Vec<String> = BINARIES.iter().map(Binary::packaged_name).collect();
+    let mut ours: Vec<String> = DRIVERS
+        .iter()
+        .map(|driver| format!("{}.sys", driver.binary))
+        .collect();
     listed.sort();
     ours.sort();
     assert_eq!(listed, ours);

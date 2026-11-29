@@ -10,6 +10,14 @@
 //! ```
 
 mod cli;
+#[path = "../../../drivers/infrastructure/driver_list.rs"]
+#[expect(
+    dead_code,
+    reason = "the driver build script reads the descriptions; xtask does not"
+)]
+mod driver_list;
+#[cfg(test)]
+mod driver_list_checks;
 mod drivers;
 mod package;
 mod paths;
