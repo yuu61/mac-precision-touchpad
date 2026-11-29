@@ -254,9 +254,9 @@ pub struct Faults {
 /// The framework as one device's driver sees it. `X` is what a transport adds (timers, its
 /// device).
 #[derive(Debug)]
-pub struct Model<X> {
+pub struct Model<X, S = ()> {
     pub fw: Framework,
-    pub pipeline: ReadPipeline<Read, Upper>,
+    pub pipeline: ReadPipeline<Read, Upper, S>,
     pub faults: Faults,
     /// The name of the format call in the log.
     pub format_call: &'static str,
@@ -274,11 +274,14 @@ pub struct Model<X> {
     pub next_upper: Upper,
 }
 
-impl<X> Model<X> {
-    pub fn new(ext: X) -> Self {
+impl<X, S> Model<X, S> {
+    pub fn new(ext: X) -> Self
+    where
+        S: Default,
+    {
         Self {
             fw: Framework::new(),
-            pipeline: ReadPipeline::new(),
+            pipeline: ReadPipeline::default(),
             faults: Faults::default(),
             format_call: "WdfIoTargetFormatRequestForInternalIoctl",
             during_format: None,
@@ -343,7 +346,7 @@ impl<X> Model<X> {
     }
 }
 
-impl<X> Clock for Model<X> {
+impl<X, S> Clock for Model<X, S> {
     fn query_performance_counter(&mut self) -> i64 {
         self.fw.query_performance_counter()
     }
@@ -353,7 +356,7 @@ impl<X> Clock for Model<X> {
     }
 }
 
-impl<X> UpperReads for Model<X> {
+impl<X, S> UpperReads for Model<X, S> {
     type Upper = Upper;
     type Locked = Framework;
 
@@ -393,11 +396,12 @@ impl<X> UpperReads for Model<X> {
     }
 }
 
-impl<X> LowerReads for Model<X> {
+impl<X, S> LowerReads for Model<X, S> {
     type Target = ();
     type Read = Read;
     type Memory = Memory;
     type LockedReads = Framework;
+    type Session = S;
 
     fn create_read(&mut self, (): ()) -> Result<Read, NtStatus> {
         if let Some(status) = self.faults.create {
@@ -520,7 +524,7 @@ impl<X> LowerReads for Model<X> {
 
     fn with_pipeline<T, F>(&mut self, f: F) -> T
     where
-        F: FnOnce(&mut Framework, &mut ReadPipeline<Read, Upper>) -> T,
+        F: FnOnce(&mut Framework, &mut ReadPipeline<Read, Upper, S>) -> T,
     {
         assert!(!self.fw.locked, "the pipeline lock is not recursive");
         self.fw.locked = true;

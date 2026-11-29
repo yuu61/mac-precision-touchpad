@@ -24,7 +24,7 @@ type Io = Model<()>;
 const RESOURCES: NtStatus = 0xC000_009A_u32 as NtStatus;
 
 /// The tracker's own admission: a free slot.
-fn admit(reads: &mut ReadTracker<Read>, read: Read) -> Result<ReadTicket, ()> {
+fn admit(reads: &mut ReadTracker<Read>, (): &mut (), read: Read) -> Result<ReadTicket, ()> {
     reads.prepare(read).ok_or(())
 }
 
@@ -134,7 +134,9 @@ fn every_failed_step_deletes_what_was_created() {
 #[test]
 fn a_refused_read_is_deleted_unsent() {
     let mut io = Io::new(());
-    let refused = issue_lower_read(&mut io, (), |_, _| Err::<ReadTicket, _>("not configured"));
+    let refused = issue_lower_read(&mut io, (), |_, (), _| {
+        Err::<ReadTicket, _>("not configured")
+    });
     assert_eq!(refused, Issued::Refused("not configured"));
     assert_eq!(
         io.take_calls()[3..],

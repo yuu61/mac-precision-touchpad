@@ -5,9 +5,9 @@ use amtptp_core::spi::io::{
     RecoveryTimer, d0_entry, d0_exit, read_retry_timer, recovery_timer,
     self_managed_io_init_or_restart, self_managed_io_suspend,
 };
-use amtptp_core::spi::runtime::RecoveryAction;
+use amtptp_core::spi::session::RecoveryAction;
 use tracelogging as tlg;
-use wdf_support::ntstatus::STATUS_INVALID_DEVICE_STATE;
+use wdf_support::ntstatus::{STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 use wdk_sys::{
     NTSTATUS, WDF_POWER_DEVICE_STATE, WDFDEVICE, WDFTIMER, call_unsafe_wdf_function_binding,
 };
@@ -39,7 +39,8 @@ pub(super) unsafe extern "C" fn evt_device_d0_entry(
     };
     // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL.
     let mut io = unsafe { Io::new(context) };
-    d0_entry(&mut io, &context.runtime)
+    d0_entry(&mut io, &context.runtime);
+    STATUS_SUCCESS
 }
 
 /// `EvtDeviceSelfManagedIoSuspend` (not in C): runs before every `D0Exit` (power-down, resource
@@ -53,7 +54,7 @@ pub(super) unsafe extern "C" fn evt_device_self_managed_io_suspend(device: WDFDE
     };
     // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL.
     let mut io = unsafe { Io::new(context) };
-    let suspended = self_managed_io_suspend(&mut io, &context.runtime);
+    let suspended = self_managed_io_suspend(&mut io);
     tlg::write_event!(
         PROVIDER,
         "SelfManagedIoSuspend",
@@ -62,7 +63,7 @@ pub(super) unsafe extern "C" fn evt_device_self_managed_io_suspend(device: WDFDE
         u32("CancelledLowerReads", &count(suspended.cancelled)),
         bool8("TimerWasQueued", &suspended.timer_was_queued)
     );
-    wdf_support::ntstatus::STATUS_SUCCESS
+    STATUS_SUCCESS
 }
 
 /// `AmtPtpEvtDeviceD0Exit`: suspends remaining in-flight reads, drains `HidQueue` with
@@ -80,7 +81,7 @@ pub(super) unsafe extern "C" fn evt_device_d0_exit(
     };
     // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL.
     let mut io = unsafe { Io::new(context) };
-    let exited = d0_exit(&mut io, &context.runtime);
+    let exited = d0_exit(&mut io);
     tlg::write_event!(
         PROVIDER,
         "D0Exit",
@@ -90,7 +91,7 @@ pub(super) unsafe extern "C" fn evt_device_d0_exit(
         i32("SystemPowerAction", &system_power_action),
         u32("CancelledReads", &count(exited.drained))
     );
-    exited.status
+    STATUS_SUCCESS
 }
 
 /// `AmtPtpEvtDeviceSelfManagedIoInitOrRestart` (Device.c:397-427), registered for both
@@ -121,14 +122,15 @@ pub(super) unsafe extern "C" fn evt_device_self_managed_io_init_or_restart(
             win_ntstatus("Status", &outcome.set_state)
         );
     }
-    outcome.status
+    STATUS_SUCCESS
 }
 
 /// `AmtPtpPowerRecoveryTimerCallback` (Device.c:541-562): the passive-level timer callback (a framework
 /// work item), 5 s after a failed mode switch.
 ///
 /// Only while the device is in D0 and still waiting for the mode switch (P3 fix of SPI-B12: the C
-/// callback also ran in D3 and after a successful restart): run the mode switch again. Success, unless
+/// callback also ran in D3 and after a successful restart), and only for a timer started in the
+/// current power cycle (audit R5): run the mode switch again. Success, unless
 /// the device was suspended meanwhile: `DeviceStatus = D0ActiveAndConfigured`, a new reporting session,
 /// and one lower read for every queued upstream read. Failure: the timer again, then the device fails.
 pub(super) unsafe extern "C" fn power_recovery_timer_callback(timer: WDFTIMER) {
@@ -171,7 +173,7 @@ pub(super) unsafe extern "C" fn power_recovery_timer_callback(timer: WDFTIMER) {
 }
 
 /// Passive-level replenishment callback that issues missing lower reads after a transient issue or
-/// lower-completion failure.
+/// lower-completion failure. A timer started before the last suspend does nothing (audit R5).
 pub(super) unsafe extern "C" fn read_retry_timer_callback(timer: WDFTIMER) {
     // SAFETY: `timer` was created with `device` as parent in `initialize_device`.
     let device: WDFDEVICE =
@@ -182,7 +184,14 @@ pub(super) unsafe extern "C" fn read_retry_timer_callback(timer: WDFTIMER) {
     };
     // SAFETY: the context of the timer's live parent device; PASSIVE_LEVEL.
     let mut io = unsafe { Io::new(context) };
-    let _issued = read_retry_timer(&mut io, &context.runtime);
+    if read_retry_timer(&mut io).is_none() {
+        tlg::write_event!(
+            PROVIDER,
+            "ReadRetryTimerSkipped",
+            level(Informational),
+            keyword(keyword::DRIVER)
+        );
+    }
 }
 
 /// A count as the `u32` trace field it has always been.

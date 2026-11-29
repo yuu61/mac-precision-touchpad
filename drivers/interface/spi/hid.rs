@@ -13,6 +13,7 @@ use amtptp_core::spi::descriptors::{
     DEVICE_ATTRIBUTES_INFORMATION, device_attributes, hid_descriptor_for, report_descriptor_for,
 };
 use amtptp_core::spi::feature::{SET_FEATURE_READ_LEN, check_xfer_packet, get_feature};
+use amtptp_core::spi::io::set_feature;
 use tracelogging as tlg;
 use wdf_support::hid as wdf_hid;
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
@@ -20,6 +21,7 @@ use wdf_support::request::Request;
 use wdk_sys::{HID_XFER_PACKET, NTSTATUS, ULONG_PTR};
 
 use crate::device::DeviceContext;
+use crate::io::Io;
 use crate::{PROVIDER, keyword};
 
 const _: () = assert!(core::mem::size_of::<HID_XFER_PACKET>() == HID_XFER_PACKET_LEN);
@@ -241,18 +243,15 @@ pub(crate) fn set_features(context: &DeviceContext, request: &Request) -> NTSTAT
         };
         report.get(..readable)
     };
-    let status = context
-        .runtime
-        .set_feature(packet.reportId, packet.reportBufferLen, report_bytes);
-    if !context
-        .runtime
-        .ptp_settings()
-        .effective_reporting()
-        .surface_report
-    {
-        // SAFETY: `context` belongs to our live device; IRQL <= DISPATCH_LEVEL.
-        unsafe { context.reset_contacts() };
-    }
+    // SAFETY: the context of the live device this request is for; IRQL <= DISPATCH_LEVEL.
+    let mut io = unsafe { Io::new(context) };
+    let status = set_feature(
+        &mut io,
+        &context.runtime,
+        packet.reportId,
+        packet.reportBufferLen,
+        report_bytes,
+    );
     tlg::write_event!(
         PROVIDER,
         "SetFeature",

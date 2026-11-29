@@ -129,7 +129,7 @@ unsafe extern "C" fn evt_io_internal_device_control(
             let mut io = unsafe { Io::new(context) };
             // The core parks the read or completes it: the guard gives it up here.
             let upper = WdfHandle::new(request.into_raw());
-            if let ReadReport::Issued(issued) = read_report(&mut io, &context.runtime, upper) {
+            if let ReadReport::Issued(issued) = read_report(&mut io, upper) {
                 trace_read_report(issued);
             }
         }

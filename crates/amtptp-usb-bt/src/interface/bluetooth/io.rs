@@ -147,7 +147,7 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
     let Some(target) = io.source_target() else {
         return LowerRead::NoTarget;
     };
-    let issued = pipeline::issue_lower_read(io, target, |reads, read| {
+    let issued = pipeline::issue_lower_read(io, target, |reads, _, read| {
         if state.device_configured() {
             reads.prepare(read).ok_or(Refused::TooManyInFlight)
         } else {

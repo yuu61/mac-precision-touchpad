@@ -2,15 +2,19 @@
 
 use super::{Escalation, SpiIo, issue_backlog_reads};
 use crate::hid::pipeline::{self, Clock as _};
-use crate::spi::runtime::{D0_EXIT_DRAIN_STATUS, DeviceRuntime, DeviceStatus, RecoveryAction};
-use crate::spi::status::{NtStatus, STATUS_SUCCESS};
+use crate::spi::runtime::{D0_EXIT_DRAIN_STATUS, DeviceRuntime};
+use crate::spi::session::{DeviceStatus, ModeSwitched, RecoveryAction};
+use crate::spi::status::NtStatus;
 
 /// `D0Entry`: forgets the contacts, marks the device unconfigured and starts the reporting clock.
 /// No device I/O.
-pub fn d0_entry<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> NtStatus {
-    io.with_pipeline(|_, pipeline| pipeline.delivery.contacts.reset());
+pub fn d0_entry<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) {
+    io.with_pipeline(|_, pipeline| {
+        pipeline.delivery.contacts.reset();
+        pipeline.session.enter_d0();
+    });
     let frequency = io.query_performance_frequency();
-    runtime.on_d0_entry(frequency)
+    runtime.restart_clock(frequency);
 }
 
 /// What [`self_managed_io_suspend`] did.
@@ -27,12 +31,13 @@ pub struct Suspended {
 /// 1. Under the lock: the device is in D3 and a new epoch starts. No lower read is sent from now
 ///    on, and the completion of every read sent before is stale.
 /// 2. Every read that was in flight is cancelled. Their completions are not waited for.
-/// 3. Both timers are stopped without waiting. A callback that is already running finds the device
-///    suspended and does nothing.
-pub fn self_managed_io_suspend<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> Suspended {
+/// 3. Both timers are stopped without waiting. A callback that runs anyway, now or after the next
+///    `D0Entry`, finds that its start belongs to an earlier epoch and does nothing; one that is
+///    already past that check has its result ignored by the epoch check that follows.
+pub fn self_managed_io_suspend<Io: SpiIo>(io: &mut Io) -> Suspended {
     let cancelled = pipeline::cancel_in_flight_reads(io, |pipeline| {
         pipeline.delivery.contacts.reset();
-        runtime.suspend(&mut pipeline.reads)
+        pipeline.session.suspend(&mut pipeline.reads)
     });
     let _retry_was_queued = io.stop_read_retry_timer();
     let timer_was_queued = io.stop_recovery_timer();
@@ -42,11 +47,9 @@ pub fn self_managed_io_suspend<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) 
     }
 }
 
-/// What [`d0_exit`] did.
+/// What [`d0_exit`] did. The callback returns `STATUS_SUCCESS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct D0Exited {
-    /// The callback's return value: always `STATUS_SUCCESS`.
-    pub status: NtStatus,
     /// Parked upper reads completed with [`D0_EXIT_DRAIN_STATUS`].
     pub drained: usize,
 }
@@ -54,24 +57,19 @@ pub struct D0Exited {
 /// `D0Exit`: suspends whatever [`self_managed_io_suspend`] left, completes every parked upper read
 /// with [`D0_EXIT_DRAIN_STATUS`], and switches the trackpad back to mouse mode. The switch is best
 /// effort: on a surprise removal it fails, and its status is ignored.
-pub fn d0_exit<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> D0Exited {
-    let mut status = STATUS_SUCCESS;
+pub fn d0_exit<Io: SpiIo>(io: &mut Io) -> D0Exited {
     let _cancelled = pipeline::cancel_in_flight_reads(io, |pipeline| {
         pipeline.delivery.contacts.reset();
-        let (d0_exit_status, suspended) = runtime.on_d0_exit(&mut pipeline.reads);
-        status = d0_exit_status;
-        suspended
+        pipeline.session.suspend(&mut pipeline.reads)
     });
     let drained = pipeline::drain_parked_reads(io, D0_EXIT_DRAIN_STATUS);
     let _mode_off_status = io.set_state(false);
-    D0Exited { status, drained }
+    D0Exited { drained }
 }
 
-/// What [`self_managed_io_init_or_restart`] did.
+/// What [`self_managed_io_init_or_restart`] did. The callback returns `STATUS_SUCCESS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelfManagedIo {
-    /// The callback's return value: always `STATUS_SUCCESS`.
-    pub status: NtStatus,
     /// The status of the mode switch.
     pub set_state: NtStatus,
     /// The device is configured, and this many lower reads were issued for upper reads parked
@@ -89,27 +87,35 @@ pub fn self_managed_io_init_or_restart<Io: SpiIo>(
     runtime: &DeviceRuntime,
 ) -> SelfManagedIo {
     let set_state = io.set_state(true);
-    let outcome = io.with_pipeline(|clock, pipeline| {
-        runtime.on_self_managed_io_init_or_restart(&mut pipeline.reads, set_state, || {
-            clock.query_performance_frequency()
-        })
+    let switched = io.with_pipeline(|clock, pipeline| {
+        let switched = pipeline.session.mode_switched(&pipeline.reads, set_state);
+        if switched == ModeSwitched::Configured {
+            runtime.restart_clock(clock.query_performance_frequency());
+        }
+        switched
     });
-    let configured = outcome.configured.then(|| issue_backlog_reads(io, runtime));
-    if let Some(due_time) = outcome.start_recovery_timer {
-        io.start_recovery_timer(due_time);
-    }
-    SelfManagedIo {
-        status: outcome.status,
-        set_state,
-        configured,
-        recovery_timer_started: outcome.start_recovery_timer.is_some(),
+    match switched {
+        ModeSwitched::Configured => SelfManagedIo {
+            set_state,
+            configured: Some(issue_backlog_reads(io)),
+            recovery_timer_started: false,
+        },
+        ModeSwitched::StartRecoveryTimer(due_time) => {
+            io.start_recovery_timer(due_time);
+            SelfManagedIo {
+                set_state,
+                configured: None,
+                recovery_timer_started: true,
+            }
+        }
     }
 }
 
 /// What [`recovery_timer`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryTimer {
-    /// The device is not waiting for the mode switch (it is in D3, or configured): nothing was sent.
+    /// The timer was started before the last suspend, or the device is not waiting for the mode
+    /// switch (it is in D3, or configured): nothing was sent.
     Skipped(DeviceStatus),
     /// The mode switch was sent.
     Ran {
@@ -124,23 +130,34 @@ pub enum RecoveryTimer {
 
 /// The mode-recovery timer, a passive-level callback some time after a failed mode switch.
 ///
-/// It only works on a device that is in D0 and still unconfigured. It sends the mode switch again.
+/// It only works on a device that is in D0 and still unconfigured, and only for a start of the
+/// current power cycle (an earlier one is stale, audit R5). It sends the mode switch again.
 /// Success configures the device and issues the backlog, unless the device was suspended while the
 /// switch ran. Failure starts the timer again, until the budget is spent and the device is failed.
 pub fn recovery_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> RecoveryTimer {
-    let Some(ticket) = io.with_pipeline(|_, pipeline| runtime.begin_recovery(&pipeline.reads))
-    else {
-        return RecoveryTimer::Skipped(runtime.device_status());
+    let begun = io.with_pipeline(|_, pipeline| {
+        pipeline
+            .session
+            .begin_recovery(&pipeline.reads)
+            .ok_or_else(|| pipeline.session.status())
+    });
+    let ticket = match begun {
+        Ok(ticket) => ticket,
+        Err(status) => return RecoveryTimer::Skipped(status),
     };
     let set_state = io.set_state(true);
     let action = io.with_pipeline(|clock, pipeline| {
-        runtime.finish_recovery(&mut pipeline.reads, ticket, set_state, || {
-            clock.query_performance_frequency()
-        })
+        let action = pipeline
+            .session
+            .finish_recovery(&pipeline.reads, ticket, set_state);
+        if action == RecoveryAction::Configured {
+            runtime.restart_clock(clock.query_performance_frequency());
+        }
+        action
     });
     let mut issued = 0;
     match action {
-        RecoveryAction::Configured => issued = issue_backlog_reads(io, runtime),
+        RecoveryAction::Configured => issued = issue_backlog_reads(io),
         RecoveryAction::Retry(due_time) => io.start_recovery_timer(due_time),
         RecoveryAction::FailDevice => io.fail_device(Escalation::ModeRecovery),
         RecoveryAction::Ignored => {}
@@ -153,7 +170,10 @@ pub fn recovery_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> Recove
 }
 
 /// The read-retry timer, a passive-level callback after a lower read could not be issued or failed:
-/// issues the lower reads that parked upper reads are missing. Returns how many.
-pub fn read_retry_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> usize {
-    issue_backlog_reads(io, runtime)
+/// issues the lower reads that parked upper reads are missing, and returns how many. A timer started
+/// before the last suspend, or one that finds the device unconfigured, issues nothing (`None`): the
+/// configuration of the new power cycle issues its own backlog (audit R5).
+pub fn read_retry_timer<Io: SpiIo>(io: &mut Io) -> Option<usize> {
+    let due = io.with_pipeline(|_, pipeline| pipeline.session.read_retry_due(&pipeline.reads));
+    due.then(|| issue_backlog_reads(io))
 }

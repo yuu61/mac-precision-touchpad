@@ -19,22 +19,24 @@ use crate::hid::pipeline::{
 };
 use crate::hid::read_tracker::LowerReadOrigin;
 use crate::spi::device::SpiTrackpadInfo;
-use crate::spi::runtime::{ClaimRefused, DeviceRuntime, ReplenishAction};
+use crate::spi::runtime::DeviceRuntime;
+use crate::spi::session::{ClaimRefused, ReadFailure, ReplenishAction, SpiSession};
 use crate::spi::status::{NtStatus, nt_success};
 
 /// Why the driver gives up on the device ([`SpiIo::fail_device`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Escalation {
-    /// Lower reads kept failing ([`crate::spi::runtime::MAX_READ_RETRIES`]).
+    /// Lower reads kept failing ([`crate::spi::session::MAX_READ_RETRIES`]).
     ReadReplenish,
-    /// The mode switch kept failing ([`crate::spi::runtime::MAX_RECOVERY_RETRIES`]).
+    /// The mode switch kept failing ([`crate::spi::session::MAX_RECOVERY_RETRIES`]).
     ModeRecovery,
 }
 
 /// The framework calls of the SPI driver that the read pipeline does not already name. The lower
 /// reads go to the device's local I/O target, so there is nothing to choose
-/// ([`LowerReads::Target`] is `()`).
-pub trait SpiIo: LowerReads<Target = ()> {
+/// ([`LowerReads::Target`] is `()`), and the driver's state under the pipeline lock is a
+/// [`SpiSession`].
+pub trait SpiIo: LowerReads<Target = (), Session = SpiSession> {
     /// `WdfTimerStart` of the mode-recovery timer.
     fn start_recovery_timer(&mut self, due_time: i64);
 
@@ -69,16 +71,12 @@ pub enum ReadReport {
 
 /// `IOCTL_HID_READ_REPORT`: parks the read and, while the device is configured, issues one lower
 /// read for it.
-pub fn read_report<Io: SpiIo>(
-    io: &mut Io,
-    runtime: &DeviceRuntime,
-    upper: Io::Upper,
-) -> ReadReport {
+pub fn read_report<Io: SpiIo>(io: &mut Io, upper: Io::Upper) -> ReadReport {
     if !pipeline::park_upper_read(io, upper) {
         return ReadReport::NotParked;
     }
-    if runtime.should_issue_lower_read() {
-        ReadReport::Issued(issue_lower_read(io, runtime))
+    if io.with_pipeline(|_, pipeline| pipeline.session.is_configured()) {
+        ReadReport::Issued(issue_lower_read(io))
     } else {
         ReadReport::Parked
     }
@@ -86,35 +84,56 @@ pub fn read_report<Io: SpiIo>(
 
 /// Issues one lower read. A framework failure counts against the read-retry budget
 /// ([`note_read_failure`]); the upper read stays parked either way.
-pub fn issue_lower_read<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> Issued<ClaimRefused> {
-    let issued = pipeline::issue_lower_read(io, (), |reads, read| {
-        runtime.prepare_lower_read(reads, read)
-    });
+pub fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
+    let issued =
+        pipeline::issue_lower_read(io, (), |reads, session, read| session.admit(reads, read));
     if matches!(issued, Issued::Failed(_)) {
-        note_read_failure(io, runtime);
+        let action = io.with_pipeline(|_, pipeline| {
+            pipeline
+                .session
+                .read_failed(&pipeline.reads, ReadFailure::Issue)
+        });
+        note_read_failure(io, action);
     }
     issued
 }
 
 /// Issues one lower read for every parked upper read that none in flight serves, while the device
 /// is configured. Returns how many it issued.
-pub fn issue_backlog_reads<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> usize {
+pub fn issue_backlog_reads<Io: SpiIo>(io: &mut Io) -> usize {
     let parked = io.parked_read_count();
-    let missing = io.with_pipeline(|_, pipeline| runtime.backlog_reads(&pipeline.reads, parked));
+    let missing =
+        io.with_pipeline(|_, pipeline| pipeline.session.backlog_reads(&pipeline.reads, parked));
     for _ in 0..missing {
-        let _issued = issue_lower_read(io, runtime);
+        let _issued = issue_lower_read(io);
     }
     missing
 }
 
-/// A lower read could not be issued, or failed: arms the read-retry timer, or fails the device
-/// once the budget is spent.
-pub fn note_read_failure<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) {
-    match runtime.note_lower_read_failure() {
-        ReplenishAction::None => {}
+/// Acts on [`SpiSession::read_failed`]: arms the read-retry timer, or fails the device once the
+/// budget is spent.
+pub fn note_read_failure<Io: SpiIo>(io: &mut Io, action: ReplenishAction) {
+    match action {
+        ReplenishAction::None | ReplenishAction::Scheduled => {}
         ReplenishAction::Retry(due_time) => io.start_read_retry_timer(due_time),
         ReplenishAction::FailDevice => io.fail_device(Escalation::ReadReplenish),
     }
+}
+
+/// `IOCTL_HID_SET_FEATURE`: updates the PTP flags ([`DeviceRuntime::set_feature`]). While surface
+/// reports are off the host is sent no contacts, so the contacts it last saw are forgotten too.
+pub fn set_feature<Io: SpiIo>(
+    io: &mut Io,
+    runtime: &DeviceRuntime,
+    report_id: u8,
+    report_buffer_len: u32,
+    report: Option<&[u8]>,
+) -> NtStatus {
+    let status = runtime.set_feature(report_id, report_buffer_len, report);
+    if !runtime.ptp_settings().effective_reporting().surface_report {
+        io.with_pipeline(|_, pipeline| pipeline.delivery.contacts.reset());
+    }
+    status
 }
 
 /// What [`lower_read_completed`] did with a lower read.
@@ -134,7 +153,7 @@ pub enum ReadCompletion {
 /// What the completion found under the lock.
 enum Step<U> {
     Stale,
-    LowerFailed,
+    LowerFailed(ReplenishAction),
     Delivered(Delivered<U>),
 }
 
@@ -159,13 +178,17 @@ pub fn lower_read_completed<Io: SpiIo>(
         packet,
     } = completed;
     let step = io.with_pipeline(|locked, pipeline| {
-        if runtime.finish_lower_read(&mut pipeline.reads, read, ticket) == LowerReadOrigin::Stale {
+        if pipeline.reads.finish(read, ticket) == LowerReadOrigin::Stale {
             return Step::Stale;
         }
         if !nt_success(status) {
-            return Step::LowerFailed;
+            return Step::LowerFailed(
+                pipeline
+                    .session
+                    .read_failed(&pipeline.reads, ReadFailure::Lower(status)),
+            );
         }
-        runtime.reset_read_failures();
+        pipeline.session.read_succeeded();
         Step::Delivered(pipeline::deliver_to_parked_read(
             locked,
             &mut pipeline.delivery,
@@ -178,8 +201,8 @@ pub fn lower_read_completed<Io: SpiIo>(
     });
     let completion = match step {
         Step::Stale => ReadCompletion::Stale,
-        Step::LowerFailed => {
-            note_read_failure(io, runtime);
+        Step::LowerFailed(action) => {
+            note_read_failure(io, action);
             ReadCompletion::LowerFailed(status)
         }
         Step::Delivered(Delivered::NoParkedRead(retrieve_status)) => {

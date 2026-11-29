@@ -9,7 +9,7 @@ use amtptp_core::hid::feature::{HQA_REPORT, SelectiveReportBits};
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, lookup_trackpad};
 use amtptp_core::spi::feature::{check_xfer_packet, get_feature};
 use amtptp_core::spi::input::{SpiPacket, build_report, lower_read_length};
-use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime, ReadTracker};
+use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime};
 use amtptp_core::spi::status::*;
 use amtptp_core::spi::wire::{POOL_TAG, with_set_state_packet};
 
@@ -63,7 +63,7 @@ fn declared_contacts_must_match_the_frame() {
     ];
     let run = |pkt: &[u8], len: u64| {
         let rt = DeviceRuntime::new();
-        rt.on_d0_entry(10_000_000);
+        rt.restart_clock(10_000_000);
         let mut queried = false;
         let mut contacts = ContactTracker::new();
         let report = rt.complete_lower_read(info, &mut contacts, len, pkt, || {
@@ -117,7 +117,7 @@ fn selective_reporting_shapes_the_input_report() {
     let pkt = packet_with_fingers(1, 1, &[(100, 2000, 800, 600, 30)]);
     for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
         let rt = DeviceRuntime::new();
-        rt.on_d0_entry(10_000_000);
+        rt.restart_clock(10_000_000);
         let mut tracker = ContactTracker::new();
         assert_eq!(rt.set_feature(6, 2, Some(&[6, bits])), STATUS_SUCCESS);
         let r = rt
@@ -275,7 +275,7 @@ fn input_mode_feature_gates_spi_reporting() {
     let info = lookup_trackpad(APPLE_VENDOR_ID, 0x0272).unwrap();
     let pkt = packet_with_fingers(1, 1, &[(100, 2000, 800, 600, 30)]);
     let rt = DeviceRuntime::new();
-    rt.on_d0_entry(10_000_000);
+    rt.restart_clock(10_000_000);
     let mut contacts = ContactTracker::new();
 
     // Fresh runtime starts in PTP mode (input_on = true).
@@ -304,12 +304,9 @@ fn input_mode_feature_gates_spi_reporting() {
 fn scan_time_advances_and_wraps_in_spi_reports() {
     let rt = DeviceRuntime::new();
     let frequency = 10_000_000;
-    rt.on_d0_entry(frequency);
-    let _status = rt.on_self_managed_io_init_or_restart(
-        &mut ReadTracker::<u32>::new(),
-        STATUS_SUCCESS,
-        || frequency,
-    );
+    // D0Entry, then the configuration: each starts a reporting session.
+    rt.restart_clock(frequency);
+    rt.restart_clock(frequency);
     let info = lookup_trackpad(APPLE_VENDOR_ID, 0x0272).unwrap();
     let pkt = packet_with_fingers(1, 1, &[(100, 2000, 800, 600, 30)]);
     let mut contacts = ContactTracker::new();
@@ -324,18 +321,15 @@ fn scan_time_advances_and_wraps_in_spi_reports() {
     assert_eq!(scan_time(start + 256_000), 256);
     assert_eq!(scan_time(start + 65_535_000), u16::MAX);
     assert_eq!(scan_time(start + 65_536_000), 0);
-    let _status = rt.on_self_managed_io_init_or_restart(
-        &mut ReadTracker::<u32>::new(),
-        STATUS_SUCCESS,
-        || frequency,
-    );
+    // The device becomes configured: a new reporting session.
+    rt.restart_clock(frequency);
     assert_eq!(scan_time(start + 70_000_000), 0);
 }
 
 #[test]
 fn b9_bytes_past_length_are_never_read() {
     let rt = DeviceRuntime::new();
-    rt.on_d0_entry(0);
+    rt.restart_clock(0);
     let info = lookup_trackpad(APPLE_VENDOR_ID, 0x0272).unwrap();
     let pkt = packet_with_fingers(1, 1, &[(100, 2000, 800, 600, 30)]);
     let mut contacts = ContactTracker::new();

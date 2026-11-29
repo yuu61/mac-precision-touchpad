@@ -55,6 +55,23 @@ pub const fn nt_success(status: NtStatus) -> bool {
     status >= 0
 }
 
+/// Whether a failed request says that the device is gone or going: the request was cancelled
+/// (not by this driver), or the device is not connected, does not exist or is being deleted.
+///
+/// A retry cannot fix such a failure, but it does not prove that the device stays away either: a
+/// driver that sees one keeps retrying without spending its retry budget, and lets the removal that
+/// usually follows stop it.
+#[must_use]
+pub const fn is_device_gone(status: NtStatus) -> bool {
+    matches!(
+        status,
+        STATUS_CANCELLED
+            | STATUS_DEVICE_NOT_CONNECTED
+            | STATUS_NO_SUCH_DEVICE
+            | STATUS_DELETE_PENDING
+    )
+}
+
 /// How the dispatcher completes a request: `WdfRequestSetInformation(Request, information)` followed by
 /// `WdfRequestComplete(Request, status)` (or `WdfRequestCompleteWithInformation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +126,26 @@ mod tests {
         assert_eq!(STATUS_INVALID_BUFFER_SIZE as u32, 0xC000_0206);
         assert_eq!(STATUS_NOT_FOUND as u32, 0xC000_0225);
         assert_eq!(STATUS_INVALID_STATE_TRANSITION as u32, 0xC000_A003);
+    }
+
+    #[test]
+    fn device_gone_statuses() {
+        for status in [
+            STATUS_CANCELLED,
+            STATUS_DEVICE_NOT_CONNECTED,
+            STATUS_NO_SUCH_DEVICE,
+            STATUS_DELETE_PENDING,
+        ] {
+            assert!(is_device_gone(status), "{status:#x}");
+        }
+        for status in [
+            STATUS_SUCCESS,
+            STATUS_UNSUCCESSFUL,
+            STATUS_DEVICE_DATA_ERROR,
+            STATUS_INVALID_DEVICE_STATE,
+        ] {
+            assert!(!is_device_gone(status), "{status:#x}");
+        }
     }
 
     #[test]

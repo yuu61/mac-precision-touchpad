@@ -15,6 +15,7 @@
 //! behaviour.
 
 mod recovery;
+mod stale_timers;
 
 use super::common::{Record, Tally, load, wdf_failures};
 use super::model::{Device, call};
@@ -86,7 +87,7 @@ fn c_calls(ops: &str, completion: Option<ReadCompletion>) -> Vec<String> {
 
 fn check(dev: &Device, r: &Record, prefix: &str, ctx: &str) {
     assert_eq!(
-        dev.rt.device_status() as u32,
+        dev.status() as u32,
         r.dec::<u32>(&format!("{prefix}_ds")),
         "{ctx}: {prefix}_ds"
     );
