@@ -6,9 +6,10 @@
 //! cargo xtask build   [--arch x64|arm64|all] [--release]
 //! cargo xtask package [--arch x64|arm64|all] [--release]
 //!                     [--driver-version a.b.c.d] [--sign <signtool sign args...>]
-//! cargo xtask test
+//! cargo xtask check   [step...] [--arch x64|arm64|all] [--package <name>]...
 //! ```
 
+mod check;
 mod cli;
 #[path = "../../../drivers/infrastructure/driver_list.rs"]
 #[expect(
@@ -59,6 +60,6 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         cli::Command::Package(opts) => package::package(&opts),
-        cli::Command::Test => drivers::test_all(),
+        cli::Command::Check(opts) => check::check(&opts),
     }
 }

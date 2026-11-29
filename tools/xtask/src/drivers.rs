@@ -1,5 +1,5 @@
-//! The KMDF driver workspace (`drivers`): building,
-//! linting, and reading their WDF framework version.
+//! The KMDF driver workspace (`drivers`): building it with a sanitized
+//! environment and reading its WDF framework version.
 
 use std::env;
 use std::ffi::OsString;
@@ -14,7 +14,7 @@ use crate::process;
 const DEFAULT_LIBCLANG_PATH: &str = r"C:\Program Files\LLVM\bin";
 
 // Cargo replaces its configured rustflags when any of these variables are set.
-const RUSTFLAGS_ENV: [&str; 3] = [
+pub const RUSTFLAGS_ENV: [&str; 3] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "CARGO_BUILD_RUSTFLAGS",
@@ -30,7 +30,7 @@ const DRIVER_TARGET_ENV: [&str; 3] = [
     "CARGO_BUILD_TARGET",
 ];
 
-fn driver_dir() -> PathBuf {
+pub fn driver_dir() -> PathBuf {
     repo_root().join("drivers")
 }
 
@@ -112,12 +112,12 @@ pub fn toml_value(text: &str, section: &str, key: &str) -> Option<String> {
 }
 
 /// The cargo that runs xtask (same toolchain), or `cargo` from PATH.
-fn cargo_program() -> OsString {
+pub fn cargo_program() -> OsString {
     env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
 /// A `cargo` command for a driver workspace with a sanitized environment.
-fn driver_cargo() -> Command {
+pub fn driver_cargo() -> Command {
     let mut cmd = Command::new(cargo_program());
     cmd.current_dir(driver_dir());
     cmd.env_remove("AMTPTP_DRIVER_VERSION");
@@ -159,64 +159,6 @@ pub fn build_drivers(arches: &[Arch], build: DriverBuild<'_>) -> Result<(), Stri
         process::run(&mut cmd, &format!("building drivers for {}", arch.name()))?;
     }
     Ok(())
-}
-
-/// Runs the host tests and strict Clippy checks, collecting failures from every step.
-pub fn test_all() -> Result<(), String> {
-    let root = repo_root();
-    let mut steps: Vec<(String, Command)> = Vec::new();
-
-    let mut host_test = Command::new(cargo_program());
-    host_test.current_dir(&root).args(["test", "--workspace"]);
-    steps.push(("cargo test (host workspace)".into(), host_test));
-
-    let mut host_clippy = Command::new(cargo_program());
-    for var in RUSTFLAGS_ENV {
-        host_clippy.env_remove(var);
-    }
-    host_clippy.current_dir(&root).args([
-        "clippy",
-        "--workspace",
-        "--all-targets",
-        "--all-features",
-        "--",
-        "-D",
-        "warnings",
-    ]);
-    steps.push(("cargo clippy (host workspace)".into(), host_clippy));
-
-    // Cargo Clippy only wraps workspace members. Use Clippy as the rustc wrapper
-    // so the driver build also lints wdf-support in the build graph.
-    let clippy_driver = Path::new(&cargo_program()).with_file_name("clippy-driver.exe");
-    {
-        let mut clippy = driver_cargo();
-        clippy
-            .env_remove("RUSTC_WORKSPACE_WRAPPER")
-            .env("RUSTC_WRAPPER", &clippy_driver)
-            .args([
-                "check",
-                "--workspace",
-                "--all-features",
-                "--config",
-                r#"build.rustflags=["-Dwarnings"]"#,
-            ]);
-        steps.push(("Clippy (drivers)".into(), clippy));
-    }
-
-    let mut failed = Vec::new();
-    for (what, mut cmd) in steps {
-        println!("xtask: === {what}");
-        if let Err(e) = process::run(&mut cmd, &what) {
-            eprintln!("xtask: {e}");
-            failed.push(what);
-        }
-    }
-    if failed.is_empty() {
-        println!("xtask: all test and clippy steps passed");
-        Ok(())
-    } else {
-        Err(format!("failed: {}", failed.join("; ")))
-    }
 }
 
 #[cfg(test)]
