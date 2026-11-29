@@ -190,6 +190,10 @@ unsafe extern "C" fn recover_mode(item: wdk_sys::WDFWORKITEM) {
 
 /// `AmtPtpDeviceUsbKmEvtDevicePrepareHardware` (Device.c:130-272). `PASSIVE_LEVEL`, `PAGE` as in C. The
 /// resource lists are unused (USB device).
+///
+/// The contacts are not reset here: a `PAGE` function must not take a spin lock (the inlined
+/// acquire would run at `DISPATCH_LEVEL` from pageable code), and `D0Entry`, which always follows,
+/// resets them.
 #[unsafe(link_section = "PAGE")]
 unsafe extern "C" fn evt_device_prepare_hardware(
     device: WDFDEVICE,
@@ -204,8 +208,6 @@ unsafe extern "C" fn evt_device_prepare_hardware(
     // SAFETY: `device` owns `context`; PrepareHardware runs at PASSIVE_LEVEL.
     let mut io = unsafe { UsbIo::new(device, context) };
     let status = lifecycle::prepare_hardware(&context.state, &mut io);
-    // SAFETY: live device context; spinlock created in `create_device`; no WDF calls inside.
-    unsafe { context.reset_contacts() };
     let config = context.state.config();
     let pipe = context.state.interrupt_pipe().map_or(-1, i32::from);
     tlg::write_event!(
