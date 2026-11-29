@@ -1,9 +1,8 @@
 //! Recording model of the KMDF requests and queues used by the Bluetooth filter.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use amtptp_core::hid::hidport::with_xfer_packet;
-
 use amtptp_usb_bt::bluetooth::{
     CompletionQueue, ContactTracker, DeviceState, EnqueueOutcome, NtStatus, PostSendAction,
     ReadTicket, ReadTracker, XferPacket, XferPacketMut,
@@ -54,6 +53,10 @@ pub struct Faults {
     pub lower_create: Option<NtStatus>,
     pub lookaside: Option<NtStatus>,
     pub lower_format: Option<NtStatus>,
+    /// No published source target when a lower read starts (the source just closed).
+    pub no_lower_target: bool,
+    /// The source closes (query-remove) between the lower read's target read and its format.
+    pub source_closes_on_format: Option<Rc<DeviceState>>,
     pub lower_send_false: bool,
     pub cfg_create: Option<NtStatus>,
     pub cfg_mem: Option<NtStatus>,
@@ -325,7 +328,11 @@ impl Mock {
         result
     }
 
-    pub(super) fn create_lower_read(&mut self) -> Result<usize, NtStatus> {
+    pub(super) fn lower_read_target(&self) -> Option<()> {
+        (!self.faults.no_lower_target).then_some(())
+    }
+
+    pub(super) fn create_lower_read(&mut self, _target: ()) -> Result<usize, NtStatus> {
         let s = self.faults.lower_create.unwrap_or(0);
         self.rec(format!("WdfRequestCreate(ctx=WORKER_REQUEST_CONTEXT,parent=device,exec=inherit,sync=inherit,cleanup=null,destroy=null,target=target)={}", st(s)));
         if s != 0 {
@@ -345,7 +352,10 @@ impl Mock {
         if s == 0 { Ok(()) } else { Err(s) }
     }
 
-    pub(super) fn format_lower_read(&mut self, _read: usize, _memory: ()) -> NtStatus {
+    pub(super) fn format_lower_read(&mut self, _target: (), _read: usize, _memory: ()) -> NtStatus {
+        if let Some(state) = &self.faults.source_closes_on_format {
+            state.set_source_open(false);
+        }
         let s = self.faults.lower_format.unwrap_or(0);
         self.rec(format!("WdfIoTargetFormatRequestForInternalIoctl(target=target,req=lower_read,ioctl=0x000b000b,in=null,in_len=0,in_off=null,out=lower_mem,out_len=1024,out_off=null)={}", st(s)));
         s
@@ -355,7 +365,7 @@ impl Mock {
         self.rec("WdfRequestSetCompletionRoutine(req=lower_read,routine=PtpFilterInputRequestCompletionCallback,ctx=req_context)".into());
     }
 
-    pub(super) fn send_lower_read(&mut self, read: usize, ticket: ReadTicket) -> bool {
+    pub(super) fn send_lower_read(&mut self, _target: (), read: usize, ticket: ReadTicket) -> bool {
         let ok = !self.faults.lower_send_false;
         if ok {
             self.lower_reads_pending += 1;
