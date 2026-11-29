@@ -15,8 +15,6 @@ pub const HID_HID_DESCRIPTOR_TYPE: u8 = 0x21;
 /// `HID_REPORT_DESCRIPTOR_TYPE` (0x22): `bReportType` of the descriptor-list entry for the report
 /// descriptor.
 pub const HID_REPORT_DESCRIPTOR_TYPE: u8 = 0x22;
-/// `HID_PHYSICAL_DESCRIPTOR_TYPE` (0x23). No driver uses it.
-pub const HID_PHYSICAL_DESCRIPTOR_TYPE: u8 = 0x23;
 
 /// `HID_STRING_ID_IMANUFACTURER` (14): string ID of `IOCTL_HID_GET_STRING`. The ID is the low 16 bits of
 /// the IOCTL's 32-bit input value; the high 16 bits are the language ID.
