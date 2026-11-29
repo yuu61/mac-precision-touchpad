@@ -8,13 +8,22 @@ Commands:
   package    Set the version, build, then assemble, verify, catalog and optionally sign
              the driver package (packaging/AmtPtpDevice.inx, all four drivers)
              under target/package/<arch>/AmtPtpDevice/.
-  test       Run host tests and strict Clippy checks in the host and KMDF
-             workspaces, including the shared driver support crates.
+  check      Run the checks of Rust CI: the file length limit, rustfmt, the SPI
+             driver's dependency graph, the host tests and strict Clippy in the
+             host and KMDF workspaces (including the shared driver support crates).
   help       Show this text.
 
 Options (build, package):
   --arch x64|arm64|all        Target architecture(s). Default: the host architecture.
   --release                   Use the release profile (default: dev/debug).
+
+Options (check):
+  [step...]                   Run only these steps: lines, fmt, spi-deps, host, drivers.
+                              Default: all. Steps always run in that order, and a failing
+                              step does not stop the later ones.
+  --arch x64|arm64|all        Targets of spi-deps and drivers. Default: all (as in CI).
+  --package, -p <name>        Limit host and drivers to these Cargo packages (repeatable). A
+                              step with none of its workspace's packages listed is skipped.
 
 Options (package only):
   --driver-version a.b.c.d    Version for the INF and driver binaries (each part 0-65535).
@@ -114,12 +123,56 @@ pub struct PackageOpts {
     pub sign: Option<Vec<String>>,
 }
 
+/// One step of `cargo xtask check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Rust files have at most 600 lines.
+    Lines,
+    /// `cargo fmt --check` in both workspaces.
+    Fmt,
+    /// The MIT SPI driver does not depend on the GPLv2 `amtptp-usb-bt` crate.
+    SpiDeps,
+    /// Tests and Clippy in the host workspace.
+    Host,
+    /// Clippy in the driver workspace, per target.
+    Drivers,
+}
+
+impl Step {
+    /// Every step, in the order `check` runs them.
+    pub const ALL: [Self; 5] = [
+        Self::Lines,
+        Self::Fmt,
+        Self::SpiDeps,
+        Self::Host,
+        Self::Drivers,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Fmt => "fmt",
+            Self::SpiDeps => "spi-deps",
+            Self::Host => "host",
+            Self::Drivers => "drivers",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CheckOpts {
+    pub steps: Vec<Step>,
+    pub arches: Vec<Arch>,
+    /// Empty = every package of each workspace.
+    pub packages: Vec<String>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
     Build(BuildOpts),
     Package(PackageOpts),
-    Test,
+    Check(CheckOpts),
 }
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -144,16 +197,65 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 sign: o.sign,
             }))
         }
-        "test" => {
-            if let Some(a) = rest.first() {
-                return Err(format!("`test` takes no options (got `{a}`)"));
-            }
-            Ok(Command::Test)
-        }
+        "check" => parse_check(rest).map(Command::Check),
         other => Err(format!(
-            "unknown command `{other}` (expected build, package, test or help; run `cargo xtask help`)"
+            "unknown command `{other}` (expected build, package, check or help; run `cargo xtask help`)"
         )),
     }
+}
+
+fn parse_arches(value: &str) -> Result<Vec<Arch>, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "x64" | "amd64" | "x86_64" => Ok(vec![Arch::X64]),
+        "arm64" | "aarch64" => Ok(vec![Arch::Arm64]),
+        "all" => Ok(Arch::ALL.to_vec()),
+        v => Err(format!("unknown --arch `{v}` (expected x64, arm64 or all)")),
+    }
+}
+
+fn parse_check(args: &[String]) -> Result<CheckOpts, String> {
+    let mut steps = Vec::new();
+    let mut arches = Arch::ALL.to_vec();
+    let mut packages = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = || {
+            inline
+                .or_else(|| args.next().map(String::as_str))
+                .ok_or_else(|| format!("`{name}` needs a value"))
+        };
+        match name {
+            "--arch" => arches = parse_arches(value()?)?,
+            "--package" | "-p" => packages.push(value()?.to_owned()),
+            step => {
+                let step = Step::ALL
+                    .into_iter()
+                    .find(|s| s.name() == step)
+                    .ok_or_else(|| {
+                        format!(
+                            "unknown step or option `{arg}` for `check` (run `cargo xtask help`)"
+                        )
+                    })?;
+                if !steps.contains(&step) {
+                    steps.push(step);
+                }
+            }
+        }
+    }
+    if steps.is_empty() {
+        steps = Step::ALL.to_vec();
+    } else {
+        steps.sort_by_key(|step| Step::ALL.iter().position(|s| s == step));
+    }
+    Ok(CheckOpts {
+        steps,
+        arches,
+        packages,
+    })
 }
 
 struct Options {
@@ -190,14 +292,7 @@ fn parse_options(args: &[String], package: bool) -> Result<Options, String> {
         };
         match name {
             "--release" if inline.is_none() => o.release = true,
-            "--arch" => {
-                o.arches = match value("x64, arm64 or all")?.to_ascii_lowercase().as_str() {
-                    "x64" | "amd64" | "x86_64" => vec![Arch::X64],
-                    "arm64" | "aarch64" => vec![Arch::Arm64],
-                    "all" => Arch::ALL.to_vec(),
-                    v => return Err(format!("unknown --arch `{v}` (expected x64, arm64 or all)")),
-                }
-            }
+            "--arch" => o.arches = parse_arches(&value("x64, arm64 or all")?)?,
             "--driver-version" if package => {
                 let v = value("a.b.c.d")?;
                 parse_driver_version(&v)?;
@@ -310,8 +405,47 @@ mod tests {
         parse(&s(&["build", "--arch"])).unwrap_err();
         parse(&s(&["package", "--sign"])).unwrap_err();
         parse(&s(&["package", "--bogus"])).unwrap_err();
-        parse(&s(&["test", "--release"])).unwrap_err();
+        parse(&s(&["check", "--release"])).unwrap_err();
+        parse(&s(&["check", "--arch", "x86"])).unwrap_err();
+        parse(&s(&["check", "--package"])).unwrap_err();
+        parse(&s(&["check", "clippy"])).unwrap_err();
+        parse(&s(&["test"])).unwrap_err();
         parse(&s(&["frobnicate"])).unwrap_err();
+    }
+
+    #[test]
+    fn check_defaults_to_every_step_and_target() {
+        assert_eq!(
+            parse(&s(&["check"])).unwrap(),
+            Command::Check(CheckOpts {
+                steps: Step::ALL.to_vec(),
+                arches: Arch::ALL.to_vec(),
+                packages: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn check_steps_run_in_fixed_order() {
+        assert_eq!(
+            parse(&s(&[
+                "check",
+                "drivers",
+                "--arch=x64",
+                "lines",
+                "-p",
+                "amtptp-hid-filter",
+                "drivers",
+                "--package",
+                "amtptp-bth-filter",
+            ]))
+            .unwrap(),
+            Command::Check(CheckOpts {
+                steps: vec![Step::Lines, Step::Drivers],
+                arches: vec![Arch::X64],
+                packages: s(&["amtptp-hid-filter", "amtptp-bth-filter"]),
+            })
+        );
     }
 
     #[test]

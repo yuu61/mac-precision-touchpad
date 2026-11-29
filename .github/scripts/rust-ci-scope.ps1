@@ -92,7 +92,6 @@ function Add-All {
 
 $hostSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $kmSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-$kmLintSupport = $false
 # `cargo xtask package` (build, link, stamp, verify and catalog the driver package) runs whenever a
 # driver is affected, and when the INF template or xtask changes.
 $packageInputsChanged = $false
@@ -121,7 +120,6 @@ $fullReason = [string]$resolution.Reason
 if ($fullRun) {
     Add-All $hostSet $AllHostPackages
     Add-All $kmSet $AllKmPackages
-    $kmLintSupport = $true
 }
 else {
     foreach ($path in $normalizedFiles) {
@@ -134,7 +132,6 @@ else {
             $fullReason = "global config changed ($path)"
             Add-All $hostSet $AllHostPackages
             Add-All $kmSet $AllKmPackages
-            $kmLintSupport = $true
             continue
         }
 
@@ -186,6 +183,19 @@ else {
             continue
         }
 
+        # Other files xtask's tests check against the driver list.
+        if ($path -eq 'README.md' -or $path -like 'tools/tracing/*') {
+            [void]$hostSet.Add('xtask')
+            continue
+        }
+        if (
+            $path -eq 'drivers/infrastructure/driver_list.rs' -or
+            $path -like 'drivers/*Cargo.toml' -or
+            $path -like 'drivers/*lib.rs'
+        ) {
+            [void]$hostSet.Add('xtask')
+        }
+
         # The HID filter's callbacks are also exercised by the Bluetooth host tests.
         if ($path -like 'drivers/interface/bluetooth/hid/*') {
             [void]$hostSet.Add('amtptp-usb-bt')
@@ -204,13 +214,8 @@ else {
             [void]$kmSet.Add('amtptp-device-spi-km')
             continue
         }
-        if ($path -eq 'drivers/Cargo.toml') {
-            # xtask verifies the KMDF version in the driver workspace manifest.
-            [void]$hostSet.Add('xtask')
-        }
         if ($path -like 'drivers/*') {
             Add-All $kmSet $AllKmPackages
-            $kmLintSupport = $true
             continue
         }
     }
@@ -233,7 +238,6 @@ if ($kmPackages.Count -gt 0) {
                 arch         = $a.Name
                 target       = $a.Target
                 packages     = $kmPkgStr
-                lint_support = $kmLintSupport
             })
     }
 }
@@ -247,7 +251,7 @@ $driverMatrixJson = $driverMatrixObj | ConvertTo-Json -Compress -Depth 4
 
 $hostSummary = if ($runHost) { '`' + $hostPackagesStr + '`' } else { 'skipped' }
 $kmSummary = if ($kmPackages.Count -gt 0) {
-    '`' + ($kmPackages -join ' ') + '`' + " (x64, arm64; support lint: $kmLintSupport)"
+    '`' + ($kmPackages -join ' ') + '`' + ' (x64, arm64)'
 }
 else {
     'skipped'
@@ -287,7 +291,6 @@ if ($PassThru) {
         HostPackages  = $hostPackages
         RunDrivers    = $runDrivers
         KmPackages    = $kmPackages
-        KmLintSupport = $kmLintSupport
         DriverMatrix  = $driverMatrixJson
         RunPackage    = $runPackage
     }

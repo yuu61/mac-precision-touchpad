@@ -61,7 +61,10 @@ fn binaries_match_inx_source_disks_files() {
         .map(|f| f.trim().to_owned())
         .filter(|f| !f.is_empty() && !f.starts_with(';'))
         .collect();
-    let mut ours: Vec<String> = BINARIES.iter().map(Binary::packaged_name).collect();
+    let mut ours: Vec<String> = DRIVERS
+        .iter()
+        .map(|driver| format!("{}.sys", driver.binary))
+        .collect();
     listed.sort();
     ours.sort();
     assert_eq!(listed, ours);
@@ -262,4 +265,24 @@ fn hardware_id_parsing() {
         vid_pid("HID\\VID_05AC&PID_0265&REV_0855&MI_01&Col01"),
         (0x05AC, 0x0265)
     );
+}
+
+/// Every `[Strings]` key of the INF template is referenced as `%key%`.
+#[test]
+fn inx_strings_are_all_used() {
+    let text = fs::read_to_string(inx()).unwrap();
+    let (body, strings) = text.split_once("\n[Strings]\n").unwrap();
+    let keys: Vec<&str> = strings
+        .lines()
+        .map(strip_inf_comment)
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, _)| key.trim())
+        .collect();
+    assert!(!keys.is_empty(), "{PACKAGE}: no strings");
+    for key in keys {
+        assert!(
+            body.contains(&format!("%{key}%")),
+            "[Strings] {key} is never used"
+        );
+    }
 }

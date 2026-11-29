@@ -152,7 +152,7 @@ AmtPtpBthFilter.sys   = 1,,
 [AmtPtpHidFilter_NullDevice.Services]
 AddService = ,2    ; no value for the service name
 
-; File paylods for each set of driver
+; File payloads for each set of driver
 [FilterDriver_Payload]
 AmtPtpHidFilter.sys
 
@@ -360,13 +360,11 @@ KmdfLibraryVersion = $KMDFVERSION$
 [Strings]
 SPSVCINST_ASSOCSERVICE = 0x00000002
 ManufacturerName = "Bingxing Wang"
-ClassName = "Universal Serial Bus devices"
-DiskName = "AmtPtpDeviceUsbKm Installation Disk"
+DiskName = "AmtPtpDevice Installation Disk"
 AmtPtpDeviceUsbKm.DeviceDesc = "Apple USB Precision Touchpad Device (Kernel-mode)"
 AmtPtpDeviceSpiKm.DeviceDesc = "Apple SPI Precision Touchpad Device"
 AmtPtpDeviceSpiKm.SVCDESC = "Apple SPI Precision Touchpad Driver Service"
 AmtPtpDeviceUsbKm.SVCDESC = "Apple USB Precision Touchpad Service"
-AmtPtpHidRootDevice.DeviceDesc = "Apple Multi-touch Trackpad HID Device"
 AmtPtpHidFilter.DeviceDesc = "Apple Multi-touch Trackpad HID Filter"
 AmtPtpHidFilter.NullDeviceDesc = "Apple Multi-touch Auxiliary Services"
 AmtPtpHidFilter.SVCDESC = "Apple Multi-touch Trackpad HID Filter Service"

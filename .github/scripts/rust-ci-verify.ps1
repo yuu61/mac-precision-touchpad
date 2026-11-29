@@ -6,6 +6,9 @@ param(
     [string]$ScopeResult,
 
     [Parameter(Mandatory)]
+    [string]$ChecksResult,
+
+    [Parameter(Mandatory)]
     [string]$HostResult,
 
     [Parameter(Mandatory)]
@@ -20,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 
 $results = [ordered]@{
     scope   = $ScopeResult
+    checks  = $ChecksResult
     host    = $HostResult
     drivers = $DriversResult
     package = $PackageResult

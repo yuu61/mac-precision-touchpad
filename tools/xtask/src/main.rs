@@ -6,10 +6,19 @@
 //! cargo xtask build   [--arch x64|arm64|all] [--release]
 //! cargo xtask package [--arch x64|arm64|all] [--release]
 //!                     [--driver-version a.b.c.d] [--sign <signtool sign args...>]
-//! cargo xtask test
+//! cargo xtask check   [step...] [--arch x64|arm64|all] [--package <name>]...
 //! ```
 
+mod check;
 mod cli;
+#[path = "../../../drivers/infrastructure/driver_list.rs"]
+#[expect(
+    dead_code,
+    reason = "the driver build script reads the descriptions; xtask does not"
+)]
+mod driver_list;
+#[cfg(test)]
+mod driver_list_checks;
 mod drivers;
 mod package;
 mod paths;
@@ -51,6 +60,6 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         cli::Command::Package(opts) => package::package(&opts),
-        cli::Command::Test => drivers::test_all(),
+        cli::Command::Check(opts) => check::check(&opts),
     }
 }

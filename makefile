@@ -2,8 +2,9 @@
 #
 # Common usage:
 #   make help
-#   make test
-#   make build                         # host arch, release
+#   make check                         # every Rust CI check (cargo xtask check), x64 and arm64
+#   make test                          # host tests and host/KMDF Clippy only
+#   make build                        # host arch, release
 #   make build ARCH=all PROFILE=debug  # x64 + arm64, debug
 #   make package ARCH=all              # unsigned release packages under target/package/
 #   make sign                          # build, package, sign (auto-select cert), and verify
@@ -19,7 +20,6 @@ CARGO ?= cargo
 PWSH ?= pwsh
 
 SIGN_SCRIPT := tools/scripts/driver-sign.ps1
-SPI_DEPS_SCRIPT := tools/scripts/check-spi-deps.ps1
 
 # Default ARCH matches `cargo xtask` (host architecture: x64 or arm64).
 ifeq ($(PROCESSOR_ARCHITECTURE),ARM64)
@@ -68,6 +68,8 @@ $(error Unsupported PROFILE '$(PROFILE)'. Expected: release or debug)
 endif
 
 DRIVER_VERSION_FLAG := $(if $(strip $(DRIVER_VERSION)),--driver-version $(DRIVER_VERSION))
+# `cargo xtask check` checks both architectures, as CI does, unless ARCH is given.
+CHECK_ARCH_FLAG := $(if $(filter command line environment,$(origin ARCH)),--arch $(ARCH))
 TIMESTAMP_ARGS := $(if $(strip $(TIMESTAMP_URL)),/tr $(TIMESTAMP_URL) /td sha256)
 
 ifneq ($(strip $(SIGN_ARGS)),)
@@ -92,7 +94,7 @@ endef
 .DEFAULT_GOAL := help
 
 .PHONY: help build package package-sign sign test-cert trust-test-cert list-certs \
-	verify-package verify-sign test test-host clippy-host \
+	verify-package verify-sign test test-host \
 	fmt fmt-check check-line-length check-spi-deps check ci clean-package clean
 
 help:
@@ -105,20 +107,19 @@ help:
 	@echo "  list-certs         List code-signing certificates in Windows certificate stores"
 	@echo "  verify-package     Verify packaged SYS VERSIONINFO matches INF DriverVer"
 	@echo "  verify-sign        Verify Authenticode signatures on packaged SYS and CAT files"
-	@echo "  test               Run host tests and host/KMDF Clippy via cargo xtask test"
-	@echo "  test-host          Run host workspace unit tests only"
-	@echo "  clippy-host        Run Clippy on the host workspace"
+	@echo "  test               Run host tests and host/KMDF Clippy (cargo xtask check host drivers)"
+	@echo "  test-host          Run host tests and host Clippy only (cargo xtask check host)"
 	@echo "  fmt                Format Rust code in host and driver workspaces"
 	@echo "  fmt-check          Check Rust formatting in host and driver workspaces"
 	@echo "  check-line-length  Enforce the 600-line limit on Rust source files"
 	@echo "  check-spi-deps     Verify MIT SPI driver does not depend on GPLv2 amtptp-usb-bt"
-	@echo "  check              Run line-length, SPI dependency, and xtask test checks"
+	@echo "  check              Run every Rust CI check (cargo xtask check)"
 	@echo "  ci                 Run check, package, and verify-package"
 	@echo "  clean-package      Remove packaged driver outputs and packaging build cache"
 	@echo "  clean              Remove Cargo build artifacts and packaged outputs"
 	@echo ""
 	@echo "Variables:"
-	@echo "  ARCH=$(ARCH)               Target architecture: x64 | arm64 | all"
+	@echo "  ARCH=$(ARCH)               Target architecture: x64 | arm64 | all (check, test: all unless set)"
 	@echo "  PROFILE=$(PROFILE)        Build profile: release | debug"
 	@echo "  DRIVER_VERSION=        Optional package version (a.b.c.d)"
 	@echo "  SIGN_THUMBPRINT=       SHA1 thumbprint of certificate in CurrentUser\\My"
@@ -153,27 +154,23 @@ list-certs:
 	$(PWSH) -NoProfile -File $(SIGN_SCRIPT) -Action list-certs
 
 test:
-	$(CARGO) xtask test
+	$(CARGO) xtask check host drivers $(CHECK_ARCH_FLAG)
 
 test-host:
-	$(CARGO) test --workspace
-
-clippy-host:
-	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
+	$(CARGO) xtask check host
 
 fmt:
 	$(CARGO) fmt --all
 	$(CARGO) fmt --manifest-path drivers/Cargo.toml --all
 
 fmt-check:
-	$(CARGO) fmt --all -- --check
-	$(CARGO) fmt --manifest-path drivers/Cargo.toml --all -- --check
+	$(CARGO) xtask check fmt
 
 check-line-length:
-	$(PWSH) -NoProfile -File .github/scripts/rust-ci-file-length.ps1
+	$(CARGO) xtask check lines
 
 check-spi-deps:
-	$(PWSH) -NoProfile -File $(SPI_DEPS_SCRIPT) -Arch $(ARCH) -Cargo "$(CARGO)"
+	$(CARGO) xtask check spi-deps $(CHECK_ARCH_FLAG)
 
 verify-package:
 	$(foreach arch,$(TARGET_ARCHES),$(PWSH) -NoProfile -File .github/scripts/rust-ci-package-version.ps1 -Arch $(arch)$(NEWLINE))
@@ -181,7 +178,8 @@ verify-package:
 verify-sign:
 	$(PWSH) -NoProfile -File $(SIGN_SCRIPT) -Action verify -Arch $(ARCH)
 
-check: check-line-length check-spi-deps test
+check:
+	$(CARGO) xtask check $(CHECK_ARCH_FLAG)
 
 ci: check package verify-package
 
