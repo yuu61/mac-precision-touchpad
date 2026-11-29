@@ -316,14 +316,14 @@ unsafe extern "C" fn request_completion_routine(
                 worker.device.get(),
                 worker.device_context.get(),
                 worker.request_memory.get(),
-                worker.ticket,
+                Some(worker.ticket),
             ),
-            None => (null_mut(), null(), null_mut(), ReadTicket::default()),
+            None => (null_mut(), null(), null_mut(), None),
         }
     };
 
     // SAFETY: `device_context` outlives every child `spi_request`.
-    if let Some(ctx) = unsafe { device_context.as_ref() } {
+    if let (Some(ctx), Some(ticket)) = (unsafe { device_context.as_ref() }, ticket) {
         // SAFETY: valid completed `spi_request` and completion `params`.
         let lower_status =
             unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetStatus, spi_request) };

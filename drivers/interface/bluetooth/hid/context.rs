@@ -331,8 +331,8 @@ pub(crate) struct WorkerRequestContext {
     pub(crate) device_context: ContextPtr<DeviceContext>,
     /// `RequestMemory`: the lookaside buffer formatted as the request's output buffer.
     pub(crate) request_memory: WdfHandle<WDFMEMORY__>,
-    /// The epoch the read was registered in (not in C); written right before the send.
-    pub(crate) ticket: ReadTicket,
+    /// The read's ticket (not in C): `None` until it is registered, written right before the send.
+    pub(crate) ticket: Option<ReadTicket>,
 }
 
 declare_context_type!(

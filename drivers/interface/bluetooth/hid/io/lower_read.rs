@@ -115,7 +115,7 @@ impl Filter<'_> {
             worker_request_get_context(read.get()).write(WorkerRequestContext {
                 device_context: ContextPtr::new(self.ctx),
                 request_memory: WdfHandle::new(memory),
-                ticket: ReadTicket::default(),
+                ticket: None,
             });
         }
         Ok(memory)
@@ -181,7 +181,7 @@ impl Filter<'_> {
         let read = read.get();
         // SAFETY: the request is not sent yet, so nothing else reads its context; the context was
         // initialized in `create_lower_read_memory`.
-        unsafe { (*worker_request_get_context(read)).ticket = ticket };
+        unsafe { (*worker_request_get_context(read)).ticket = Some(ticket) };
         // SAFETY: `read` is formatted for `target` and has a completion routine; NULL options =
         // asynchronous send (Input.c:102). On TRUE the completion routine owns the request.
         let sent =
@@ -373,6 +373,15 @@ unsafe extern "C" fn evt_lower_read_completion(
         unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetInformation, request) };
     // ULONG_PTR -> usize: both 64-bit on x64/ARM64 (checked at compile time), lossless.
     let information = information as usize;
+    let Some(ticket) = ticket else {
+        // Unreachable: only a sent read completes, and its ticket is written before the send.
+        // SAFETY: our completed request and its lookaside memory, deleted in that order (HF-B10).
+        unsafe {
+            object_delete(request);
+            object_delete(request_memory);
+        }
+        return;
+    };
     // SAFETY: the request's own lookaside buffer, which it still owns.
     let information = unsafe { unpad(request_memory, status, information) };
     // SAFETY: the request is a child of the device whose context this is, so the device (and its

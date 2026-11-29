@@ -16,7 +16,11 @@
 pub const MAX_IN_FLIGHT_READS: usize = 32;
 
 /// Epoch and unique sequence number assigned when a lower read is prepared.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// Only [`ReadTracker::prepare`] makes one (its IDs start at 1 and skip 0 on wrap); there is no
+/// default ticket, so a completion can only name a read by the ticket it was prepared with, never by
+/// its handle alone (a WDF handle can be reused once its request is deleted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadTicket {
     epoch: u32,
     id: u64,
@@ -192,15 +196,9 @@ impl<H: Copy, const N: usize> ReadTracker<H, N> {
     where
         H: PartialEq,
     {
-        self.slots.iter_mut().find(|slot| {
-            slot.is_some_and(|s| {
-                if ticket.id != 0 {
-                    s.ticket == ticket
-                } else {
-                    s.read == read
-                }
-            })
-        })
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|s| s.ticket == ticket && s.read == read))
     }
 }
 
