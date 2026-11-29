@@ -1,5 +1,6 @@
 use super::*;
 use crate::hid::read_tracker::{LowerReadOrigin, PostSendAction};
+use crate::hid::status::STATUS_NO_SUCH_DEVICE;
 use crate::spi::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
 
 type Tracker = ReadTracker<u32, 4>;
@@ -116,34 +117,44 @@ fn a_recovery_start_serves_one_callback_of_its_epoch() {
     );
 }
 
+/// One failed round: a read fails, and the read-retry timer runs.
+fn failed_round(session: &mut SpiSession, tracker: &Tracker) -> ReplenishAction {
+    let action = session.read_failed(tracker, ReadFailure::Issue);
+    let _due = session.read_retry_due(tracker);
+    action
+}
+
 #[test]
 fn read_failure_backoff_and_escalation() {
     let mut tracker = Tracker::new();
     assert_eq!(
-        SpiSession::new().read_failed(&tracker),
+        SpiSession::new().read_failed(&tracker, ReadFailure::Issue),
         ReplenishAction::None
     );
 
     let mut session = switched(&tracker, STATUS_SUCCESS);
     assert_eq!(
-        session.read_failed(&tracker),
+        failed_round(&mut session, &tracker),
         ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME)
     );
     assert_eq!(
-        session.read_failed(&tracker),
+        failed_round(&mut session, &tracker),
         ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME * 2)
     );
     session.read_succeeded();
     for _ in 0..MAX_READ_RETRIES {
         assert!(matches!(
-            session.read_failed(&tracker),
+            failed_round(&mut session, &tracker),
             ReplenishAction::Retry(_)
         ));
     }
-    assert_eq!(session.read_failed(&tracker), ReplenishAction::FailDevice);
+    assert_eq!(
+        failed_round(&mut session, &tracker),
+        ReplenishAction::FailDevice
+    );
 
     let mut session = switched(&tracker, STATUS_SUCCESS);
-    let _retry = session.read_failed(&tracker);
+    let _retry = session.read_failed(&tracker, ReadFailure::Issue);
     let _cancelled = session.suspend(&mut tracker);
     session.enter_d0();
     let _switched = session.mode_switched(&tracker, STATUS_SUCCESS);
@@ -158,7 +169,47 @@ fn a_read_retry_start_serves_one_callback() {
     let tracker = Tracker::new();
     let mut session = switched(&tracker, STATUS_SUCCESS);
     assert!(!session.read_retry_due(&tracker), "never started");
-    let _retry = session.read_failed(&tracker);
+    let _retry = session.read_failed(&tracker, ReadFailure::Issue);
     assert!(session.read_retry_due(&tracker));
     assert!(!session.read_retry_due(&tracker), "consumed");
+}
+
+/// The failures before the read-retry timer runs are one round, however many reads fail (audit
+/// R8-7).
+#[test]
+fn failures_before_the_retry_belong_to_one_round() {
+    let tracker = Tracker::new();
+    let mut session = switched(&tracker, STATUS_SUCCESS);
+    let failed = ReadFailure::Lower(STATUS_UNSUCCESSFUL);
+    assert_eq!(
+        session.read_failed(&tracker, failed),
+        ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME)
+    );
+    for _ in 0..2 * MAX_READ_RETRIES {
+        assert_eq!(
+            session.read_failed(&tracker, failed),
+            ReplenishAction::Scheduled
+        );
+    }
+    assert_eq!(session.phase(), Phase::Configured { read_failures: 1 });
+    assert!(session.read_retry_due(&tracker));
+    assert_eq!(
+        session.read_failed(&tracker, failed),
+        ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME * 2)
+    );
+}
+
+/// A failure that says the device is gone spends nothing and is retried at the longest delay.
+#[test]
+fn device_gone_failures_are_retried_without_spending_the_budget() {
+    let tracker = Tracker::new();
+    let mut session = switched(&tracker, STATUS_SUCCESS);
+    for _ in 0..2 * MAX_READ_RETRIES {
+        assert_eq!(
+            session.read_failed(&tracker, ReadFailure::Lower(STATUS_NO_SUCH_DEVICE)),
+            ReplenishAction::Retry(READ_RETRY_MAX_DUE_TIME)
+        );
+        assert!(session.read_retry_due(&tracker));
+    }
+    assert_eq!(session.phase(), Phase::Configured { read_failures: 0 });
 }

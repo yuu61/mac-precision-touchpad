@@ -6,6 +6,7 @@
 //! takes them from the same hold of the lock.
 
 use crate::hid::read_tracker::{ReadTicket, ReadTracker, SuspendedReads};
+use crate::hid::status::is_device_gone;
 use crate::spi::status::{NtStatus, nt_success};
 
 /// `PTP_AAPL_DEVICE_POWER_STATUS` (Device.h:46-50): the C name of each [`Phase`], for the fixtures
@@ -26,10 +27,12 @@ pub enum DeviceStatus {
 pub const RECOVERY_TIMER_DUE_TIME: i64 = -50_000_000;
 /// Timer-driven mode-switch attempts before the device is failed (`WdfDeviceSetFailed`).
 pub const MAX_RECOVERY_RETRIES: u32 = 3;
-/// Due time of the first read retry (`50 ms` relative, 100 ns units); each further failure doubles
-/// it, up to 32 times.
+/// Due time of the first read retry (`50 ms` relative, 100 ns units); each further failed round
+/// doubles it, up to [`READ_RETRY_MAX_DUE_TIME`].
 pub const READ_RETRY_INITIAL_DUE_TIME: i64 = -500_000;
-/// Consecutive lower-read failures the read-retry timer absorbs before the device is failed.
+/// The longest read-retry delay (1.6 s), also the delay after a failure that says the device is gone.
+pub const READ_RETRY_MAX_DUE_TIME: i64 = READ_RETRY_INITIAL_DUE_TIME * 32;
+/// Consecutive failed read-retry rounds before the device is failed.
 pub const MAX_READ_RETRIES: u32 = 6;
 
 /// The power state of the device, and the budget that belongs to it.
@@ -44,7 +47,7 @@ pub enum Phase {
     },
     /// In D0 and in multitouch mode: every parked upper read gets a lower read.
     Configured {
-        /// Lower reads that failed since the device was configured or a read last succeeded.
+        /// Read-retry rounds that failed since the device was configured or a read last succeeded.
         read_failures: u32,
     },
 }
@@ -78,15 +81,27 @@ pub enum RecoveryAction {
     Ignored,
 }
 
+/// How a lower read failed ([`SpiSession::read_failed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFailure {
+    /// The read could not be issued (a framework call failed).
+    Issue,
+    /// The lower driver completed it with this status.
+    Lower(NtStatus),
+}
+
 /// What follows a lower read that could not be issued or that the lower driver failed
 /// ([`SpiSession::read_failed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplenishAction {
     /// The device is not configured: nothing.
     None,
+    /// The read-retry timer of this power cycle is started and has not run yet: the failure is part
+    /// of its round, and nothing more is needed.
+    Scheduled,
     /// Start the read-retry timer with this due time (exponential backoff).
     Retry(i64),
-    /// More than [`MAX_READ_RETRIES`] consecutive failures: `WdfDeviceSetFailed(AttemptRestart)`.
+    /// More than [`MAX_READ_RETRIES`] failed rounds in a row: `WdfDeviceSetFailed(AttemptRestart)`.
     FailDevice,
 }
 
@@ -263,17 +278,39 @@ impl SpiSession {
     }
 
     /// A lower read could not be issued, or the lower driver failed it.
-    pub fn read_failed<R, const N: usize>(&mut self, reads: &ReadTracker<R, N>) -> ReplenishAction {
+    ///
+    /// The budget counts rounds, not reads (audit R8-7): the first failure starts the read-retry
+    /// timer and spends one unit, and the failures that follow before the timer runs belong to the
+    /// same round. With several reads in flight, one fault of the lower driver fails all of them at
+    /// once.
+    ///
+    /// A failure that says the device is gone ([`is_device_gone`]) spends nothing. The reads are
+    /// still retried, at the longest delay, because nothing else would give the parked upper reads
+    /// new lower reads if the device stayed; a removal stops the timer.
+    pub fn read_failed<R, const N: usize>(
+        &mut self,
+        reads: &ReadTracker<R, N>,
+        failure: ReadFailure,
+    ) -> ReplenishAction {
         let Phase::Configured { read_failures } = &mut self.phase else {
             return ReplenishAction::None;
         };
-        *read_failures = read_failures.saturating_add(1);
-        if *read_failures > MAX_READ_RETRIES {
-            return ReplenishAction::FailDevice;
+        if self.read_retry_timer == Some(reads.epoch()) {
+            return ReplenishAction::Scheduled;
         }
-        let shift = read_failures.saturating_sub(1).min(5);
+        let due_time = match failure {
+            ReadFailure::Lower(status) if is_device_gone(status) => READ_RETRY_MAX_DUE_TIME,
+            ReadFailure::Issue | ReadFailure::Lower(_) => {
+                *read_failures = read_failures.saturating_add(1);
+                if *read_failures > MAX_READ_RETRIES {
+                    return ReplenishAction::FailDevice;
+                }
+                let shift = read_failures.saturating_sub(1).min(5);
+                READ_RETRY_INITIAL_DUE_TIME.saturating_mul(1_i64 << shift)
+            }
+        };
         self.read_retry_timer = Some(reads.epoch());
-        ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME.saturating_mul(1_i64 << shift))
+        ReplenishAction::Retry(due_time)
     }
 
     /// The read-retry timer fired: whether it was started in the current epoch, while the device
