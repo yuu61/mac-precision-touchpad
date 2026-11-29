@@ -15,40 +15,38 @@
 //!   trackpad (same parent device node), reads its strings, publishes the target and calls the core's
 //!   [`source_opened`].
 //! - Query-remove closes the target (the core's [`source_closed`] first), so the Bluetooth device can
-//!   be disabled or updated; a cancelled removal reopens it; a completed one deletes it.
-//! - [`stop`] (`EvtDeviceSelfManagedIoCleanup`): unregisters, flushes the work item and closes the
-//!   target.
+//!   be disabled or updated; a cancelled removal reopens it; a completed one closes it.
+//! - [`stop`] (`EvtDeviceSelfManagedIoCleanup`): unregisters, flushes the work item, closes the
+//!   target and waits for the recovery timer and work item.
+//!
+//! The target object is created once, in [`start`], and the driver never deletes it: every opening
+//! (a new arrival) reopens the same object by name, and the framework deletes it with the device. The
+//! recovery timer and work item read the published target without a lock and send to it
+//! synchronously; one that read it just before a query-remove or a removal sends to a closed target,
+//! which fails the request, instead of to a deleted one, which would bugcheck.
+
+mod identify;
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
 use crate::io::{source_closed, source_opened};
 
-use amtptp_core::hid::ioctl::{
-    IOCTL_HID_GET_MANUFACTURER_STRING, IOCTL_HID_GET_PRODUCT_STRING,
-    IOCTL_HID_GET_SERIALNUMBER_STRING,
-};
+use identify::{is_vendor_collection, read_strings, same_trackpad};
 use tracelogging as tlg;
-use wdf_support::init::{
-    memory_descriptor_init_buffer, object_attributes_init, sync_send_options, wdf_size,
-    workitem_config_init,
-};
+use wdf_support::init::{object_attributes_init, wdf_size, workitem_config_init};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_SUCCESS};
-use wdk_sys::ntddk::{
-    IoGetDevicePropertyData, IoRegisterPlugPlayNotification, IoUnregisterPlugPlayNotificationEx,
-};
+use wdk_sys::ntddk::{IoRegisterPlugPlayNotification, IoUnregisterPlugPlayNotificationEx};
 use wdk_sys::{
     _IO_NOTIFICATION_EVENT_CATEGORY, _WDF_IO_TARGET_OPEN_TYPE,
-    DEVICE_INTERFACE_CHANGE_NOTIFICATION, DEVPROPKEY, DEVPROPTYPE, FILE_ATTRIBUTE_NORMAL,
-    FILE_OPEN, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ, GENERIC_WRITE, GUID, NTSTATUS,
-    PDEVICE_OBJECT, PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES, PVOID, ULONG,
-    ULONG_PTR, UNICODE_STRING, WDF_IO_TARGET_OPEN_PARAMS, WDFDEVICE, WDFIOTARGET, WDFWORKITEM,
+    DEVICE_INTERFACE_CHANGE_NOTIFICATION, FILE_ATTRIBUTE_NORMAL, FILE_OPEN, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GENERIC_READ, GENERIC_WRITE, GUID, NTSTATUS,
+    PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES, PVOID, UNICODE_STRING,
+    WDF_IO_TARGET_OPEN_PARAMS, WDFDEVICE, WDFIOTARGET, WDFWORKITEM,
     call_unsafe_wdf_function_binding,
 };
 
-use crate::context::{
-    DeviceContext, MAX_LINK_UNITS, MAX_STRING_UNITS, SourceStrings, Utf16, device_context,
-};
+use crate::context::{DeviceContext, MAX_LINK_UNITS, SourceState, device_context};
 use crate::io::Filter;
 use crate::{KW_DEVICE, PROVIDER};
 
@@ -69,37 +67,8 @@ const GUID_DEVICE_INTERFACE_ARRIVAL: GUID = GUID {
     Data4: [0xB0, 0x8F, 0x00, 0x60, 0x97, 0x13, 0x05, 0x3F],
 };
 
-/// `DEVPKEY_Device_Parent` {4340a6c5-93fa-4706-972c-7b648008a5a7}, 8 (devpkey.h).
-static DEVPKEY_DEVICE_PARENT: DEVPROPKEY = DEVPROPKEY {
-    fmtid: GUID {
-        Data1: 0x4340_A6C5,
-        Data2: 0x93FA,
-        Data3: 0x4706,
-        Data4: [0x97, 0x2C, 0x7B, 0x64, 0x80, 0x08, 0xA5, 0xA7],
-    },
-    pid: 8,
-};
-
-/// `LOCALE_NEUTRAL`.
-const LOCALE_NEUTRAL: ULONG = 0;
-
-/// The parts of the vendor collection's symbolic link that identify it (compared ASCII
-/// case-insensitively): the Bluetooth HID service, the Magic Trackpad 2, collection 3.
-const LINK_MARKERS: [&[u8]; 3] = [b"{00001124-", b"_pid&0265&col03#", b"vid&0001004c"];
-
 fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.Data1 == b.Data1 && a.Data2 == b.Data2 && a.Data3 == b.Data3 && a.Data4 == b.Data4
-}
-
-/// Whether `link` (UTF-16) contains every [`LINK_MARKERS`] entry, ignoring ASCII case.
-fn is_vendor_collection(link: &[u16]) -> bool {
-    LINK_MARKERS.iter().all(|marker| {
-        link.windows(marker.len()).any(|window| {
-            window.iter().zip(marker.iter()).all(|(&unit, &byte)| {
-                u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte))
-            })
-        })
-    })
 }
 
 fn trace_failure(step: &str, status: NTSTATUS) {
@@ -113,12 +82,31 @@ fn trace_failure(step: &str, status: NTSTATUS) {
     );
 }
 
-/// Creates the source work item and registers for HID interface arrivals.
+/// Creates the source's target object and work item and registers for HID interface arrivals.
 ///
 /// # Safety
 /// `PASSIVE_LEVEL` (`EvtDeviceSelfManagedIoInit`); `device` is this driver's live device and `ctx`
 /// its context.
 pub(crate) unsafe fn start(device: WDFDEVICE, ctx: &DeviceContext) -> NTSTATUS {
+    if ctx.source_target().is_null() {
+        let mut attributes = object_attributes_init();
+        attributes.ParentObject = device.cast();
+        let mut target: WDFIOTARGET = null_mut();
+        // SAFETY: our live device; initialized attributes (parent = device); valid out pointer.
+        let status = unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfIoTargetCreate,
+                device,
+                &raw mut attributes,
+                &raw mut target
+            )
+        };
+        if !NT_SUCCESS(status) {
+            trace_failure("WdfIoTargetCreate", status);
+            return status;
+        }
+        ctx.set_source_target(target);
+    }
     if ctx.source_work_item().is_null() {
         let mut config = workitem_config_init(Some(evt_open_source));
         config.AutomaticSerialization = 0;
@@ -173,7 +161,14 @@ pub(crate) unsafe fn start(device: WDFDEVICE, ctx: &DeviceContext) -> NTSTATUS {
     STATUS_SUCCESS
 }
 
-/// Unregisters, flushes the work item and closes the source.
+/// Unregisters, flushes the work item, closes the source and waits for the recovery timer and work
+/// item.
+///
+/// The waits are not for the target's sake (it is closed, not deleted), but for the device's
+/// deletion that follows: it deletes the target, the timer and the work item, its children, in no
+/// documented order, and a timer or work item callback still running then could send to a deleted
+/// target. Closing first cancels a mode switch in flight, so the waits are short. Nothing re-arms
+/// either: the source is closed and the device is out of D0 and not configured.
 ///
 /// # Safety
 /// `PASSIVE_LEVEL` (`EvtDeviceSelfManagedIoCleanup`); `ctx` is the live device's context.
@@ -190,21 +185,30 @@ pub(crate) unsafe fn stop(ctx: &DeviceContext) {
         // SAFETY: our live work item (parent: the device); PASSIVE_LEVEL, not called from it.
         unsafe { call_unsafe_wdf_function_binding!(WdfWorkItemFlush, work_item) };
     }
-    let target = ctx.hid_io_target();
+    let target = ctx.take_hid_io_target();
     if !target.is_null() {
         source_closed(&mut Filter::new(ctx), &ctx.state);
-        ctx.set_hid_io_target(null_mut());
-        // SAFETY: our open remote target; nothing sends to it any more (no source).
-        unsafe {
-            call_unsafe_wdf_function_binding!(WdfIoTargetClose, target);
-            call_unsafe_wdf_function_binding!(WdfObjectDelete, target.cast::<c_void>());
-        }
+        // SAFETY: PASSIVE_LEVEL; our open remote target (never deleted by the driver). The close
+        // cancels the requests sent to it and returns once they completed.
+        unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetClose, target) };
+        ctx.set_source_state(SourceState::Closed);
         tlg::write_event!(
             PROVIDER,
             "SourceClosed",
             level(Informational),
             keyword(KW_DEVICE)
         );
+    }
+    let timer = ctx.recovery_timer();
+    if !timer.is_null() {
+        // SAFETY: our live timer (parent: the device); Wait = TRUE at PASSIVE_LEVEL, outside the
+        // timer's callback.
+        let _was_queued = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStop, timer, 1) };
+    }
+    let recovery = ctx.recovery_work_item();
+    if !recovery.is_null() {
+        // SAFETY: our live work item (parent: the device); PASSIVE_LEVEL, not called from it.
+        unsafe { call_unsafe_wdf_function_binding!(WdfWorkItemFlush, recovery) };
     }
 }
 
@@ -253,7 +257,9 @@ unsafe extern "C" fn evt_open_source(work_item: WDFWORKITEM) {
         unsafe { call_unsafe_wdf_function_binding!(WdfWorkItemGetParentObject, work_item) }.cast();
     // SAFETY: the work item's parent is our device, alive while its child runs.
     let ctx = unsafe { device_context(device) };
-    if !ctx.hid_io_target().is_null() {
+    // Open, being opened by another run, or closed for a query-remove (the removal callbacks
+    // reopen or close it).
+    if !ctx.begin_source_open() {
         return;
     }
     let mut link = [0_u16; MAX_LINK_UNITS];
@@ -269,52 +275,42 @@ unsafe extern "C" fn evt_open_source(work_item: WDFWORKITEM) {
         })
     };
     let Some(link) = link.get(..len).filter(|l| !l.is_empty()) else {
+        ctx.set_source_state(SourceState::Closed);
         return;
     };
-    // SAFETY: PASSIVE_LEVEL; our live device and its context.
-    unsafe { open(device, ctx, link) };
+    // SAFETY: PASSIVE_LEVEL; our live device and its context, in `SourceState::Opening`.
+    if !unsafe { open(device, ctx, link) } {
+        ctx.set_source_state(SourceState::Closed);
+    }
 }
 
-/// Opens `link`, checks that it is this trackpad's collection, reads its strings and publishes it.
+/// Opens the source's target by `link`, checks that it is this trackpad's collection, reads its
+/// strings and publishes it. False if the target was left closed.
 ///
 /// # Safety
-/// `PASSIVE_LEVEL`; `device` is this driver's live device and `ctx` its context.
-unsafe fn open(device: WDFDEVICE, ctx: &DeviceContext, link: &[u16]) {
-    let mut attributes = object_attributes_init();
-    attributes.ParentObject = device.cast();
-    let mut target: WDFIOTARGET = null_mut();
-    // SAFETY: our live device; initialized attributes (parent = device); valid out pointer.
-    let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfIoTargetCreate,
-            device,
-            &raw mut attributes,
-            &raw mut target
-        )
-    };
-    if !NT_SUCCESS(status) {
-        trace_failure("WdfIoTargetCreate", status);
-        return;
-    }
+/// `PASSIVE_LEVEL`, from the source work item in [`SourceState::Opening`]; `device` is this
+/// driver's live device and `ctx` its context.
+unsafe fn open(device: WDFDEVICE, ctx: &DeviceContext, link: &[u16]) -> bool {
+    let target = ctx.source_target();
     let Ok(bytes) = u16::try_from(link.len() * 2) else {
-        // SAFETY: the target we just created, not opened.
-        unsafe { call_unsafe_wdf_function_binding!(WdfObjectDelete, target.cast::<c_void>()) };
-        return;
+        return false;
     };
+    if target.is_null() {
+        return false;
+    }
     let name = UNICODE_STRING {
         Length: bytes,
         MaximumLength: bytes,
         Buffer: link.as_ptr().cast_mut(),
     };
     let mut params = open_by_name(name);
-    // SAFETY: PASSIVE_LEVEL; our target; `params` is initialized and `link` outlives the call.
+    // SAFETY: PASSIVE_LEVEL; our target, closed (created in `start`, closed again on every path that
+    // leaves it unpublished); `params` is initialized and `link` outlives the call.
     let status =
         unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetOpen, target, &raw mut params) };
     if !NT_SUCCESS(status) {
         trace_failure("WdfIoTargetOpen", status);
-        // SAFETY: our target, not open.
-        unsafe { call_unsafe_wdf_function_binding!(WdfObjectDelete, target.cast::<c_void>()) };
-        return;
+        return false;
     }
     // SAFETY: PASSIVE_LEVEL; our live device and the open target.
     if !unsafe { same_trackpad(device, target) } {
@@ -324,17 +320,22 @@ unsafe fn open(device: WDFDEVICE, ctx: &DeviceContext, link: &[u16]) {
             level(Warning),
             keyword(KW_DEVICE)
         );
-        // SAFETY: our open target, nothing sent to it.
-        unsafe {
-            call_unsafe_wdf_function_binding!(WdfIoTargetClose, target);
-            call_unsafe_wdf_function_binding!(WdfObjectDelete, target.cast::<c_void>());
-        }
-        return;
+        // SAFETY: PASSIVE_LEVEL; our open target, nothing sent to it.
+        unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetClose, target) };
+        return false;
     }
     // SAFETY: PASSIVE_LEVEL; the open target.
     let strings = unsafe { read_strings(target) };
     // SAFETY: the spin lock was created in AddDevice; the closure does not call back into WDF.
     unsafe { ctx.strings.with(|s| *s = strings) };
+    if !ctx.finish_source_open() {
+        // A query-remove came in after the open: it closed the target, and its removal callbacks
+        // reopen or close it.
+        return true;
+    }
+    // A query-remove from here on unpublishes and closes it again; one that comes before the
+    // publication leaves a closed target published, whose requests fail until the removal
+    // callbacks reopen or close it.
     ctx.set_hid_io_target(target);
     tlg::write_event!(
         PROVIDER,
@@ -343,6 +344,7 @@ unsafe fn open(device: WDFDEVICE, ctx: &DeviceContext, link: &[u16]) {
         keyword(KW_DEVICE)
     );
     source_opened(&mut Filter::new(ctx), &ctx.state);
+    true
 }
 
 /// `WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&params, name, GENERIC_READ | GENERIC_WRITE)`, shared
@@ -363,116 +365,6 @@ fn open_by_name(name: UNICODE_STRING) -> WDF_IO_TARGET_OPEN_PARAMS {
     }
 }
 
-/// Whether the target's collection and this device have the same parent device node (the same
-/// Bluetooth HID device). A PDO that cannot be found counts as the same: the link already names the
-/// Magic Trackpad 2's collection 3.
-///
-/// # Safety
-/// `PASSIVE_LEVEL`; our live device and an open target.
-unsafe fn same_trackpad(device: WDFDEVICE, target: WDFIOTARGET) -> bool {
-    // SAFETY: our live device and open target.
-    let (ours, theirs) = unsafe {
-        (
-            call_unsafe_wdf_function_binding!(WdfDeviceWdmGetPhysicalDevice, device),
-            call_unsafe_wdf_function_binding!(WdfIoTargetWdmGetTargetPhysicalDevice, target),
-        )
-    };
-    if ours.is_null() || theirs.is_null() {
-        return true;
-    }
-    let mut a = [0_u16; MAX_LINK_UNITS];
-    let mut b = [0_u16; MAX_LINK_UNITS];
-    // SAFETY: PASSIVE_LEVEL; live PDOs; buffers of the given sizes.
-    match unsafe { (parent_of(ours, &mut a), parent_of(theirs, &mut b)) } {
-        (Some(x), Some(y)) => a.get(..x) == b.get(..y),
-        _ => true,
-    }
-}
-
-/// `DEVPKEY_Device_Parent` of `pdo` into `buffer`; the number of UTF-16 units written.
-///
-/// # Safety
-/// `PASSIVE_LEVEL`; `pdo` is a live PDO.
-unsafe fn parent_of(pdo: PDEVICE_OBJECT, buffer: &mut [u16; MAX_LINK_UNITS]) -> Option<usize> {
-    let mut required: ULONG = 0;
-    let mut kind: DEVPROPTYPE = 0;
-    // SAFETY: PASSIVE_LEVEL; live PDO; the buffer holds MAX_LINK_UNITS * 2 bytes.
-    let status = unsafe {
-        IoGetDevicePropertyData(
-            pdo,
-            &raw const DEVPKEY_DEVICE_PARENT,
-            LOCALE_NEUTRAL,
-            0,
-            (MAX_LINK_UNITS * 2) as ULONG,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            &raw mut required,
-            &raw mut kind,
-        )
-    };
-    NT_SUCCESS(status).then(|| (required as usize / 2).min(MAX_LINK_UNITS))
-}
-
-/// Reads the manufacturer, product and serial-number strings of the open target.
-///
-/// # Safety
-/// `PASSIVE_LEVEL`; an open target.
-unsafe fn read_strings(target: WDFIOTARGET) -> SourceStrings {
-    // SAFETY: forwarded.
-    let read = |code| unsafe { read_string(target, code) };
-    SourceStrings {
-        known: true,
-        manufacturer: read(IOCTL_HID_GET_MANUFACTURER_STRING),
-        product: read(IOCTL_HID_GET_PRODUCT_STRING),
-        serial_number: read(IOCTL_HID_GET_SERIALNUMBER_STRING),
-    }
-}
-
-/// One string IOCTL (`METHOD_OUT_DIRECT`, a NUL-terminated UTF-16 string); empty on failure.
-///
-/// # Safety
-/// `PASSIVE_LEVEL`; an open target.
-unsafe fn read_string(target: WDFIOTARGET, code: ULONG) -> Utf16 {
-    let mut out = Utf16::EMPTY;
-    let mut descriptor = memory_descriptor_init_buffer(
-        out.units.as_mut_ptr().cast::<c_void>(),
-        (MAX_STRING_UNITS * 2) as ULONG,
-    );
-    let mut options = sync_send_options(0);
-    let mut returned: ULONG_PTR = 0;
-    // SAFETY: PASSIVE_LEVEL; open target; the descriptor covers `out.units`, which outlives the
-    // synchronous call (on a timeout the framework waits for the cancelled request).
-    let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfIoTargetSendIoctlSynchronously,
-            target,
-            null_mut(),
-            code,
-            null_mut(),
-            &raw mut descriptor,
-            &raw mut options,
-            &raw mut returned
-        )
-    };
-    if NT_SUCCESS(status) {
-        let units = (returned as usize / 2).min(MAX_STRING_UNITS);
-        out.len = out
-            .units
-            .get(..units)
-            .and_then(|u| u.iter().position(|&c| c == 0))
-            .unwrap_or(units);
-    } else {
-        tlg::write_event!(
-            PROVIDER,
-            "SourceStringFailed",
-            level(Warning),
-            keyword(KW_DEVICE),
-            u32_hex("IoControlCode", &code),
-            win_ntstatus("Status", &status)
-        );
-    }
-    out
-}
-
 /// The device of one of this driver's remote targets.
 ///
 /// # Safety
@@ -489,9 +381,11 @@ unsafe fn target_context<'a>(target: WDFIOTARGET) -> &'a DeviceContext {
 unsafe extern "C" fn evt_query_remove(target: WDFIOTARGET) -> NTSTATUS {
     // SAFETY: our live target.
     let ctx = unsafe { target_context(target) };
+    ctx.set_source_state(SourceState::QueryRemoved);
+    ctx.take_hid_io_target();
     source_closed(&mut Filter::new(ctx), &ctx.state);
-    ctx.set_hid_io_target(null_mut());
-    // SAFETY: our open target; reads were cancelled and no new request is sent (no source).
+    // SAFETY: our open target; reads were cancelled. A request sent from now on (by a sender that
+    // read the target before it was unpublished) fails; the target object stays valid.
     unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetCloseForQueryRemove, target) };
     tlg::write_event!(
         PROVIDER,
@@ -516,6 +410,7 @@ unsafe extern "C" fn evt_remove_canceled(target: WDFIOTARGET) {
         unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetOpen, target, &raw mut params) };
     if NT_SUCCESS(status) {
         ctx.set_hid_io_target(target);
+        ctx.set_source_state(SourceState::Open);
         tlg::write_event!(
             PROVIDER,
             "SourceReopened",
@@ -524,26 +419,23 @@ unsafe extern "C" fn evt_remove_canceled(target: WDFIOTARGET) {
         );
         source_opened(&mut Filter::new(ctx), &ctx.state);
     } else {
+        // The target stays closed, not deleted: a sender may still hold it.
         trace_failure("WdfIoTargetOpen(reopen)", status);
-        // SAFETY: our target, not open.
-        unsafe { call_unsafe_wdf_function_binding!(WdfObjectDelete, target.cast::<c_void>()) };
+        ctx.set_source_state(SourceState::Closed);
     }
 }
 
-/// The collection is gone: close and delete the target. A new collection is found through the
-/// interface notification again.
+/// The collection is gone: close the target (the object stays for the next arrival, which the
+/// interface notification reports again).
 unsafe extern "C" fn evt_remove_complete(target: WDFIOTARGET) {
     // SAFETY: our live target.
     let ctx = unsafe { target_context(target) };
-    if ctx.hid_io_target() == target {
-        source_closed(&mut Filter::new(ctx), &ctx.state);
-        ctx.set_hid_io_target(null_mut());
-    }
-    // SAFETY: our target; the collection is removed.
-    unsafe {
-        call_unsafe_wdf_function_binding!(WdfIoTargetClose, target);
-        call_unsafe_wdf_function_binding!(WdfObjectDelete, target.cast::<c_void>());
-    }
+    // After a query-remove the source is already closed; after a surprise removal it is not.
+    ctx.take_hid_io_target();
+    source_closed(&mut Filter::new(ctx), &ctx.state);
+    // SAFETY: our target; the collection is removed (this callback must close it).
+    unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetClose, target) };
+    ctx.set_source_state(SourceState::Closed);
     tlg::write_event!(
         PROVIDER,
         "SourceRemoved",

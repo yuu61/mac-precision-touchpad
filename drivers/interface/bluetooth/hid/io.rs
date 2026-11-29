@@ -74,7 +74,8 @@ impl<'a> Filter<'a> {
 
     /// The data source's target, or `None` while it is not open. The core only issues requests while
     /// the source is open, so `None` only appears in a race with its removal; it keeps a NULL handle
-    /// away from WDF (which would bugcheck).
+    /// away from WDF (which would bugcheck). A target read just before the source closed is closed
+    /// but still valid (the driver never deletes it), so its requests fail.
     fn io_target(&self) -> Option<WDFIOTARGET> {
         let target = self.ctx.hid_io_target();
         if target.is_null() {
