@@ -85,7 +85,8 @@ fn queue_mode_recovery<Io: ReaderIo>(io: &mut Io, state: &DeviceState) -> Recove
 ///    time, and fails the device once the recoveries are spent.
 /// 2. While the host gets no frames ([`crate::usb::mode::ModeState::delivers_frames`]), and for a
 ///    packet that is not a frame, nothing is delivered.
-/// 3. Otherwise the reader failures and the recovery budget are reset, and under the pipeline lock
+/// 3. Otherwise the reader failures and the recovery budget are reset, a mode that was unknown is
+///    raw ([`DeviceState::note_raw_frame`]), and under the pipeline lock
 ///    the mode is checked again; only then is the oldest parked `READ_REPORT` taken and given the
 ///    report ([`deliver_to_parked_read`]). A mode switch that got in between drops the frame and
 ///    leaves the read parked.
@@ -114,6 +115,7 @@ pub fn interrupt_packet<Io: ReaderIo>(io: &mut Io, state: &DeviceState, packet: 
     }
     state.reset_reader_failures();
     state.reset_mode_recoveries();
+    state.note_raw_frame();
 
     let mut summary = (0, 0);
     let delivered = io.with_delivery(|locked, delivery| {

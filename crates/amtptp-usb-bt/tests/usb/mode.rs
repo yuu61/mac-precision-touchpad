@@ -160,6 +160,29 @@ fn frames_are_delivered_while_the_mode_is_unknown() {
     ));
 }
 
+/// A frame proves raw mode: after a failed switch, the first frame ends the retries, even while
+/// every transfer keeps failing. (Before, each frame gave the budget back and the timer switched a
+/// working trackpad off and on again every second, without end.)
+#[test]
+fn a_frame_ends_the_mode_retries() {
+    let (state, mut hw) = prepared();
+    hw.set_inject("ctl_read", FAILED);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    let (mut io, _uppers) = with_parked_reads(vec![vec![0; 50]; 8]);
+    assert_eq!(
+        mode_retry_timer(&mut io, &state),
+        ModeRetried::Claimed(RecoveryClaim::Queue)
+    );
+    assert!(mode_recovery_work_item(&mut hw, &state).retry_started);
+    assert!(matches!(
+        interrupt_packet(&mut io, &state, &FRAME),
+        Packet::Delivered { failure: None, .. }
+    ));
+    assert_eq!(state.mode(), mode(true, true, AppliedMode::Raw));
+    assert_eq!(mode_retry_timer(&mut io, &state), ModeRetried::NotOwed);
+    assert_eq!(io.ext.failed, 0);
+}
+
 /// The mode-retry timer queues a recovery while the switch is owed; a recovery that fails again
 /// starts the timer again; one that succeeds ends it.
 #[test]

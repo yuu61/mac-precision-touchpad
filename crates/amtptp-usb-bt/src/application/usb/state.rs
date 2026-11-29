@@ -2,8 +2,11 @@
 //!
 //! The C context has no locking: `AmtPtpEvtUsbInterruptPipeReadComplete` (≤ `DISPATCH_LEVEL`), the I/O
 //! dispatcher and the PnP/power callbacks read and write plain fields concurrently. In Rust that is a data
-//! race, so every field here is an atomic with `Relaxed` ordering (port policy P2: "atomics with the same
-//! semantics"; on x64/ARM64 byte and aligned-qword accesses are what the C compiler emits anyway).
+//! race, so every field here is an atomic (port policy P2: "atomics with the same semantics"; on x64/ARM64
+//! byte and aligned-qword accesses are what the C compiler emits anyway). The fields of the C context use
+//! `Relaxed` ordering. The mode word ([`ModeState`], not in C) and the mode-recovery claim use
+//! acquire/release, and every change of the mode word is a compare-and-swap, because the reader
+//! completion changes it too ([`DeviceState::note_raw_frame`]).
 //!
 //! WDF handles (`UsbDevice`, `UsbInterface`, `InterruptPipe`, `InputQueue`) stay in the driver's own
 //! context. This struct records only whether the USB target exists and *which* pipe index is the interrupt
@@ -292,11 +295,41 @@ impl DeviceState {
         ModeState::from_bits(self.mode.load(Ordering::Acquire))
     }
 
-    /// Changes the [`ModeState`]. Only under the mode lock, so that no two changes interleave.
-    pub(crate) fn update_mode<F: FnOnce(&mut ModeState)>(&self, f: F) {
-        let mut mode = self.mode();
-        f(&mut mode);
-        self.mode.store(mode.to_bits(), Ordering::Release);
+    /// Changes the [`ModeState`]. Only under the mode lock, so that no two such changes interleave;
+    /// a compare-and-swap, so that a concurrent [`Self::note_raw_frame`] is not lost.
+    pub(crate) fn update_mode<F: Fn(&mut ModeState)>(&self, f: F) {
+        self.swap_mode(|mut mode| {
+            f(&mut mode);
+            Some(mode)
+        });
+    }
+
+    /// The reader saw a valid frame: a trackpad in an unknown mode is in raw mode, and the switch to
+    /// raw frames is no longer owed (no mode-retry timer runs a recovery for it). Any IRQL, without
+    /// the mode lock.
+    pub fn note_raw_frame(&self) {
+        self.swap_mode(|mode| {
+            (mode.applied == AppliedMode::Unknown).then_some(ModeState {
+                applied: AppliedMode::Raw,
+                ..mode
+            })
+        });
+    }
+
+    /// Replaces the mode word with `f` of it by compare-and-swap, unless `f` gives `None`.
+    fn swap_mode<F: Fn(ModeState) -> Option<ModeState>>(&self, f: F) {
+        let mut current = self.mode.load(Ordering::Acquire);
+        while let Some(next) = f(ModeState::from_bits(current)) {
+            match self.mode.compare_exchange_weak(
+                current,
+                next.to_bits(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     /// `IsWellspringModeOn`: the last mode switch to raw frames succeeded.

@@ -2,8 +2,9 @@
 //! trackpad is in, and whether the device is in D0 (audit R4). Not in C, which kept only
 //! `IsWellspringModeOn` and sent its mode switches whatever the power state.
 //!
-//! The three are one word ([`ModeState`]), changed only under the mode lock and read at any IRQL. The
-//! reader completion, which runs at `DISPATCH_LEVEL`, never changes it: it only claims a mode
+//! The three are one word ([`ModeState`]), read at any IRQL and changed under the mode lock, with one
+//! exception: the reader completion, which runs at `DISPATCH_LEVEL`, records that a frame proved an
+//! unknown mode raw. Every change is a compare-and-swap. Otherwise the reader only claims a mode
 //! recovery ([`RecoveryClaim`]).
 
 /// What the trackpad was last switched to, as far as the driver knows.
@@ -14,7 +15,8 @@ pub enum AppliedMode {
     /// Raw multitouch frames (`IsWellspringModeOn`).
     Raw,
     /// A mode switch failed, so the trackpad may be in either mode. Its packets tell: a frame proves
-    /// raw mode, and a mouse packet starts a mode recovery.
+    /// raw mode (the reader then records [`AppliedMode::Raw`]), and a mouse packet starts a mode
+    /// recovery.
     Unknown,
 }
 
