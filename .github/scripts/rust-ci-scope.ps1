@@ -201,9 +201,7 @@ else {
             [void]$hostSet.Add('xtask')
         }
 
-        # The HID filter's callbacks are also exercised by the Bluetooth host tests.
         if ($path -like 'drivers/interface/bluetooth/hid/*') {
-            [void]$hostSet.Add('amtptp-usb-bt')
             [void]$kmSet.Add('amtptp-hid-filter')
             continue
         }

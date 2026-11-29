@@ -2,15 +2,17 @@
 //! (Bluetooth; the USB transport is supported but no INF binds it) into a Windows Precision Touchpad.
 //! Port of the C driver `src/AmtPtpHidFilter` (spec `hidfilter.md`).
 //!
-//! The core decodes reports, maintains transport state and selects the next action after
-//! a lower read completes. This driver owns the WDF requests, timers and PnP callbacks.
+//! What each callback decides, and the order of its framework calls, is in
+//! `amtptp_usb_bt::bluetooth::io`, which the host tests run on a recording model of the framework.
+//! This driver owns the WDF objects and makes the framework calls (`io::Filter`, `device::AddDevice`,
+//! one call per trait method).
 //!
 //! | C file | Rust module |
 //! |---|---|
 //! | `Driver.c` (`DriverEntry`, cleanup) | this file |
 //! | `Driver.c` (`EvtDeviceAdd`), `Device.c`, `Queue.c` (queue creation) | [`device`] |
 //! | `Queue.c` (dispatch, `EvtIoStop`) | [`queue`] |
-//! | `Input.c`, `Hid.c` and the WDF calls of `Device.c` | [`io`] |
+//! | `Input.c`, `Hid.c` and the WDF calls of `Device.c` | [`io`] (the completion routine: `wdf_support::pipeline`) |
 //! | (not in C) the data source, replacing `Detour.c` and `include/Hac.h` | [`source`] |
 //! | `include/Device.h`, `include/Queue.h` (contexts) | [`context`] |
 //!

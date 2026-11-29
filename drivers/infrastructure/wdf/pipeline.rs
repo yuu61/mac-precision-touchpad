@@ -8,7 +8,7 @@
 //!   read, which calls [`LowerReadOwner::lower_read_completed`] when it completes;
 //! - functions for the calls on parked upper reads and for the objects of a lower read.
 
-use core::ptr::null_mut;
+use core::ptr::{null, null_mut};
 use core::slice;
 
 use amtptp_core::hid::pipeline::{Clock, LockedIo, LockedReads};
@@ -24,7 +24,6 @@ use crate::handle::{ContextPtr, WdfHandle};
 use crate::hid;
 use crate::init::object_attributes_init_context_type;
 use crate::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_UNSUCCESSFUL};
-use crate::queue::{cancel_and_dereference_read, reference_read};
 use crate::request::Request;
 use crate::sync::SpinLocked;
 use crate::time;
@@ -129,8 +128,16 @@ impl LockedReads for LockedQueue {
 
     fn reference_read(&mut self, read: RequestHandle) {
         // SAFETY: the pipeline references a read only while the lock is held and the read is still
-        // registered, so its completion routine has not deleted it.
-        unsafe { reference_read(read.get()) };
+        // registered, so its completion routine has not deleted it; NULL tag, as `WdfObjectReference`.
+        unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfObjectReferenceActual,
+                read.get().cast(),
+                null_mut(),
+                0,
+                null()
+            );
+        }
     }
 }
 
@@ -242,8 +249,19 @@ pub unsafe fn delete<T>(object: WdfHandle<T>) {
 /// `read` was referenced by [`LockedReads::reference_read`] and sent; the pipeline lock is not held;
 /// IRQL <= `DISPATCH_LEVEL`.
 pub unsafe fn cancel_read(read: RequestHandle) {
-    // SAFETY: caller contract.
-    unsafe { cancel_and_dereference_read(read.get()) };
+    // SAFETY: caller contract: the reference keeps the handle valid even if the read completed and
+    // its completion routine deleted it meanwhile; the cancel may run that routine, so no lock it
+    // takes is held.
+    unsafe {
+        let _cancelled = call_unsafe_wdf_function_binding!(WdfRequestCancelSentRequest, read.get());
+        call_unsafe_wdf_function_binding!(
+            WdfObjectDereferenceActual,
+            read.get().cast(),
+            null_mut(),
+            0,
+            null()
+        );
+    }
 }
 
 /// The device whose lower reads complete into [`LowerReadOwner::lower_read_completed`]: the type of

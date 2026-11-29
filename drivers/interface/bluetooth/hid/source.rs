@@ -30,7 +30,7 @@ mod identify;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
-use crate::io::{source_closed, source_opened};
+use amtptp_usb_bt::bluetooth::io::{source_closed, source_opened};
 
 use identify::{is_vendor_collection, read_strings, same_trackpad};
 use tracelogging as tlg;
@@ -187,7 +187,7 @@ pub(crate) unsafe fn stop(ctx: &DeviceContext) {
     }
     let target = ctx.take_hid_io_target();
     if !target.is_null() {
-        source_closed(&mut Filter::new(ctx), &ctx.state);
+        let _cancelled = source_closed(&mut Filter::new(ctx), &ctx.state);
         // SAFETY: PASSIVE_LEVEL; our open remote target (never deleted by the driver). The close
         // cancels the requests sent to it and returns once they completed.
         unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetClose, target) };
@@ -383,7 +383,7 @@ unsafe extern "C" fn evt_query_remove(target: WDFIOTARGET) -> NTSTATUS {
     let ctx = unsafe { target_context(target) };
     ctx.set_source_state(SourceState::QueryRemoved);
     ctx.take_hid_io_target();
-    source_closed(&mut Filter::new(ctx), &ctx.state);
+    let _cancelled = source_closed(&mut Filter::new(ctx), &ctx.state);
     // SAFETY: our open target; reads were cancelled. A request sent from now on (by a sender that
     // read the target before it was unpublished) fails; the target object stays valid.
     unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetCloseForQueryRemove, target) };
@@ -432,7 +432,7 @@ unsafe extern "C" fn evt_remove_complete(target: WDFIOTARGET) {
     let ctx = unsafe { target_context(target) };
     // After a query-remove the source is already closed; after a surprise removal it is not.
     ctx.take_hid_io_target();
-    source_closed(&mut Filter::new(ctx), &ctx.state);
+    let _cancelled = source_closed(&mut Filter::new(ctx), &ctx.state);
     // SAFETY: our target; the collection is removed (this callback must close it).
     unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetClose, target) };
     ctx.set_source_state(SourceState::Closed);

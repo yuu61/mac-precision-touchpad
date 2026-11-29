@@ -48,7 +48,6 @@ pub mod hid;
 pub mod init;
 pub mod ntstatus;
 pub mod pipeline;
-pub mod queue;
 pub mod request;
 pub mod sync;
 pub mod time;
