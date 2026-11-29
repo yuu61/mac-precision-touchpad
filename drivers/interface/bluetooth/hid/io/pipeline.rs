@@ -193,11 +193,12 @@ fn deliver_in_lock(
     contacts: &mut ContactTracker,
     completions: &mut CompletionQueue<QueuedCompletion>,
 ) -> Option<EnqueueOutcome<QueuedCompletion>> {
+    // Before the upper read is taken: once it is out of the queue, every path must complete it.
+    let (fingers, count, button_pressed) = decoded?;
     let Ok(upper) = io.retrieve_next_parked_read() else {
         return None;
     };
     let scan_time = state.sample_scan_time(io.query_performance_counter());
-    let (fingers, count, button_pressed) = decoded?;
     let slice = fingers.get(..*count).unwrap_or_default();
     let mut staged = *contacts;
     let report: [u8; PTP_REPORT_LEN] = finish_tracked_report(
