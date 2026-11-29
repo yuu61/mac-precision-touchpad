@@ -21,7 +21,7 @@ use wdk_sys::{
     WDFMEMORY, WDFMEMORY__, WDFOBJECT, WDFREQUEST, call_unsafe_wdf_function_binding,
 };
 
-use crate::device::DeviceContext;
+use crate::device::{DeviceContext, ParkedRead};
 use crate::{PROVIDER, keyword};
 
 /// Context attached to every driver-created lower SPI read request.
@@ -295,7 +295,7 @@ enum CompletionStep {
     LowerFailed(NTSTATUS),
     DroppedNoUpper(NTSTATUS),
     CompleteUpper {
-        outcome: EnqueueOutcome<(Request, NTSTATUS)>,
+        outcome: EnqueueOutcome<(ParkedRead, NTSTATUS)>,
         data_err: Option<(u64, NTSTATUS)>,
         copy_err: Option<(&'static [u8], NTSTATUS)>,
     },
@@ -358,7 +358,7 @@ unsafe extern "C" fn request_completion_routine(
                 if !NT_SUCCESS(q_status) || raw_ptp.is_null() {
                     return CompletionStep::DroppedNoUpper(q_status);
                 }
-                let ptp_request = Request::from_raw(raw_ptp, STATUS_DEVICE_DATA_ERROR);
+                let ptp_request = ParkedRead::new(raw_ptp);
 
                 let mut staged = *contacts;
                 match ctx.runtime.complete_lower_read(
@@ -368,7 +368,7 @@ unsafe extern "C" fn request_completion_routine(
                     packet,
                     query_performance_counter,
                 ) {
-                    Ok(report) => match copy_report(&ptp_request, &report) {
+                    Ok(report) => match copy_report(ptp_request.get(), &report) {
                         Ok(()) => {
                             *contacts = staged;
                             CompletionStep::CompleteUpper {
@@ -442,12 +442,16 @@ unsafe extern "C" fn request_completion_routine(
                     trace_report_copy_failure(step_name, err);
                 }
                 // SAFETY: `ctx.reads` is initialized and NOT held here; IRQL <= DISPATCH_LEVEL.
+                // Every queued handle is an upstream read taken from `HidQueue` under the lock and
+                // queued exactly once, so the `Request` made from it is its only owner.
                 unsafe {
                     drain_completions(
                         &ctx.reads,
                         outcome,
                         |(_, _, q)| q,
-                        |(req, st)| req.complete(st),
+                        |(req, st)| {
+                            Request::from_raw(req.get(), STATUS_DEVICE_DATA_ERROR).complete(st);
+                        },
                     );
                 }
             }
@@ -495,17 +499,13 @@ unsafe fn lower_packet_slice<'a>(params: PWDF_REQUEST_COMPLETION_PARAMS) -> &'a 
 }
 
 fn copy_report(
-    request: &Request,
+    request: WDFREQUEST,
     report: &[u8; SPI_PTP_REPORT_LEN],
 ) -> Result<(), (&'static [u8], NTSTATUS)> {
     let mut memory: WDFMEMORY = null_mut();
-    // SAFETY: caller owns `request`; `memory` is writable.
+    // SAFETY: the caller owns `request` (a parked read, not completed yet); `memory` is writable.
     let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfRequestRetrieveOutputMemory,
-            request.as_raw(),
-            &raw mut memory
-        )
+        call_unsafe_wdf_function_binding!(WdfRequestRetrieveOutputMemory, request, &raw mut memory)
     };
     if !NT_SUCCESS(status) {
         return Err((b"WdfRequestRetrieveOutputMemory", status));
@@ -523,7 +523,14 @@ fn copy_report(
     if !NT_SUCCESS(status) {
         return Err((b"WdfMemoryCopyFromBuffer", status));
     }
-    request.set_information(SPI_PTP_REPORT_LEN as ULONG_PTR);
+    // SAFETY: the caller owns `request`.
+    unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfRequestSetInformation,
+            request,
+            SPI_PTP_REPORT_LEN as ULONG_PTR
+        );
+    }
     Ok(())
 }
 
