@@ -4,27 +4,23 @@
 //! set the record's driver state (`st_in`), pend `npend` `READ_REPORTs` (the first with `outlen` bytes of
 //! `prefill`), deliver the packet, and compare the first request's completion and buffer, the queue depth
 //! and the state afterwards.
+//!
+//! The packet goes through the driver's own reader completion (`reader::interrupt_packet`) on the
+//! recording framework model. So a packet of another length is not just dropped, as the C record says:
+//! while raw mode is requested it queues the mode recovery.
 
 use super::common;
 use amtptp_usb_bt::usb::config::TrackpadType;
 
-use std::collections::VecDeque;
-
 use super::fake::FakeHw;
-use amtptp_core::domain::ContactTracker;
+use super::model::{completion, with_parked_reads};
 use amtptp_core::hid::input::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
 use amtptp_usb_bt::usb::config::UsbModel;
-use amtptp_usb_bt::usb::input::{PacketAction, complete_read_report, process_packet};
 use amtptp_usb_bt::usb::lifecycle;
+use amtptp_usb_bt::usb::reader::{Packet, interrupt_packet};
 use amtptp_usb_bt::usb::state::{DeviceState, InputGates};
 use amtptp_usb_bt::usb::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use common::{Record, Tally, hex, kv, load, num, status, to_hex};
-
-/// A pended `READ_REPORT`: its output buffer and how it ended.
-struct PendedRead {
-    buf: Vec<u8>,
-    completion: Option<Completion>,
-}
 
 /// Fields of a record, with the `kind=defaults` line applied to random records.
 struct Case<'a> {
@@ -147,56 +143,48 @@ fn replay(case: &Case<'_>, prev_out: Option<&str>, exact_c_matches: &mut usize) 
     let npend = num(case.get("npend")) as usize;
     assert_eq!(num(case.get("qdepth_in")) as usize, npend, "{id}");
 
-    let mut queue: VecDeque<PendedRead> = (0..npend)
-        .map(|i| PendedRead {
-            buf: vec![prefill; if i == 0 { outlen } else { 50 }],
-            completion: None,
-        })
-        .collect();
+    let (mut io, uppers) = with_parked_reads(
+        (0..npend)
+            .map(|i| vec![prefill; if i == 0 { outlen } else { 50 }])
+            .collect(),
+    );
+    io.fw.counter = num(case.get("qpc_freq")) as i64;
+    let outcome = interrupt_packet(&mut io, &state, &packet);
 
     // Step 2 (B-4): packets arriving with Wellspring mode off are discarded without dequeuing.
-    let counter = num(case.get("qpc_freq")) as i64;
-    let mut contacts = ContactTracker::new();
-    let action = process_packet(&state, &mut contacts, &packet, counter);
     if !state.wellspring_mode_on() {
-        assert_eq!(action, PacketAction::Discard, "{id}");
-        assert_eq!(queue.len(), npend, "{id}");
+        assert!(
+            matches!(outcome, Packet::ModeOff | Packet::RecoveryQueued),
+            "{id}: {outcome:?}"
+        );
+        assert_eq!(io.fw.parked.len(), npend, "{id}");
         assert_eq!(st_string(&state), st_before, "{id}");
         return "b4_fixed/wsm0_discard";
     }
 
     if state.config().profile.tp_type == TrackpadType::Type3 {
-        // This C fallback fixture supplies a Type4 packet to a Wellspring 8 device.
-        assert_eq!(action, PacketAction::Discard, "{id}");
+        // This C fallback fixture supplies a Type4 packet to a Wellspring 8 device, which has no
+        // mode register to recover.
+        assert_eq!(outcome, Packet::Malformed, "{id}");
         return "driver/edge";
     }
-    let mut first: Option<PendedRead> = None;
     let res = case.get("res");
-    let mut no_request = false;
-    match action {
-        PacketAction::Discard => assert_eq!(res, "drop_len", "{id}"),
-        PacketAction::Deliver(result) => match queue.pop_front() {
-            None => {
-                assert_eq!(res, "no_request", "{id}");
-                no_request = true;
-            }
-            Some(mut req) => {
-                let output = if req.buf.is_empty() {
-                    Err(STATUS_BUFFER_TOO_SMALL)
-                } else {
-                    Ok(&mut *req.buf)
-                };
-                req.completion = Some(complete_read_report(&result, output));
-                first = Some(req);
-            }
-        },
+    let no_request = outcome == Packet::NoParkedRead;
+    let first = uppers.first().copied();
+    let completion = first.and_then(|upper| completion(&io, upper));
+    match outcome {
+        // Not a frame: the C dropped it; the port also asks for the mode recovery.
+        Packet::RecoveryQueued => {
+            assert_eq!(res, "drop_len", "{id}");
+            assert!(io.ext.recovery_queued, "{id}");
+        }
+        Packet::NoParkedRead => assert_eq!(res, "no_request", "{id}"),
+        Packet::Delivered { .. } => assert!(completion.is_some(), "{id}"),
+        other @ (Packet::RecoveryPending | Packet::ModeOff | Packet::Malformed) => {
+            panic!("{id}: {other:?}")
+        }
     }
-    let first_buf = match (&first, queue.front()) {
-        (Some(f), _) => Some(f.buf.clone()),
-        (None, Some(q)) if npend > 0 => Some(q.buf.clone()),
-        _ => None,
-    };
-    let completion = first.as_ref().and_then(|f| f.completion);
+    let first_buf = first.map(|upper| io.fw.uppers[&upper].output.clone());
 
     let mut bucket = if r.get("case").is_some_and(|c| c.contains("-rand-")) {
         "driver/random"
@@ -292,13 +280,13 @@ fn replay(case: &Case<'_>, prev_out: Option<&str>, exact_c_matches: &mut usize) 
         }
     }
 
-    let dequeued = usize::from(first.is_some());
+    let dequeued = usize::from(completion.is_some());
     assert_eq!(
         num(case.get("qdepth_out")) as usize,
         npend - dequeued,
         "{id}: qdepth_out"
     );
-    assert_eq!(queue.len(), npend - dequeued, "{id}");
+    assert_eq!(io.fw.parked.len(), npend - dequeued, "{id}");
 
     let st_out = case.get("st_out");
     let st_after = st_string(&state);

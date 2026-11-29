@@ -106,6 +106,8 @@ pub struct DeviceState {
     raw_requested: AtomicBool,
     reporting: SelectiveReportState,
     reader_failures: AtomicU32,
+    /// The mode-recovery work item is queued or running (not in C).
+    mode_recovery_pending: AtomicBool,
     pub(crate) scan_clock: ScanClock,
 }
 
@@ -127,6 +129,7 @@ impl DeviceState {
             raw_requested: AtomicBool::new(false),
             reporting: SelectiveReportState::new(SelectiveReportBits::from_byte(0)),
             reader_failures: AtomicU32::new(0),
+            mode_recovery_pending: AtomicBool::new(false),
             scan_clock: ScanClock::new(),
         }
     }
@@ -287,6 +290,17 @@ impl DeviceState {
     /// arrive while raw mode is requested.
     pub fn can_recover_mode(&self) -> bool {
         self.raw_requested.load(RELAXED) && self.config().profile.tp_type != TrackpadType::Type3
+    }
+
+    /// Claims the mode recovery: `true` if none is queued or running, which makes the caller the one
+    /// that queues the work item.
+    pub fn begin_mode_recovery(&self) -> bool {
+        !self.mode_recovery_pending.swap(true, Ordering::AcqRel)
+    }
+
+    /// The mode-recovery work item is done: the next packet in another format may queue it again.
+    pub fn end_mode_recovery(&self) {
+        self.mode_recovery_pending.store(false, Ordering::Release);
     }
 
     /// Resets the consecutive continuous-reader failure counter (`D0Entry` and valid packets).

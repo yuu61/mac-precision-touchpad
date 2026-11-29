@@ -12,9 +12,11 @@
 //! - [`feature`]: `GET_FEATURE` / `SET_FEATURE` (`HID_XFER_PACKET`) handling.
 //! - [`wellspring`]: the wellspring mode switch (two HID class control transfers) over
 //!   [`wellspring::ControlTransfer`].
-//! - [`input`]: reader packet → 50-byte PTP input report, `ScanTime`, and `READ_REPORT` completion.
+//! - [`input`]: reader packet → 50-byte PTP input report and `ScanTime`.
+//! - [`reader`]: the reader's completion and the parked `READ_REPORT`s, over [`reader::ReaderIo`] and
+//!   the read pipeline of `amtptp_core::hid::pipeline`.
 //! - [`lifecycle`]: `PrepareHardware` / `D0Entry` / `D0Exit` sequencing over [`lifecycle::UsbHardware`], the
-//!   readers-failed and `EvtIoStop` decisions, and the queue and reader configuration.
+//!   readers-failed and `EvtIoStop` decisions, and the reader configuration.
 //! - [`status`]: the NTSTATUS values and the [`status::Completion`] (status + Information) type.
 //! - [`output`]: the request output buffer as written by `WdfMemoryCopyFromBuffer` ([`output::OutputMemory`]).
 //!
@@ -45,8 +47,8 @@
 //!   - attributes: `WdfRequestRetrieveOutputBuffer(.., 32, ..)` → [`hid::get_device_attributes`] with
 //!     [`state::DeviceState::usb_device_ids`];
 //!   - strings: query the USB descriptor in the requested language and include the NUL terminator;
-//!   - `READ_REPORT`: `WdfRequestForwardToIoQueue(InputQueue)`; on failure complete with
-//!     [`hid::read_report_forward_failed`];
+//!   - `READ_REPORT`: `amtptp_core::hid::pipeline::park_upper_read`
+//!     (`WdfRequestForwardToIoQueue(InputQueue)`; a read the queue refuses is completed with that status);
 //!   - `GET/SET_FEATURE`: [`feature::get_feature`] / [`feature::set_feature`] with the request's
 //!     Output/InputBufferLength and a closure that reads `Irp->UserBuffer` as `HID_XFER_PACKET`;
 //!   - otherwise [`hid::not_supported`].
@@ -55,13 +57,8 @@
 //!   `information` is non-zero (the C calls it exactly on those paths), then `WdfRequestComplete(status)`.
 //!   (`WdfRequestCompleteWithInformation(status, 0)` would overwrite an incoming non-zero Information
 //!   that the C leaves in place.)
-//! - **Continuous reader completion** (≤ `DISPATCH_LEVEL`): a packet for which
-//!   [`input::needs_mode_recovery`] holds queues the mode-recovery work item; one that fails
-//!   [`input::is_valid_packet`] is dropped. Otherwise sample the QPC counter and, under the pipeline lock,
-//!   `WdfIoQueueRetrieveNextRequest(InputQueue)` (none: drop the packet), retrieve its output memory and
-//!   build the report into it with [`input::deliver_packet_to`], which updates the contact tracker only
-//!   if the copy succeeded; the completion is queued and made outside the lock, in FIFO order (every
-//!   retrieved request is completed, fixing the C leaks B6/B7).
+//! - **Continuous reader completion** (≤ `DISPATCH_LEVEL`): [`reader::interrupt_packet`]. The mode-recovery
+//!   work item is [`reader::mode_recovery_work_item`], and `D0Exit` ends with [`reader::reader_stopped`].
 //! - **`EvtUsbTargetPipeReadersFailed`**: apply the restart, stop, or device failure decision from
 //!   [`lifecycle::on_readers_failed`].
 //! - **`EvtIoStop`**: [`lifecycle::io_stop`] (nothing to do).
@@ -74,4 +71,5 @@ pub mod feature;
 pub mod hid;
 pub mod input;
 pub mod output;
+pub mod reader;
 pub mod status;

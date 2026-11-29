@@ -12,17 +12,15 @@
 //! Not present, as in C: `ReleaseHardware`, `SelfManagedIo`*, `SurpriseRemoval`, QueryRemove/Stop, power policy
 //! callbacks, idle/wake settings.
 
-use amtptp_usb_bt::usb::{lifecycle, wellspring};
+use amtptp_usb_bt::usb::lifecycle;
+use amtptp_usb_bt::usb::reader::{mode_recovery_work_item, reader_stopped};
 use core::sync::atomic::Ordering;
 use tracelogging as tlg;
 use wdf_support::init::{
     object_attributes_init, object_attributes_init_context_type, pnppower_event_callbacks_init,
     workitem_config_init,
 };
-use wdf_support::ntstatus::{
-    NT_SUCCESS, STATUS_CANCELLED, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS,
-};
-use wdf_support::queue::drain_manual_queue;
+use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 use wdk_sys::{
     NTSTATUS, PWDFDEVICE_INIT, WDF_POWER_DEVICE_STATE, WDFCMRESLIST, WDFDEVICE, WDFDRIVER,
     call_unsafe_wdf_function_binding,
@@ -30,6 +28,7 @@ use wdk_sys::{
 
 use crate::PROVIDER;
 use crate::context::{DEVICE_CONTEXT_TYPE_INFO, DeviceContext, device_get_context};
+use crate::interrupt::ReaderCalls;
 use crate::queue::queue_initialize;
 use crate::trace::{KW_DRIVER, power_state_name};
 use crate::usb::UsbIo;
@@ -185,8 +184,7 @@ unsafe extern "C" fn recover_mode(item: wdk_sys::WDFWORKITEM) {
     if let Some(context) = unsafe { DeviceContext::of(device) } {
         // SAFETY: device owns the context and the work item executes at PASSIVE_LEVEL.
         let mut io = unsafe { UsbIo::new(device, context) };
-        wellspring::recover_mode(&context.state, &mut io);
-        context.recovery_pending.store(false, Ordering::Release);
+        mode_recovery_work_item(&mut io, &context.state);
     }
 }
 
@@ -301,17 +299,9 @@ unsafe extern "C" fn evt_device_d0_exit(
     // SAFETY: `device` owns `context`; D0Exit runs at PASSIVE_LEVEL.
     let mut io = unsafe { UsbIo::new(device, context) };
     let outcome = lifecycle::d0_exit(&context.state, &mut io);
-    // SAFETY: reader stopped and the work item is a live device child. No mode lock is held.
-    unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfWorkItemFlush,
-            context.mode_recovery.load(Ordering::Acquire)
-        );
-    }
-    // SAFETY: live device context; spinlock created in `create_device`; no WDF calls inside.
-    unsafe { context.reset_contacts() };
-    // SAFETY: `input_queue` is the device's manual `READ_REPORT` queue; reader is already stopped.
-    let _drained = unsafe { drain_manual_queue(context.input_queue(), STATUS_CANCELLED) };
+    // The reader is stopped: wait for a running mode recovery, then cancel the parked reads.
+    // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL, no mode lock held.
+    let _drained = reader_stopped(&mut unsafe { ReaderCalls::new(context) });
     let mode_switch_status = outcome.mode_switch_status;
     if !NT_SUCCESS(mode_switch_status) {
         tlg::write_event!(

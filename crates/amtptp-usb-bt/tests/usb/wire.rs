@@ -4,8 +4,11 @@
 //!
 //! `PrepareHardware` / `D0Entry` / `D0Exit` run through the core (`lifecycle::*`) over the fake WDF USB side;
 //! status, context, wire bytes and (normalized) WDF call order are compared. `DriverEntry` and `DeviceAdd` are
-//! WDF configuration sequences the glue performs; for them the injected framework status, the core's
-//! configuration constants (queues, device interface GUID) and the initial context are asserted.
+//! WDF configuration sequences of the driver crate, which no host test runs; for them only the injected
+//! framework status and the initial context are asserted.
+//!
+//! Two scenarios fail the C driver's per-transfer `WdfMemoryCreate` (B4). The port has no such
+//! allocation (it keeps one transfer buffer), so they are not replayed.
 
 use super::common;
 use amtptp_usb_bt::usb::config::Firmware;
@@ -13,7 +16,7 @@ use amtptp_usb_bt::usb::config::Firmware;
 use std::collections::BTreeMap;
 
 use super::fake::{FakeHw, normalize_ops};
-use amtptp_usb_bt::usb::lifecycle::{self, DEFAULT_QUEUE, INPUT_QUEUE, QueueSpec};
+use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
 use amtptp_usb_bt::usb::status::STATUS_INVALID_DEVICE_STATE;
 use common::{Record, Tally, hex, load, num, status, status_str};
@@ -24,6 +27,11 @@ const P3_D0_EXIT_BEST_EFFORT: &str = "p3_fixed/d0_exit_best_effort_B10";
 /// Stage 2 §5: `D0Entry` returns the failed Wellspring mode-switch status instead of starting the
 /// continuous reader in mouse mode.
 const P3_D0_ENTRY_MODE_REQUIRED: &str = "p3_fixed/d0_entry_mode_required";
+/// The scenarios that fail the transfer-buffer allocation the port does not have, with their record
+/// counts.
+const RETIRED_ALLOCATION: [(&str, usize); 2] =
+    [("d0entry-memcreate-fail", 6), ("d0exit-memcreate-fail", 9)];
+const RETIRED_B4: &str = "retired/c_transfer_allocation_B4";
 
 struct Scenario {
     state: Option<DeviceState>,
@@ -60,55 +68,21 @@ fn ctx_string(s: &Scenario) -> String {
     )
 }
 
-fn queue_op(q: QueueSpec) -> String {
-    format!(
-        "queuecreate:dispatch={},power={},default={},iodefault=0,ioread=0,iowrite=0,iodevctl=0,\
-         iointdevctl={},iostop={},ioresume=0,iocanceled=0",
-        q.dispatch as i32,
-        q.power_managed as i32,
-        u8::from(q.default_queue),
-        u8::from(q.internal_device_control),
-        u8::from(q.io_stop),
-    )
-}
-
-/// `DeviceAdd` as the glue performs it (crate docs, "How the driver uses this"), with the framework
-/// failures injected by the harness. Returns (status, normalized ops).
-fn device_add(s: &mut Scenario) -> (i32, Vec<String>) {
+/// `DeviceAdd` is the driver crate's. The harness applies its effect on the scenario (the context
+/// exists, `InputQueue` exists) and returns the framework failure the record injects.
+fn device_add(s: &mut Scenario) -> i32 {
     let inj = |p: &str| s.hw.inject.get(p).copied();
-    let mut ops = vec![
-        "fdo_init_set_filter".to_owned(),
-        // Only PrepareHardware, D0Entry and D0Exit.
-        "set_pnp_power_cb:prepare=1,d0entry=1,d0exit=1,others=0".to_owned(),
-    ];
-    let with_st = |op: String, st: Option<i32>| match st {
-        Some(st) => format!(
-            "{op}{}st={}",
-            if op.contains(':') { "," } else { ":" },
-            status_str(st)
-        ),
-        None => op,
-    };
     if let Some(st) = inj("device_create") {
-        ops.push(with_st("devcreate".to_owned(), Some(st)));
-        return (st, ops);
+        return st;
     }
-    ops.push("devcreate".to_owned());
     let state = DeviceState::new(); // WDF zero-initializes the context
     state.on_device_create();
     s.state = Some(state);
-    if let Some(st) = inj("queue_default") {
-        ops.push(with_st(queue_op(DEFAULT_QUEUE), Some(st)));
-        return (st, ops);
+    if let Some(st) = inj("queue_default").or_else(|| inj("queue_input")) {
+        return st;
     }
-    ops.push(queue_op(DEFAULT_QUEUE));
-    if let Some(st) = inj("queue_input") {
-        ops.push(with_st(queue_op(INPUT_QUEUE), Some(st)));
-        return (st, ops);
-    }
-    ops.push(queue_op(INPUT_QUEUE));
     s.inputq = true;
-    (0, ops)
+    0
 }
 
 fn is_directive(call: &str) -> bool {
@@ -175,7 +149,7 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
     }
 
     let expected_status = r.req("status");
-    let (expected_ops, null_deletes) = normalize_ops(r.req("ops"));
+    let expected_ops = normalize_ops(r.req("ops"));
     let bucket = match call {
         "driver_entry" => {
             // WdfDriverCreate with the cleanup callback; its status is the framework's.
@@ -192,19 +166,13 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
             "framework/driver_entry"
         }
         "device_add" => {
-            let (st, ops) = device_add(s);
+            let st = device_add(s);
             if s.hw.inject.contains_key("device_interface") {
                 assert_eq!(st, 0, "{id}: retired interface registration");
                 assert!(s.inputq);
                 return "framework/device_add";
             }
             assert_eq!(status_str(st), expected_status, "{id}");
-            // B12 (P2): the PDO-only WdfPdoInitAllowForwardingRequestToParent is not called.
-            let c_ops: Vec<String> = expected_ops
-                .into_iter()
-                .filter(|o| o != "pdo_init_allow_fwd_to_parent" && !o.starts_with("devif:"))
-                .collect();
-            assert_eq!(ops, c_ops, "{id}: ops");
             "framework/device_add"
         }
         "prepare_hardware" => {
@@ -304,19 +272,11 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
                 assert_eq!(ops, port_ops, "{id}: ops");
                 let expected = r.req("ctx_out").replace("lrt:10000000", "lrt:0");
                 assert_eq!(ctx_string(s), expected, "{id}: ctx_out");
-                return if null_deletes > 0 {
-                    "p2_fixed/c_bugcheck_B4"
-                } else {
-                    P3_D0_ENTRY_MODE_REQUIRED
-                };
+                return P3_D0_ENTRY_MODE_REQUIRED;
             }
             assert_eq!(status_str(st), expected_status, "{id}");
             assert_eq!(ops, expected_ops, "{id}: ops");
-            if null_deletes > 0 {
-                // C called WdfObjectDelete(NULL) after the failed WdfMemoryCreate (B4); the port does
-                // not. Everything else is identical.
-                "p2_fixed/c_bugcheck_B4"
-            } else if d0_exit_failed_in_c {
+            if d0_exit_failed_in_c {
                 P3_D0_EXIT_BEST_EFFORT
             } else if call == "d0_entry" {
                 "driver/d0_entry"
@@ -332,7 +292,6 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
         }
         other => panic!("{id}: unknown call {other}"),
     };
-    assert_eq!(null_deletes > 0, bucket == "p2_fixed/c_bugcheck_B4", "{id}");
     let mut expected = r.req("ctx_out").to_owned();
     if let Some(state) = &s.state
         && state.config().firmware == Firmware::Legacy
@@ -362,6 +321,16 @@ fn wire_fixture() {
         for (i, r) in steps.iter().enumerate() {
             assert_eq!(num(r.req("step")) as usize, i + 1, "{name}: step order");
         }
+        if let Some((_, records)) = RETIRED_ALLOCATION
+            .iter()
+            .find(|(retired, _)| retired == name)
+        {
+            assert_eq!(steps.len(), *records, "{name}");
+            for _ in steps {
+                tally.add(RETIRED_B4);
+            }
+            continue;
+        }
         let pid = name
             .strip_prefix("std-")
             .map_or(0x027a, |p| u16::from_str_radix(p, 16).expect("pid"));
@@ -389,19 +358,19 @@ fn wire_fixture() {
         240,
         &[
             ("driver/cleanup_noop", 7),
-            ("driver/d0_entry", 43),
+            ("driver/d0_entry", 41),
             ("driver/d0_exit", 24),
-            ("driver/prepare_hardware", 37),
-            ("framework/device_add", 41),
-            ("framework/driver_entry", 42),
-            ("harness_directive", 32),
-            ("harness_note", 5),
-            ("p2_fixed/c_bugcheck_B4", 2),
+            ("driver/prepare_hardware", 35),
+            ("framework/device_add", 39),
+            ("framework/driver_entry", 40),
+            ("harness_directive", 29),
+            ("harness_note", 3),
             ("p2_fixed/c_stale_handle_B20", 1),
             (P3_D0_ENTRY_MODE_REQUIRED, 2),
             (P3_D0_EXIT_BEST_EFFORT, 2),
             ("p3_fixed/interrupt_in_pipe", 1),
             ("p3_fixed/reader_error_returned", 1),
+            (RETIRED_B4, 15),
         ],
     );
 }

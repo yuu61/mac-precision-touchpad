@@ -14,6 +14,8 @@
 //!   contacts (30 bytes).
 //! - [`read_tracker`]: the lower reads a driver has in flight, and the epoch that makes a read issued
 //!   before a suspend stale.
+//! - [`delivery`]: the order in which upper reads complete.
+//! - [`pipeline`]: the read pipeline built from the two, and the framework calls it makes.
 //! - [`scan_time`]: the per-session Scan Time clock.
 //!
 //! All wire formats are encoded and decoded explicitly as little-endian bytes. There are no packed or
@@ -54,6 +56,7 @@ pub mod hidport;
 pub mod input;
 pub mod ioctl;
 pub mod item;
+pub mod pipeline;
 pub mod read_tracker;
 pub mod scan_time;
 pub mod status;

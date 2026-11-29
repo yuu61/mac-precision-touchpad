@@ -9,3 +9,4 @@ mod fixture_power;
 mod fixture_setup;
 mod fixture_wire;
 mod golden;
+mod model;
