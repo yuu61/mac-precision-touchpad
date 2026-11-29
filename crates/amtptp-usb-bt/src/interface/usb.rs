@@ -65,7 +65,7 @@
 //!
 //! Scan Time uses the counter sampled in the reader callback and the frequency cached at D0 entry.
 
-pub use crate::application::usb::{lifecycle, state, wellspring};
+pub use crate::application::usb::{lifecycle, mode, state, wellspring};
 pub use crate::infrastructure::usb as config;
 pub mod feature;
 pub mod hid;

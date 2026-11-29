@@ -28,6 +28,7 @@ use amtptp_core::hid::feature::{
     DeviceCapsReport, INPUT_MODE_OFFSET, SelectiveReportBits, write_hqa_report,
 };
 
+use crate::usb::mode::AppliedMode;
 use crate::usb::state::DeviceState;
 use crate::usb::status::{
     Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
@@ -93,11 +94,14 @@ pub const fn selective_report_bits(report: &[u8]) -> Option<SelectiveReportBits>
 ///
 /// - 0x04 (input mode):
 ///   - `reportBufferLen < 2` → `STATUS_INVALID_BUFFER_SIZE`;
-///   - 0 (`PTP_COLLECTION_MOUSE`) → if wellspring mode is on, call [`set_wellspring_mode`] to
-///     disable it (switching the T2 hardware back to mouse mode) and return its failure status;
-///     otherwise (or on success) `STATUS_SUCCESS`;
-///   - 3 (`PTP_COLLECTION_WINDOWS`) → if wellspring mode is off, call [`set_wellspring_mode`]
-///     to enable it and return its failure status; otherwise (or on success) `STATUS_SUCCESS`;
+///   - 0 (`PTP_COLLECTION_MOUSE`) → unless the trackpad is in mouse mode already, call
+///     [`set_wellspring_mode`] to disable raw frames and return its failure status; otherwise (or
+///     on success) `STATUS_SUCCESS`;
+///   - 3 (`PTP_COLLECTION_WINDOWS`) → unless the trackpad sends raw frames already, call
+///     [`set_wellspring_mode`] to enable them and return its failure status; otherwise (or on
+///     success) `STATUS_SUCCESS`;
+///   - out of D0, 0 and 3 only record the request and succeed, with no transfer (audit R4, not in
+///     C): the trackpad is not powered, and `D0Entry` switches it to raw frames;
 ///   - any other value → `STATUS_SUCCESS` with no action.
 /// - 0x06 (selective reporting) → `STATUS_SUCCESS`; `PtpReportTouch` = Surface Switch (bit 0) and
 ///   `PtpReportButton` = Button Switch (bit 1) of [`selective_report_bits`]. A report without
@@ -132,8 +136,14 @@ pub fn set_feature<'a, T: ControlTransfer + ?Sized, F: FnOnce() -> Option<SetFea
                     PTP_COLLECTION_MOUSE => false,
                     _ => return Completion::status(STATUS_SUCCESS),
                 };
-                state.request_raw(requested);
-                if state.wellspring_mode_on() == requested {
+                let before = state.mode();
+                state.update_mode(|mode| mode.raw_requested = requested);
+                let target = if requested {
+                    AppliedMode::Raw
+                } else {
+                    AppliedMode::Mouse
+                };
+                if !before.in_d0 || before.applied == target {
                     Completion::status(STATUS_SUCCESS)
                 } else {
                     Completion::status(set_wellspring_mode(state, io, requested))

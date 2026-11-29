@@ -13,7 +13,7 @@ use amtptp_core::hid::status::{
 };
 
 use super::state::{DeviceState, UsbDeviceIds};
-use super::wellspring::{ControlTransfer, set_wellspring_mode};
+use super::wellspring::{ControlTransfer, ModeRetry, set_wellspring_mode};
 use crate::infrastructure::usb::{config_index_for_pid, reader_transfer_length};
 
 /// `WDF_USB_PIPE_TYPE`.
@@ -68,7 +68,7 @@ pub struct ContinuousReaderConfig {
 ///
 /// Pipes are identified by their index in the selected interface (`WdfUsbInterfaceGetConfiguredPipe`
 /// index); the glue keeps the matching `WDFUSBPIPE` handles.
-pub trait UsbHardware: ControlTransfer {
+pub trait UsbHardware: ControlTransfer + ModeRetry {
     /// `WdfUsbTargetDeviceCreate(Device, WDF_NO_OBJECT_ATTRIBUTES, &UsbDevice)`. Called only while no USB
     /// target exists ([`DeviceState::usb_device_created`] is false).
     fn create_usb_device(&mut self) -> NtStatus;
@@ -229,24 +229,38 @@ pub fn prepare_hardware<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H
 
 /// `AmtPtpEvtDeviceD0Entry`.
 ///
-/// 1. Switch wellspring multitouch mode on; if the mode switch fails, fail `D0Entry` with that
-///    status instead of starting the pipe in mouse mode.
-/// 2. Reset the reader failure counter, cache the QPC frequency, and restart the reporting clock.
-/// 3. Start the interrupt pipe's I/O target (starts the continuous reader) and return its status.
+/// 1. Reset the reader failures and the mode-recovery budget. The device is in D0, and raw frames
+///    are requested.
+/// 2. Switch the trackpad to raw frames. A failure does not fail `D0Entry` (KM-B11, as in C): the
+///    mode is then unknown, and step 4 retries the switch.
+/// 3. Cache the QPC frequency (restarting the reporting clock), and start the interrupt pipe's I/O
+///    target, which starts the continuous reader. Its failure fails `D0Entry`; no `D0Exit` follows,
+///    so the device leaves D0 here.
+/// 4. If the switch failed, start the mode-retry timer (KM-X9, not in C). A trackpad that sends
+///    nothing would otherwise stay in mouse mode, since only a mouse packet starts a recovery.
 pub fn d0_entry<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> NtStatus {
     state.reset_reader_failures();
+    state.reset_mode_recovery();
     let mode_status = hw.serialized(|hw| {
-        state.request_raw(true);
+        state.update_mode(|mode| {
+            mode.in_d0 = true;
+            mode.raw_requested = true;
+        });
         set_wellspring_mode(state, hw, true)
     });
-    if !nt_success(mode_status) {
-        return mode_status;
-    }
     state.set_qpc_frequency(hw.query_performance_frequency());
-    match state.interrupt_pipe() {
+    let status = match state.interrupt_pipe() {
         Some(pipe) => hw.start_pipe(pipe),
         None => STATUS_INVALID_DEVICE_STATE,
+    };
+    if !nt_success(status) {
+        hw.serialized(|_| state.update_mode(|mode| mode.in_d0 = false));
+        return status;
     }
+    if !nt_success(mode_status) {
+        hw.start_mode_retry_timer();
+    }
+    status
 }
 
 /// What `AmtPtpEvtDeviceD0Exit` did. The callback itself always returns `STATUS_SUCCESS`.
@@ -256,8 +270,8 @@ pub struct D0ExitOutcome {
     pub mode_switch_status: NtStatus,
 }
 
-/// `AmtPtpEvtDeviceD0Exit`: stop the interrupt pipe (cancelling the reader's reads), then wellspring
-/// mode off, best effort.
+/// `AmtPtpEvtDeviceD0Exit`: stop the interrupt pipe (cancelling the reader's reads), leave D0, then
+/// wellspring mode off, best effort. A failed switch leaves the mode unknown.
 ///
 /// P3 fix of B10: C returned the mode-switch status, so a failed OFF transfer failed the power-down. On
 /// a surprise removal (`D3Final`) the trackpad is already gone and the transfer always fails, and a failed
@@ -270,7 +284,10 @@ pub fn d0_exit<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> D0Ex
     }
     D0ExitOutcome {
         mode_switch_status: hw.serialized(|hw| {
-            state.request_raw(false);
+            state.update_mode(|mode| {
+                mode.in_d0 = false;
+                mode.raw_requested = false;
+            });
             set_wellspring_mode(state, hw, false)
         }),
     }

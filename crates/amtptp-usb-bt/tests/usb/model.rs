@@ -9,11 +9,14 @@ use amtptp_usb_bt::usb::reader::ReaderIo;
 use amtptp_usb_bt::usb::status::Completion;
 use framework::{Model, Upper};
 
-/// What the USB driver adds to the framework model: its mode-recovery work item.
+/// What the USB driver adds to the framework model: its mode-recovery work item, its mode-retry
+/// timer and `WdfDeviceSetFailed`.
 #[derive(Debug, Default)]
 pub struct UsbFramework {
     /// The work item is queued (`WdfWorkItemEnqueue` does nothing while it is).
     pub recovery_queued: bool,
+    /// `WdfDeviceSetFailed` calls.
+    pub failed: usize,
 }
 
 pub type Usb = Model<UsbFramework>;
@@ -27,6 +30,15 @@ impl ReaderIo for Usb {
     fn flush_mode_recovery(&mut self) {
         self.ext.recovery_queued = false;
         self.call("WdfWorkItemFlush".to_owned());
+    }
+
+    fn stop_mode_retry_timer(&mut self) {
+        self.call("WdfTimerStop(mode_retry,wait)".to_owned());
+    }
+
+    fn fail_device(&mut self) {
+        self.ext.failed += 1;
+        self.call("WdfDeviceSetFailed(AttemptRestart)".to_owned());
     }
 }
 

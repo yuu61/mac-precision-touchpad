@@ -4,6 +4,7 @@ pub use crate::bcm5974::usb::UsbMsg;
 
 use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS, nt_success};
 
+use super::mode::AppliedMode;
 use super::state::DeviceState;
 use crate::infrastructure::usb::{TrackpadType, UsbModel};
 
@@ -35,28 +36,61 @@ pub trait ControlTransfer {
     fn serialized<R, F: FnOnce(&mut ModeSwitch<'_>) -> R>(&mut self, f: F) -> R;
 }
 
-/// Updates the software mode after a successful hardware transition. Type 3 is always in raw mode.
+/// The mode-retry timer (not in C).
+pub trait ModeRetry {
+    /// `WdfTimerStart` of the mode-retry timer with [`crate::usb::mode::MODE_RETRY_DUE_TIME`].
+    fn start_mode_retry_timer(&mut self);
+}
+
+/// Switches the trackpad to raw frames (`on`) or mouse packets, and records the mode it is in now:
+/// the requested one, or [`AppliedMode::Unknown`] when the switch failed. Type 3 has no mode
+/// register and is always in raw mode. Call it inside [`ControlTransfer::serialized`].
 pub fn set_wellspring_mode(state: &DeviceState, switch: &mut ModeSwitch<'_>, on: bool) -> NtStatus {
     let format = state.config().profile.tp_type;
     if format != TrackpadType::Type3 {
         let status = switch(UsbMsg::for_type(format), on);
         if !nt_success(status) {
+            state.update_mode(|mode| mode.applied = AppliedMode::Unknown);
             return status;
         }
     }
-    state.set_wellspring_mode_on(on);
+    state.update_mode(|mode| {
+        mode.applied = if on {
+            AppliedMode::Raw
+        } else {
+            AppliedMode::Mouse
+        };
+    });
     STATUS_SUCCESS
 }
 
-/// Restore raw packets after a malformed legacy frame. Recheck the requested mode under
-/// the lock so a queued recovery cannot undo a mouse-mode request or power down.
-pub fn recover_mode<T: ControlTransfer>(state: &DeviceState, io: &mut T) {
+/// What [`recover_mode`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovered {
+    /// Nothing to recover any more: out of D0, mouse mode requested, or no mode register.
+    Skipped,
+    /// The trackpad was switched off and on again.
+    Switched,
+    /// The switch back to raw frames failed with this status.
+    Failed(NtStatus),
+}
+
+/// Switches the trackpad off and on again, to get raw frames back. The requested mode and the power
+/// state are checked under the lock, so a queued recovery cannot undo a mouse-mode request or send
+/// a transfer after `D0Exit`.
+pub fn recover_mode<T: ControlTransfer>(state: &DeviceState, io: &mut T) -> Recovered {
     io.serialized(|switch| {
-        if state.can_recover_mode() {
-            let _off = set_wellspring_mode(state, switch, false);
-            let _on = set_wellspring_mode(state, switch, true);
+        if !state.can_recover_mode() {
+            return Recovered::Skipped;
         }
-    });
+        let _off = set_wellspring_mode(state, switch, false);
+        let on = set_wellspring_mode(state, switch, true);
+        if nt_success(on) {
+            Recovered::Switched
+        } else {
+            Recovered::Failed(on)
+        }
+    })
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
-//! Continuous-reader callbacks (`EvtUsbTargetPipeReadComplete`, `EvtUsbTargetPipeReadersFailed`)
-//! and the reader watchdog.
+//! Continuous-reader callbacks (`EvtUsbTargetPipeReadComplete`, `EvtUsbTargetPipeReadersFailed`),
+//! the reader watchdog and the mode-retry timer.
 //!
 //! What the completion does with a packet is [`amtptp_usb_bt::usb::reader::interrupt_packet`];
 //! [`ReaderCalls`] makes the framework calls it asks for.
@@ -9,7 +9,10 @@ use core::sync::atomic::Ordering;
 
 use amtptp_core::hid::pipeline::{Clock, Delivery, DeliveryStep, UpperReads};
 use amtptp_usb_bt::usb::lifecycle::{self, ReaderFailureAction};
-use amtptp_usb_bt::usb::reader::{Packet, ReaderIo, interrupt_packet};
+use amtptp_usb_bt::usb::mode::RecoveryClaim;
+use amtptp_usb_bt::usb::reader::{
+    ModeRetried, Packet, ReaderIo, interrupt_packet, mode_retry_timer,
+};
 use tracelogging as tlg;
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::pipeline::{self, LockedQueue, RequestHandle};
@@ -114,6 +117,34 @@ impl ReaderIo for ReaderCalls<'_> {
             );
         }
     }
+
+    fn stop_mode_retry_timer(&mut self) {
+        let timer = self.context.mode_retry_timer.load(Ordering::Acquire);
+        if timer.is_null() {
+            return;
+        }
+        // SAFETY: the device's timer (created in DeviceAdd); the core stops it only from `D0Exit`,
+        // at PASSIVE_LEVEL and outside the timer's callback, so Wait = TRUE is allowed.
+        let _was_queued = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStop, timer, 1) };
+    }
+
+    fn fail_device(&mut self) {
+        tlg::write_event!(
+            PROVIDER,
+            "ModeRecoveryEscalated",
+            level(Error),
+            keyword(KW_INPUT),
+            u32("ModeRecoveries", &self.context.state.mode_recoveries())
+        );
+        // SAFETY: the parent device of this context is live; IRQL <= DISPATCH_LEVEL.
+        unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfDeviceSetFailed,
+                self.context.device(),
+                _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
+            );
+        }
+    }
 }
 
 /// `EvtUsbTargetPipeReadComplete` of the continuous reader. IRQL <= `DISPATCH_LEVEL`, non-paged.
@@ -156,7 +187,16 @@ pub(crate) unsafe extern "C" fn evt_usb_interrupt_pipe_read_complete(
     // SAFETY: the context of the live device whose reader completed; IRQL <= DISPATCH_LEVEL.
     let mut io = unsafe { ReaderCalls::new(context) };
     match interrupt_packet(&mut io, &context.state, packet) {
-        Packet::RecoveryQueued | Packet::RecoveryPending | Packet::ModeOff => {}
+        Packet::RecoveryQueued => {
+            tlg::write_event!(
+                PROVIDER,
+                "ModeRecoveryQueued",
+                level(Informational),
+                keyword(KW_INPUT),
+                u32("ModeRecoveries", &context.state.mode_recoveries())
+            );
+        }
+        Packet::RecoveryPending | Packet::RecoveryExhausted | Packet::ModeOff => {}
         Packet::Malformed => trace_malformed(num_bytes_transferred),
         Packet::NoParkedRead => {
             tlg::write_event!(
@@ -319,4 +359,31 @@ pub(crate) unsafe extern "C" fn evt_reader_watchdog(timer: WDFTIMER) {
             _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
         );
     }
+}
+
+/// The mode-retry timer (not in C, KM-X9), `MODE_RETRY_DUE_TIME` after a switch to raw frames
+/// failed, at `DISPATCH_LEVEL`: queues a mode recovery while the switch is still owed
+/// ([`mode_retry_timer`]).
+pub(crate) unsafe extern "C" fn evt_mode_retry_timer(timer: WDFTIMER) {
+    // SAFETY: DeviceAdd created this timer with the WDFDEVICE as its parent.
+    let device = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) };
+    // SAFETY: the parent device is alive while its child timer runs.
+    let Some(context) = (unsafe { DeviceContext::of(device) }) else {
+        return;
+    };
+    // SAFETY: the context of the timer's live parent device; IRQL <= DISPATCH_LEVEL.
+    let mut io = unsafe { ReaderCalls::new(context) };
+    let retried = mode_retry_timer(&mut io, &context.state);
+    tlg::write_event!(
+        PROVIDER,
+        "ModeRetryTimer",
+        level(Informational),
+        keyword(KW_INPUT),
+        bool8("Owed", &(retried != ModeRetried::NotOwed)),
+        bool8(
+            "Queued",
+            &(retried == ModeRetried::Claimed(RecoveryClaim::Queue))
+        ),
+        u32("ModeRecoveries", &context.state.mode_recoveries())
+    );
 }

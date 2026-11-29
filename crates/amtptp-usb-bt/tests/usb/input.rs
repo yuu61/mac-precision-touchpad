@@ -180,7 +180,10 @@ fn replay(case: &Case<'_>, prev_out: Option<&str>, exact_c_matches: &mut usize) 
         }
         Packet::NoParkedRead => assert_eq!(res, "no_request", "{id}"),
         Packet::Delivered { .. } => assert!(completion.is_some(), "{id}"),
-        other @ (Packet::RecoveryPending | Packet::ModeOff | Packet::Malformed) => {
+        other @ (Packet::RecoveryPending
+        | Packet::RecoveryExhausted
+        | Packet::ModeOff
+        | Packet::Malformed) => {
             panic!("{id}: {other:?}")
         }
     }

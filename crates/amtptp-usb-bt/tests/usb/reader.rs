@@ -191,7 +191,8 @@ fn only_a_valid_frame_ends_a_reader_failure() {
     assert!(!lifecycle::reader_watchdog_due(&state));
 }
 
-/// `D0Exit` ends with the parked reads cancelled, after a running mode recovery finished.
+/// `D0Exit` ends with the parked reads cancelled, after a running mode recovery finished and the
+/// mode-retry timer it may have started was stopped.
 #[test]
 fn stopping_the_reader_cancels_the_parked_reads() {
     let (state, _hw) = started();
@@ -203,6 +204,7 @@ fn stopping_the_reader_cancels_the_parked_reads() {
         io.take_calls(),
         [
             "WdfWorkItemFlush",
+            "WdfTimerStop(mode_retry,wait)",
             "WdfIoQueueRetrieveNextRequest=u2",
             "WdfRequestComplete(u2,c0000120,info=0)",
             "WdfIoQueueRetrieveNextRequest=u3",
