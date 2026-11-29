@@ -6,7 +6,7 @@
 //! - `CreateDevice`: PnP/power callbacks `PrepareHardware`, `D0Entry`, `D0Exit` only (nothing else is set: no
 //!   power policy, file object, I/O type or request attributes, so a filter inherits them from the lower
 //!   device object); `WdfDeviceCreate` with the `DEVICE_CONTEXT`; the context's initial state, locks, recovery
-//!   work item and queues. The first failure is returned (WDF deletes the device).
+//!   work item, reader watchdog and queues. The first failure is returned (WDF deletes the device).
 //! - `PrepareHardware` / `D0Entry` / `D0Exit`: the core's sequencing over [`UsbIo`].
 //!
 //! Not present, as in C: `ReleaseHardware`, `SelfManagedIo`*, `SurpriseRemoval`, QueryRemove/Stop, power policy
@@ -18,7 +18,7 @@ use core::sync::atomic::Ordering;
 use tracelogging as tlg;
 use wdf_support::init::{
     object_attributes_init, object_attributes_init_context_type, pnppower_event_callbacks_init,
-    workitem_config_init,
+    timer_config_init, workitem_config_init,
 };
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 use wdk_sys::{
@@ -28,7 +28,7 @@ use wdk_sys::{
 
 use crate::PROVIDER;
 use crate::context::{DEVICE_CONTEXT_TYPE_INFO, DeviceContext, device_get_context};
-use crate::interrupt::ReaderCalls;
+use crate::interrupt::{ReaderCalls, evt_reader_watchdog};
 use crate::queue::queue_initialize;
 use crate::trace::{KW_DRIVER, power_state_name};
 use crate::usb::UsbIo;
@@ -171,6 +171,33 @@ unsafe fn create_device(mut device_init: PWDFDEVICE_INIT) -> NTSTATUS {
     }
     context.mode_recovery.store(item, Ordering::Release);
 
+    // Not in C: the reader watchdog, a one-shot timer at DISPATCH_LEVEL (parent: the device).
+    let mut config = timer_config_init(Some(evt_reader_watchdog));
+    config.AutomaticSerialization = 0;
+    let mut attributes = object_attributes_init();
+    attributes.ParentObject = device.cast();
+    let mut timer = core::ptr::null_mut();
+    // SAFETY: parent device is live, callback and output storage are initialized.
+    let status = unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfTimerCreate,
+            &raw mut config,
+            &raw mut attributes,
+            &raw mut timer
+        )
+    };
+    if !NT_SUCCESS(status) {
+        tlg::write_event!(
+            PROVIDER,
+            "WdfTimerCreateFailed",
+            level(Error),
+            keyword(KW_DRIVER),
+            win_ntstatus("Status", &status)
+        );
+        return status;
+    }
+    context.reader_watchdog.store(timer, Ordering::Release);
+
     // SAFETY: live device whose context was initialized above; PASSIVE_LEVEL.
     unsafe { queue_initialize(device, context) }
 }
@@ -302,6 +329,13 @@ unsafe extern "C" fn evt_device_d0_exit(
     // The reader is stopped: wait for a running mode recovery, then cancel the parked reads.
     // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL, no mode lock held.
     let _drained = reader_stopped(&mut unsafe { ReaderCalls::new(context) });
+    // No reader failure starts the watchdog any more: stop it, and wait for a running callback.
+    let watchdog = context.reader_watchdog.load(Ordering::Acquire);
+    if !watchdog.is_null() {
+        // SAFETY: the device's timer (created in DeviceAdd); Wait = TRUE at PASSIVE_LEVEL, outside
+        // the timer's callback.
+        let _was_queued = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStop, watchdog, 1) };
+    }
     let mode_switch_status = outcome.mode_switch_status;
     if !NT_SUCCESS(mode_switch_status) {
         tlg::write_event!(

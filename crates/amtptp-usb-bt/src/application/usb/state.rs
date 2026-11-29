@@ -308,6 +308,11 @@ impl DeviceState {
         self.reader_failures.store(0, RELAXED);
     }
 
+    /// The continuous-reader failures since `D0Entry` or the last valid packet.
+    pub fn reader_failures(&self) -> u32 {
+        self.reader_failures.load(RELAXED)
+    }
+
     /// Increments and returns the consecutive continuous-reader failure count (saturating).
     pub fn note_reader_failure(&self) -> u32 {
         let mut current = self.reader_failures.load(RELAXED);
