@@ -14,6 +14,8 @@
 //!   forwarded or explicitly released exactly once.
 //! - [`sync`]: [`sync::SpinLocked`], a value guarded by a `WDFSPINLOCK`, and [`sync::WaitLock`], a
 //!   `WDFWAITLOCK` for `PASSIVE_LEVEL` sequences.
+//! - [`pipeline`]: the framework calls of the read pipeline (`amtptp_core::hid::pipeline`): parked
+//!   upper reads, driver-created lower reads and their completion routine.
 //! - [`wdm`] (KMDF only): `WdfRequestWdmGetIrp`, `IoGetCurrentIrpStackLocation`,
 //!   `Irp->UserBuffer`, `Type3InputBuffer`.
 //! - [`ntstatus`]: the NTSTATUS values the C drivers use, re-exported from
@@ -45,6 +47,7 @@ pub mod handle;
 pub mod hid;
 pub mod init;
 pub mod ntstatus;
+pub mod pipeline;
 pub mod queue;
 pub mod request;
 pub mod sync;
