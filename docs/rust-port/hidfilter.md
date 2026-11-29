@@ -1,9 +1,8 @@
 # AmtPtpHidFilter: Rust port record
 
-The WDF driver now owns request dispatch and power callbacks. The core returns input actions and report bytes. The implementation map below describes the original port.
-
 This file records the port of `src/AmtPtpHidFilter` (KMDF lower filter, Bluetooth Magic Trackpad 2) to Rust:
 
+* `crates/amtptp-usb-bt/src/interface/bluetooth/io`: the callbacks without the framework: what each one decides, and the order of its framework calls.
 * `crates/amtptp-usb-bt/src/interface/bluetooth`: Bluetooth read classification and HID entry points.
 * `crates/amtptp-usb-bt/src/application/bluetooth.rs`: device state, power transitions and read recovery.
 * `crates/amtptp-usb-bt/src/infrastructure/magic_trackpad.rs`: Magic Trackpad 2 transport layouts and packet decoding.
@@ -22,10 +21,10 @@ Bug IDs are those of the porting spec ([`specs/hidfilter.md`](specs/hidfilter.md
 
 ## How the core is used
 
-* The core owns the C call **sequences**: dispatcher, read pipeline, PnP/power callbacks, mode switch, the data source's open and close, and AddDevice. They are the driver modules `io/{dispatch,pipeline,pnp}.rs` and `device/add.rs`.
-* Their framework calls are inherent methods of two glue types, `Filter` (`io.rs` and its submodules) and `AddDevice` (`device.rs`); each method is one WDF or kernel call. (The detour's calls went with the detour.)
-* The host tests compile those modules with `#[path]` against `Mock`, which has the same methods and records them in the oracle's stub model (fixtures README section 5). They compare the recorded call sequence with the C `ev` strings, record by record.
-* The glue turns each WDF callback into one call of the core. The crate-level rustdoc has the table of callbacks and core functions.
+* The crate owns the call **sequences**: dispatcher, read pipeline, PnP/power callbacks, mode switch, the data source's open and close, and AddDevice (`amtptp_usb_bt::bluetooth::io`). The lower reads go through the read pipeline shared with the SPI and USB drivers (`amtptp_core::hid::pipeline`).
+* Their framework calls are trait methods, one WDF or kernel call each: `FilterIo`, `UpperRequests` and `DeviceAdd` (`bluetooth::io`), and the pipeline's `UpperReads`, `LowerReads`, `LockedIo` and `LockedReads`. The glue implements them with `Filter` (`io.rs`, `io/upper.rs`) and `AddDevice` (`device.rs`); the calls allowed under the pipeline lock are `wdf_support::pipeline::LockedQueue`, which has none that sends, cancels or completes a request. (The detour's calls went with the detour.)
+* The host tests implement the same traits with the recording framework model (`crates/amtptp-core/tests/support/framework.rs`, extended in `tests/bluetooth/model.rs`), so they run the driver's own callbacks. The model panics when a rule of the framework is broken (a request completed twice or while parked, a read deleted while pending, a cancel without a reference). The replays compare the model's calls, in order, with the C `ev` strings, translated for three deliberate differences (`tests/bluetooth/common/calls.rs`): the mode switch is one `SET_FEATURE` to the data source, a lower read is a read of it, and the calls only the port makes are left out.
+* The glue turns each WDF callback into one call of the crate.
 * The device state shared by the callbacks is `DeviceState`, which holds atomics with relaxed ordering.
 
 The driver has **no device table** and sends **no USB or SPI bytes**. Its only lower requests go to the data source (`Col03`, opened as a remote I/O target):
@@ -45,7 +44,7 @@ The port reads the trackpad as an ordinary HID client instead:
 * `AmtPtpBthFilter` (below `HidBth`) appends a vendor collection with input `0x31` and feature `0xF1` to the SDP descriptor and pads each `0x31` report to its declared length (140 bytes, the real length in the last byte); a mouse report becomes a *mode-lost marker*. HIDCLASS then exposes the collection as `Col03`, a sibling of `Col01`. Details in [bthfilter.md](bthfilter.md); the format is `amtptp_usb_bt::bluetooth::bth`.
 * `source.rs` (glue) registers for `GUID_DEVINTERFACE_HID` arrivals in `SelfManagedIoInit`, opens the matching `Col03` link from a work item (read/write, shared; never from the notification callback), checks that its parent device node is this collection's parent, reads its strings and calls the core's `source_opened`. Query-remove calls `source_closed` and closes the target (so the Bluetooth device can be disabled or updated); a cancelled removal reopens it; a completed one closes it; `SelfManagedIoCleanup` unregisters, closes, and waits for the recovery timer and work item. The target object is created once (parent = the device) and never deleted by the driver: each arrival reopens it by name, and the framework deletes it with the device. The timer and the work item read the published target without a lock, so one that read it just before a removal sends to a closed target (the request fails) rather than to a deleted one (bugcheck). A lower read reads the target once; a format that fails because the source closed meanwhile drops the read instead of calling `WdfDeviceSetFailed`.
 * The core: `SelfManagedIoInit` sets the static identity and configures only if the source is already open; `source_opened` configures the device like the recovery timer (mode switch, then the backlog of reads); `source_closed` unconfigures it, stops the timer and cancels the reads in flight (their completions are stale). `SelfManagedIoRestart` before the source opened does nothing. `DeviceState.source_open` replaces C's `IsHidIoDetourCompleted` and `HidIoTarget != NULL`.
-* The completion routine un-pads before the core sees the read: a multitouch report keeps its bytes and gets its real length; a marker becomes a one-byte report of the original ID, which the core treats as another report (it sends the mode switch again, HF-B8).
+* The completion undoes the padding before it classifies the read (`io::lower_read_completed`): a multitouch report keeps its bytes and gets its real length; a marker counts as a one-byte report of the original ID, which is another report (the work item sends the mode switch again, HF-B8).
 
 ## Decisions per spec bug
 
@@ -59,8 +58,8 @@ The port reads the trackpad as an ordinary HID client instead:
 | HF-B6 | FIXED (PR #7) | `ptp_hid::scan_time::ScanClock` reports the time since the first report of the session in 100 µs units: the first report is 0 and the 16-bit value wraps every 6.5536 s. Every successful configuration (data source opened, Init/Restart, recovery timer) caches the frequency (`Filter::query_performance_frequency`) and starts a new session. The completion samples `Filter::query_performance_counter`, the return value of `KeQueryPerformanceCounter(NULL)`. |
 | HF-B7 | FIXED (P3) | The completion status is read (`WdfRequestGetStatus`). A failed read is `LowerReadClass::Failed`: the work item re-issues it at once, as C did, until `config::MAX_IMMEDIATE_READ_RETRIES` (8) reads have failed in a row; after that the 3 s recovery timer, while the device is in D0. Any other completion resets the count. C took a failed read with `Information == 0` as an empty read with no limit, so a lower driver that failed every read (Bluetooth link down) made a zero-delay loop. The first version of this fix sent every failed read to the timer. On hardware, with the detour, HidBth failed a read with `STATUS_DEVICE_DATA_ERROR` now and then during normal use (see "Competing reader on Bluetooth" below). Two such failures in a row left no read in flight and froze input for 3 s. With the data source, no read failed in the hardware measurement. |
 | HF-B8 | FIXED (P3) | Byte 0 must be the transport's multitouch report ID (`multitouch_report_id`: USB 0x02, Bluetooth 0x31, as in Linux hid-magicmouse and every C edge packet). Another report is `LowerReadClass::OtherReport`: it is dropped, and the work item sends the mode switch again (if the device is configured, in D0 and its source is open) and issues the next read. C parsed it as fingers when its length was `hdr + 9n`, and otherwise stalled input for 3 s as malformed. The mode switch is new: when the trackpad's power switch restarts it while the HID device stays (no PnP events), it comes back in mouse mode (hardware: 8-byte reports with ID 0x02), and C never switched it back, so the cursor stayed dead until the device was re-added. Once on hardware, a 4-byte packet starting with 0x8C also triggered the switch; it was probably the tail of a report split by the competing reader below. The extra switch is harmless (SUCCESS, 23 ms). |
-| HF-B9 | FIXED (P2) | Retrieve-output or copy failure: `WdfDeviceSetFailed(AttemptRestart)` is still issued. Then the upper request is **completed** with that failure status. C leaks it. |
-| HF-B10 | FIXED (P2, glue) | The glue reads `RequestMemory` from the request context before `complete_lower_read`. The core then deletes the request, then the memory. |
+| HF-B9 | FIXED (P2) | Retrieve-output or copy failure: the upper request is **completed** with that failure status, and the device is not failed. C called `WdfDeviceSetFailed(AttemptRestart)` and leaked the request. The contacts the host last saw are kept, so the next read still gets the liftoff. |
+| HF-B10 | FIXED (P2, glue) | The completion routine (`wdf_support::pipeline`) reads `RequestMemory` from the request context before it calls the crate's `lower_read_completed`, which then deletes the request, then the memory. |
 | HF-B11 | CHANGED (data source) | C: a restart before the detour returned `STATUS_INVALID_STATE_TRANSITION`, but still stamped `LastReportTime` and set `DeviceConfigured` (preserved until the detour was removed). Now a restart before the source opened returns SUCCESS and does nothing; `source_opened` configures the device. |
 | HF-B12 | PRESERVED (P3) for Init/Restart, FIXED (P3) for the timer | A failed mode switch in Init or Restart returns SUCCESS and arms the 2 s timer. The timer no longer issues a lower read after a failed switch; it retries while the device is in D0. |
 | HF-B13 | FIXED (P3) | The mode switch returns `WdfRequestGetStatus` after every synchronous send, so a lower failure behind a TRUE send is a failure. Seen on hardware (Bluetooth): the synchronous send returned TRUE for switches that completed with `STATUS_CANCELLED`, `STATUS_DEVICE_BUSY` and `STATUS_DEVICE_NOT_CONNECTED`. |
@@ -101,14 +100,14 @@ Every record is processed, except the 3 named skips in `lifecycle.txt` and the r
 | `feature.txt` | 1588 | 1588 | 0 | 1068 are exact. The 516 successful SET 0x06 records with byte 1 assert the P3 bit order (Surface bit 0, Button bit 1: the C switches exchanged). Of the 4 `oob=1` records, the two 0x04 ones assert the HF-B23 fix (byte 1 read as 0) and the two 0x06 ones assert that nothing changes (P3). C read a stale `03` there. |
 | `input_bt.txt` | 1653 | 1653 | 0 | See below. |
 | `input_usb.txt` | 1661 | 1661 | 0 | Same as BT; the act counts are 1202 / 209 / 24 / 19 / 8, plus 1 + 1 HF-B9, 55 HF-B29 and 142 HF-B8. 6 records are `ub=int_min_neg`. |
-| `wire.txt` | 65 | 58 | 7 | 16 are exact and 16 fault-injected, each with `WdfRequestGetStatus` after a TRUE mode-switch send (HF-B13). 20 assert a P3 fix derived from the record: 4 TRUE sends with a failed lower status, 12 timer records (gated to D0, no read after a failed switch) and 4 PnP restarts (IDs kept, so they equal the matching resume plus both selective-reporting switches on). Data source: the 5 Bluetooth start records run as init + `source_opened` and expect the C sequence without the detour and the attribute query (version 0); the 7 starts of other identities are counted as removed (the identity is static); `restart-without-detour` does nothing. `lower_reads_pending` is checked cumulatively per configuration. `tests/power.rs` covers the stop/resume sequences the C oracle got wrong and the data source's open/close. |
+| `wire.txt` | 65 | 58 | 7 | C's mode switch (up to six calls) is compared as the port's one `SET_FEATURE`; the record's report ID, length and bytes are checked against it. 16 are exact and 4 fault-injected (`send_false`). 12 inject a fault in a step the port does not have (`req_create`, `mem_prealloc`, `format`, `irp_null`) as the status of its one request, which then fails the same way. 20 assert a P3 fix derived from the record: 4 TRUE sends with a failed lower status, 12 timer records (gated to D0, no read after a failed switch) and 4 PnP restarts (IDs kept, so they equal the matching resume plus both selective-reporting switches on). Data source: the 5 Bluetooth start records run as init + `source_opened` and expect the C sequence without the detour and the attribute query (version 0); the 7 starts of other identities are counted as removed (the identity is static); `restart-without-detour` does nothing. `lower_reads_pending` is checked cumulatively per configuration. `tests/power.rs` covers the stop/resume sequences the C oracle got wrong and the data source's open/close. |
 | `lifecycle.txt` | 53 | 37 | 16 | See below. |
 
 `descriptors.txt`:
 
 * 3 static records. 49 keys are checked against the port. 41 keys are not mirrored: 35 describe private C layout (the `DEVICE_CONTEXT`, `WORKER_REQUEST_CONTEXT` and `QUEUE_CONTEXT` offsets and sizes, `sizeof(BCM5974_PARAM)`, and 5 `HIDCLASS_DRIVER_EXTENSION` members), and 6 the removed detour's structures and major-function indexes.
 * 58 records have a result decided by the driver.
-* 38 records have a status decided by KMDF. That status is `0xC0000023`, from the stub model, which the test mock implements.
+* 38 records have a status decided by KMDF. That status is `0xC0000023`, from the stub model, which the recording model implements.
 
 `input_bt.txt`:
 
@@ -122,7 +121,8 @@ Every record is processed, except the 3 named skips in `lifecycle.txt` and the r
 `lifecycle.txt`:
 
 * 37 records are processed:
-  * 12 are exact;
+  * 11 are exact;
+  * 1 (`issue-read-send-fails`) has its calls in another order: the pipeline deletes the unsent read and its memory on its own path, and the timer starts after them (C: before);
   * 3 assert P3 fixes: `prepare-hardware-after-start` keeps the IDs (HF-B30), and `workitem-run-unconfigured` and `timer-without-detour` do nothing;
   * 11 `SelfManagedIoInit` records (C: the detour variants and the attribute-query failure) assert the new start: SUCCESS, no I/O, the static identity, the device waiting for the source;
   * 2 `GET_STRING` records assert the answer from the source's strings (none yet: `STATUS_INVALID_DEVICE_STATE`);
@@ -140,22 +140,23 @@ Cases excluded by the fixture harness itself (README section 6) are covered as f
 
 ## Driver crate (`drivers/interface/bluetooth/hid`, KMDF 1.31)
 
-The glue makes every WDF and kernel call of the C driver that the oracle records, with the C arguments, and nothing else.
-Pure accessors have no effect and are not recorded (fixtures README section 1). They differ from C in two places:
+The glue makes the WDF and kernel calls the crate asks for, one per trait method. Pure accessors have no effect and are not recorded (fixtures README section 1). Apart from the data source (above), they differ from C in these places:
 
-* The lower-read completion calls `WdfMemoryGetBuffer` only on the report path, after `WdfIoQueueRetrieveNextRequest` and `KeQueryPerformanceCounter`. It passes `RequestMemory`, which is the same WDFMEMORY as `Params->Parameters.Ioctl.Output.Buffer`, and a non-NULL size pointer. C calls it at entry, on every completion, with NULL (Input.c:151).
+* The lower-read completion routine is the shared one of `wdf_support::pipeline`. It calls `WdfMemoryGetBuffer` on `RequestMemory` (the same WDFMEMORY as `Params->Parameters.Ioctl.Output.Buffer`) with a non-NULL size pointer, on every completion; C calls it at entry with NULL (Input.c:151).
 * GET/SET_FEATURE take `OutputBufferLength`/`InputBufferLength` from the `EvtIoInternalDeviceControl` arguments instead of calling `WdfRequestGetParameters` (Hid.c:192-194, 279-281). Both read the same IRP stack-location fields.
+* A lower read whose send failed is deleted before the 3 s timer starts (C: after).
 
-`WdfRequestRetrieveOutputBuffer` (attributes) is called with `Length = NULL`, so the glue hands the core exactly `minimum_length` (32) bytes; the core writes only within them (the host mock hands it the whole output buffer, which the trait allows: "at least `minimum_length`").
+`WdfRequestRetrieveOutputBuffer` (attributes) is called with `Length = NULL`, so the glue hands the crate exactly `minimum_length` (32) bytes; the crate writes only within them (the recording model hands it the whole output buffer, which the trait allows: "at least `minimum_length`").
 
-The core decides which call happens, and when. Each WDF callback is one call into the core.
+The crate decides which call happens, and when. Each WDF callback is one call into the crate.
 
 | Module | C origin | Contents |
 |---|---|---|
 | `lib.rs` | `Driver.c` | `DriverEntry` (`INIT`), the driver-object cleanup callback (`PAGE`), the TraceLogging provider |
-| `device.rs` | `Driver.c`, `Device.c`, `Queue.c:10-54`, `Input.c:30-37` | `evt_device_add` (`PAGE`) with `AddDevice` (one WDF call per method); the PnP/power, timer and work-item callbacks |
+| `device.rs` | `Driver.c`, `Device.c`, `Queue.c:10-54`, `Input.c:30-37` | `evt_device_add` (`PAGE`) with `AddDevice` (`DeviceAdd`: one WDF call per method, no spin lock taken); the PnP/power, timer and work-item callbacks |
 | `queue.rs` | `Queue.c:56-129` | `EvtIoInternalDeviceControl` and the no-op `EvtIoStop` |
-| `io.rs` | `Input.c`, `Hid.c`, the WDF calls of `Device.c` | `Filter` (one WDF/kernel call per method); the lower-read completion routine |
+| `io.rs`, `io/upper.rs` | `Input.c`, `Hid.c`, the WDF calls of `Device.c` | `Filter`: `FilterIo`, `UpperRequests` and the pipeline traits (one WDF/kernel call per method) |
+| `io/completion.rs` | `Input.c:119-253` | the lower reads' owner (`LowerReadOwner`), which runs the crate's completion and traces its outcome |
 | `source.rs` | (not in C; replaces `Detour.c`, `include/Hac.h`) | the data source: interface notification, opening `Col03` from a work item, the parent check, the strings, the remote target's removal callbacks |
 | `context.rs` | `include/Device.h`, `include/Queue.h` | `DEVICE_CONTEXT`, `QUEUE_CONTEXT` and `WORKER_REQUEST_CONTEXT`, registered under the C names for `!wdfkd` |
 
@@ -165,17 +166,21 @@ The core decides which call happens, and when. Each WDF callback is one call int
 |---|---|
 | `DriverEntry` | `lib.rs::driver_entry` |
 | `PtpFilterEvtDriverContextCleanup` | `lib.rs::evt_driver_context_cleanup` |
-| `PtpFilterEvtDeviceAdd`, `PtpFilterCreateDevice`, `PtpFilterIoQueueInitialize` | `device.rs::evt_device_add`, then `core::add_device` with `device.rs::AddDevice` |
-| `PtpFilterPrepareHardware`, `D0Entry`, `D0Exit` | `device.rs::evt_device_{prepare_hardware,d0_entry,d0_exit}`, then `core::{prepare_hardware,d0_entry,d0_exit}` |
-| `PtpFilterSelfManagedIoInit` / `Restart` | `device.rs::evt_device_self_managed_io_{init,restart}`, then the core functions of the same name |
-| `PtpFilterDetourWindowsHIDStack` | removed; `source.rs` and `core::{source_opened, source_closed}` replace it |
-| `PtpFilterConfigureMultiTouch` | `core::configure_multitouch`, with the mode-switch methods of `io.rs` |
-| `PtpFilterRecoveryTimerCallback` | `device.rs::evt_recovery_timer`, then `core::recovery_timer_callback` |
-| `PtpFilterWorkItemCallback` | `device.rs::evt_recovery_work_item`, then `core::work_item_callback` |
-| `FilterEvtIoIntDeviceControl` and the `Hid.c` handlers | `queue.rs::evt_io_internal_device_control`, then `core::dispatch_internal_ioctl` |
+`io::` is `amtptp_usb_bt::bluetooth::io`.
+
+| C | Rust |
+|---|---|
+| `PtpFilterEvtDeviceAdd`, `PtpFilterCreateDevice`, `PtpFilterIoQueueInitialize` | `device.rs::evt_device_add`, then `io::add_device` with `device.rs::AddDevice` |
+| `PtpFilterPrepareHardware`, `D0Entry`, `D0Exit` | `device.rs::evt_device_{prepare_hardware,d0_entry,d0_exit}`, then `io::{prepare_hardware,d0_entry,d0_exit}` |
+| `PtpFilterSelfManagedIoInit` / `Restart` | `device.rs::evt_device_self_managed_io_{init,restart}`, then the `io` functions of the same name |
+| `PtpFilterDetourWindowsHIDStack` | removed; `source.rs` and `io::{source_opened, source_closed}` replace it |
+| `PtpFilterConfigureMultiTouch` | `io::configure_multitouch`, with `FilterIo::send_mode_switch` |
+| `PtpFilterRecoveryTimerCallback` | `device.rs::evt_recovery_timer`, then `io::recovery_timer` |
+| `PtpFilterWorkItemCallback` | `device.rs::evt_recovery_work_item`, then `io::recovery_work_item` |
+| `FilterEvtIoIntDeviceControl` and the `Hid.c` handlers | `queue.rs::evt_io_internal_device_control`, then `io::dispatch_internal_ioctl` |
 | `FilterEvtIoStop` | `queue.rs::evt_io_stop` (empty, registered as in C) |
-| `PtpFilterInputProcessRequest`, `PtpFilterInputIssueTransportRequest` | inside `core::dispatch_internal_ioctl`; `core::issue_lower_read` |
-| `PtpFilterInputRequestCompletionCallback` | `io.rs::evt_lower_read_completion`, then `core::complete_lower_read` |
+| `PtpFilterInputProcessRequest`, `PtpFilterInputIssueTransportRequest` | `io::read_report`; `io::issue_lower_read` (on `amtptp_core::hid::pipeline::issue_lower_read`) |
+| `PtpFilterInputRequestCompletionCallback` | the completion routine of `wdf_support::pipeline`, then `io/completion.rs` (`LowerReadOwner`), then `io::lower_read_completed` |
 | `PtpFilterDiagnostics*` | dropped; the three dead routines are never called. Trace names come from `ptp_hid::ioctl::ioctl_name`. |
 
 ### Configuration, unchanged from C
@@ -187,9 +192,8 @@ The core decides which call happens, and when. Each WDF callback is one call int
 * The work item's parent is the device.
 * The default queue is parallel, with `PowerManaged = WdfUseDefault` (not power-managed on a filter). It has `EvtIoInternalDeviceControl` and an empty `EvtIoStop`.
 * `HidReadQueue` is manual, with `PowerManaged = WdfFalse` and no attributes.
-* Lower read: `WdfRequestCreate` with `WORKER_REQUEST_CONTEXT` and parent = device, `WdfMemoryCreateFromLookaside`, `WdfIoTargetFormatRequestForInternalIoctl(READ_REPORT, out = memory)`, a completion routine whose context is the request context, and an asynchronous `WdfRequestSend` with NULL options.
-* Mode switch: `WdfRequestCreate(WDF_NO_OBJECT_ATTRIBUTES)` for the source, then `WdfMemoryCreatePreallocated` (parent = request) over the report the packet carries (`XferBuffer::report_mut`: `F1 02 01`), then `WdfIoTargetFormatRequestForIoctl(IOCTL_HID_SET_FEATURE)` with input = memory, then `WdfRequestSend(SYNCHRONOUS)` with `wdf_support::init::SYNC_IO_TIMEOUT` (C: no timeout), then `WdfObjectDelete`. C formatted the minidriver IOCTL over the whole 32-byte packet and set `Irp->UserBuffer`.
-* Lower read: as C, but `WdfIoTargetFormatRequestForRead` for the source, the first 140 bytes of the lookaside buffer.
+* Lower read: `WdfRequestCreate` with `WORKER_REQUEST_CONTEXT` and parent = device, `WdfMemoryCreateFromLookaside`, `WdfIoTargetFormatRequestForRead` for the source (the first 140 bytes of the lookaside buffer; C: `WdfIoTargetFormatRequestForInternalIoctl(READ_REPORT, out = memory)` for the PDO), a completion routine whose context is the request context, and an asynchronous `WdfRequestSend` with NULL options. The read is registered in the read tracker under the pipeline lock before the send, and the result of the send is recorded under it again (`amtptp_core::hid::pipeline::issue_lower_read`).
+* Mode switch: `WdfIoTargetSendIoctlSynchronously(IOCTL_HID_SET_FEATURE)` to the source, input = a memory descriptor over the report (`F1 02 01`), with `wdf_support::init::SYNC_IO_TIMEOUT` (C: no timeout). C built a request for the PDO (`WdfRequestCreate`, `WdfMemoryCreatePreallocated` over a 32-byte `HID_XFER_PACKET`, the minidriver IOCTL, `Irp->UserBuffer`, `WdfRequestSend`, `WdfObjectDelete`).
 * No attribute query (C: `WdfIoTargetSendInternalIoctlSynchronously(GET_DEVICE_ATTRIBUTES)` to the PDO).
 * GET_STRING: answered from the strings read when the source opened (C: forwarded to the PDO with send-and-forget).
 * Feature IOCTLs read `WdfRequestWdmGetIrp(Request)->UserBuffer` (a NULL IRP is treated as a NULL `UserBuffer`; see Driver-side P2 fixes).
@@ -209,13 +213,13 @@ The core decides which call happens, and when. Each WDF callback is one call int
 | NULL `reportBuffer` in a feature packet (no spec ID) | C writes or reads through it. | It becomes an empty slice. GET 0x07/0x08 then returns `STATUS_INVALID_BUFFER_SIZE`. SET 0x04/0x06 reads byte 1 as 0 and returns `STATUS_SUCCESS`, as in HF-B23. |
 | NULL IRP for a feature request (no spec ID, defensive, unreachable) | `WdfRequestWdmGetIrp(Request)->UserBuffer` (Hid.c:200, Hid.c:287) dereferences the returned IRP without checking it, so a NULL IRP would be a NULL dereference. | `wdf_support::wdm::request_user_buffer` returns NULL when there is no IRP. GET/SET_FEATURE then treat it as a NULL `UserBuffer` and complete with `STATUS_INVALID_DEVICE_REQUEST`, after the same 16-byte length check. A request presented to `EvtIoInternalDeviceControl` always carries its IRP, so this cannot happen. |
 | Alignment | The `UCHAR[32]` mode-switch buffer is not guaranteed to be 8-aligned. | `XferBuffer` is `align(8)`. The attribute query uses a real `HID_DEVICE_ATTRIBUTES` local, not the core's `[u8; 32]`. `HID_XFER_PACKET` fields are read with `read_unaligned`. |
-| NULL handles to WDF (defensive, unreachable) | HF-B25: a NULL `HidIoTarget` is sent to WDF, which bugchecks (the port's target is the data source's; it is NULL while the source is closed). The lower-read completion dereferences the `WdfMemoryGetBuffer` result without a check (Input.c:151, 202-203, 221). | Every glue method that needs `HidIoTarget` checks it. A NULL target gives `STATUS_INVALID_DEVICE_STATE`, or "not sent", and nothing reaches WDF. The core never gets there: it checks `io_target_set` first. `WdfRequestRetrieveOutputBuffer` succeeding with a NULL buffer gives `STATUS_INVALID_DEVICE_REQUEST` instead of a write through NULL. A NULL `WdfMemoryGetBuffer` result in the lower-read completion (`io.rs::lower_read_buffer`) becomes an empty slice. Every finger and button byte then reads as 0, and the parked upper read is completed with that report. This is unreachable: a live lookaside WDFMEMORY always has its buffer, because `WdfMemoryCreateFromLookaside` fails otherwise and the read is never sent. |
+| NULL handles to WDF (defensive, unreachable) | HF-B25: a NULL `HidIoTarget` is sent to WDF, which bugchecks (the port's target is the data source's; it is NULL while the source is closed). The lower-read completion dereferences the `WdfMemoryGetBuffer` result without a check (Input.c:151, 202-203, 221). | The glue hands the target out only through `FilterIo::source_target`, which returns `None` for a NULL one: a lower read is then not created, and the mode switch returns `STATUS_INVALID_DEVICE_STATE`; nothing reaches WDF. The crate rarely gets there: it checks `source_open` first. `WdfRequestRetrieveOutputBuffer` succeeding with a NULL buffer gives `STATUS_INVALID_DEVICE_REQUEST` instead of a write through NULL. A NULL `WdfMemoryGetBuffer` result in the lower-read completion routine (`wdf_support::pipeline::memory_buffer`) becomes an empty slice. Every finger and button byte then reads as 0, and the parked upper read is completed with that report. This is unreachable: a live lookaside WDFMEMORY always has its buffer, because `WdfMemoryCreateFromLookaside` fails otherwise and the read is never sent. |
 | HF-B9 (core) | The upper request leaks. | Completed with the failure status. `WdfDeviceSetFailed` is still called. |
 
 Exactly-once completion:
 
-* The core completes, parks or forwards every upper request exactly once. That is the fixture mock's double-completion assertion, checked on every record.
-* The glue's `complete` goes through `wdf_support::request::Request::from_raw(..).complete(status)`.
+* The crate completes or parks every upper request exactly once, and completes none while it holds the pipeline lock. The recording model asserts both on every record.
+* The glue's `complete_upper` goes through `wdf_support::pipeline::complete_upper`, i.e. `wdf_support::request::Request::from_raw(..).complete(status)`.
 * Driver-created requests (lower reads, the mode switch) are deleted, never completed.
 
 ### Preserved driver-side issues (P1/P3)
@@ -254,7 +258,7 @@ The traces used: `logman` with the filter providers, BTHPORT `{8a1f9517-3a8c-4a9
 * Provider `AmtPtpHidFilterTraceProvider`, id `eeb34803-f3ec-4bb1-97ce-b42405d7f3c2` (the C WPP control GUID).
 * Keywords: 0x01 driver, 0x02 device, 0x04 queue, 0x08 HID, 0x10 input. These are the WPP flag bits.
 * Events:
-  * Informational: driver init and cleanup; DeviceAdd with its status; PrepareHardware; D0Entry/D0Exit with the power state; SelfManagedIoInit/Restart with status, IDs, `DeviceConfigured` and `SourceOpen`; SourceOpened, SourceReopened, SourceQueryRemove, SourceRemoved, SourceClosed; MultitouchModeSet (status and milliseconds taken; a TRUE send can still carry a failure, HF-B13); RecoveryTimerStarted (due time) and RecoveryTimerFired; MalformedInput (response length, Input.c:170); GetFeature and SetFeature (report ID and `reportBufferLen`); SetInputMode (`PtpInputOn`) and SelectiveReporting (button and surface bits as the core decodes them, HF-B20) for SET_FEATURE 0x04/0x06; SetFeatureNotSupported (report ID and status). The completion routine classifies the read with `core::classify_lower_read` before calling the core, only to trace it.
+  * Informational: driver init and cleanup; DeviceAdd with its status; PrepareHardware; D0Entry/D0Exit with the power state (D0Exit also with the lower reads cancelled and the parked reads drained); SelfManagedIoInit/Restart with status, IDs, `DeviceConfigured` and `SourceOpen`; SourceOpened, SourceReopened, SourceQueryRemove, SourceRemoved, SourceClosed; MultitouchModeSet (status and milliseconds taken; a TRUE send can still carry a failure, HF-B13); RecoveryTimerStarted (due time) and RecoveryTimerFired; MalformedInput (response length, Input.c:170); GetFeature and SetFeature (report ID and `reportBufferLen`); SetInputMode (`PtpInputOn`) and SelectiveReporting (button and surface bits as the core decodes them, HF-B20) for SET_FEATURE 0x04/0x06; SetFeatureNotSupported (report ID and status). The completion traces what the crate's `lower_read_completed` returns; the events of the steps under the pipeline lock (`InputDroppedNoParkedRead`, and `RetrieveOutputMemoryFailed` / `CopyToOutputMemoryFailed` on the read path) are written once the lock is released.
   * Error: each failed AddDevice step; SourceFailed (step and status of opening the source); the mode-switch send failures; lower-read create/memory/format/send failures; DeviceSetFailed; UnsupportedDeviceInput (VendorID, Input.c:157); InputDroppedNoParkedRead (status, Input.c:178; only from the completion routine, not from the D0Exit drain); RetrieveOutputMemoryFailed and CopyToOutputMemoryFailed (status, Input.c:228/236, also on the descriptor IOCTLs). Together these name the cause of each DeviceSetFailed(AttemptRestart).
-  * Warning: unsupported IOCTLs (code and name); SourceOfAnotherDevice (a `Col03` of another parent); SourceStringFailed.
+  * Warning: unsupported IOCTLs (code and name); SourceOfAnotherDevice (a `Col03` of another parent); SourceStringFailed; NoIoTarget (a lower read or a mode switch found the source's target unpublished: a race with its closing; it replaces the earlier LowerReadNoSource and the error-level NoIoTarget).
   * Verbose: every request completion (handle and status).

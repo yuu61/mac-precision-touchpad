@@ -161,7 +161,7 @@ const POWER_IN_D0: u32 = 2;
 /// One step of the epoch in the upper bits of `DeviceState::power`: every `D0Exit` advances it.
 const POWER_EPOCH_STEP: u32 = 4;
 
-/// Taken by the recovery timer before its mode switch (`recovery_timer_callback`): the power word
+/// Taken by the recovery timer before its mode switch (`bluetooth::io::recovery_timer`): the power word
 /// it saw, which must still hold when it marks the device configured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecoveryTicket {
