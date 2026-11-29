@@ -140,7 +140,12 @@ else {
             continue
         }
 
-        # Test changes only affect their host package.
+        # The recording framework model is compiled into the tests of both host crates.
+        if ($path -like 'crates/amtptp-core/tests/support/*') {
+            Add-All $hostSet @('amtptp-core', 'amtptp-usb-bt')
+            continue
+        }
+        # Other test changes only affect their host package.
         if ($path -like 'crates/amtptp-core/tests/*') {
             [void]$hostSet.Add('amtptp-core')
             continue

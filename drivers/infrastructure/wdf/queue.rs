@@ -1,43 +1,14 @@
-//! Shared manual-queue draining, serialized completion draining, and safe lower-read cancellation.
+//! Serialized completion draining and safe lower-read cancellation, for the drivers that do not use
+//! [`crate::pipeline`] yet.
 
 use core::ptr::{null, null_mut};
 
 use amtptp_core::hid::delivery::{CompletionQueue, EnqueueOutcome};
 use amtptp_core::hid::read_tracker::{MAX_IN_FLIGHT_READS, SuspendedReads};
-use wdk_sys::{NTSTATUS, WDFQUEUE, WDFREQUEST, WDFREQUEST__, call_unsafe_wdf_function_binding};
+use wdk_sys::{WDFREQUEST, WDFREQUEST__, call_unsafe_wdf_function_binding};
 
 use crate::handle::WdfHandle;
-use crate::ntstatus::NT_SUCCESS;
-use crate::request::Request;
 use crate::sync::SpinLocked;
-
-/// Retrieves every request from a manual `WDFQUEUE` and completes it with `status` (`Information = 0`).
-/// Returns the number of completed requests.
-///
-/// # Safety
-/// `queue` must be null or a live manual `WDFQUEUE` whose queued requests are owned by the caller
-/// once retrieved, at IRQL <= `DISPATCH_LEVEL`.
-pub unsafe fn drain_manual_queue(queue: WDFQUEUE, status: NTSTATUS) -> u32 {
-    if queue.is_null() {
-        return 0;
-    }
-    let mut drained: u32 = 0;
-    loop {
-        let mut raw: WDFREQUEST = null_mut();
-        // SAFETY: `queue` is a live manual queue per caller contract; `raw` is writable.
-        let retrieved = unsafe {
-            call_unsafe_wdf_function_binding!(WdfIoQueueRetrieveNextRequest, queue, &raw mut raw)
-        };
-        if !NT_SUCCESS(retrieved) || raw.is_null() {
-            break;
-        }
-        // SAFETY: `WdfIoQueueRetrieveNextRequest` transferred ownership of `raw` to this driver.
-        let request = unsafe { Request::from_raw(raw, status) };
-        request.complete(status);
-        drained = drained.wrapping_add(1);
-    }
-    drained
-}
 
 /// Adds one object reference to `request` while holding the tracker spinlock so the handle stays
 /// valid until [`cancel_and_dereference_read`] runs outside the spinlock.

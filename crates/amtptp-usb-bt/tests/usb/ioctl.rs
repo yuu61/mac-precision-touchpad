@@ -4,18 +4,16 @@
 use super::common;
 use amtptp_core::hid::ioctl::IOCTL_HID_GET_STRING;
 
-use std::collections::VecDeque;
-
 use super::fake::FakeHw;
-use amtptp_core::domain::ContactTracker;
+use super::model::framework::Upper;
+use super::model::{Usb, UsbFramework, completion, with_parked_reads};
+use amtptp_core::hid::pipeline::park_upper_read;
 use amtptp_usb_bt::usb::feature::{GetFeaturePacket, SetFeaturePacket, get_feature, set_feature};
-use amtptp_usb_bt::usb::hid::{
-    InternalIoctl, not_supported, read_report_forward_failed, route_internal_ioctl,
-};
-use amtptp_usb_bt::usb::input::{PacketAction, complete_read_report, process_packet};
+use amtptp_usb_bt::usb::hid::{InternalIoctl, not_supported, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle::{
     self, IoStopAction, MAX_READER_RESTARTS, ReaderFailureAction, io_stop, on_readers_failed,
 };
+use amtptp_usb_bt::usb::reader::interrupt_packet;
 use amtptp_usb_bt::usb::state::DeviceState;
 use amtptp_usb_bt::usb::status::Completion;
 use common::{Record, Tally, hex, kv, load, num, replay_descriptor_ioctl, status, to_hex};
@@ -38,27 +36,42 @@ fn replay_route(r: &Record) -> &'static str {
             assert_eq!(bucket, "ioctl/driver", "{id}");
             "route/descriptor"
         }
-        InternalIoctl::ReadReport => match r.get("inject") {
-            // WdfRequestForwardToIoQueue succeeded: pending, not completed, one more queued request.
-            None => {
+        InternalIoctl::ReadReport => {
+            // The dispatcher parks the read (`park_upper_read`), with the record's injected status
+            // for `WdfRequestForwardToIoQueue`.
+            let outlen = r.get("outlen").map_or(0, |n| num(n) as usize);
+            let mut io = Usb::new(UsbFramework::default());
+            let upper = io.new_upper(vec![0xcc; outlen]);
+            let inject = r.get("inject");
+            io.faults.park =
+                inject.map(|i| status(i.strip_prefix("fwd_to_queue:").expect("inject")));
+            let parked = park_upper_read(&mut io, upper);
+            assert_eq!(
+                io.fw.parked.len(),
+                num(r.req("qdepth_after")) as usize,
+                "{id}"
+            );
+            if inject.is_none() {
+                // Pending, not completed, one more queued request; its buffer untouched.
+                assert!(parked, "{id}");
                 assert_eq!(r.req("completed"), "0", "{id}");
                 assert_eq!(r.req("qdepth_before"), "0", "{id}");
-                assert_eq!(r.req("qdepth_after"), "1", "{id}");
-                let outlen = num(r.req("outlen")) as usize;
-                let prefill = hex(r.req("prefill"))[0];
-                assert_eq!(hex(r.req("out")), vec![prefill; outlen], "{id}: untouched");
+                assert_eq!(completion(&io, upper), None, "{id}");
+                assert_eq!(
+                    hex(r.req("out")),
+                    io.fw.uppers[&upper].output,
+                    "{id}: untouched"
+                );
                 assert_eq!(r.req("ops"), "fwd_to_queue:queue=1", "{id}");
                 "route/read_report_pended"
-            }
-            // The forward failed with an injected (framework) status: completed with it.
-            Some(inject) => {
-                let st = status(inject.strip_prefix("fwd_to_queue:").expect("inject"));
+            } else {
+                // The forward failed with the framework's status: completed with it.
+                assert!(!parked, "{id}");
                 assert_eq!(r.req("completed"), "1", "{id}");
-                assert_eq!(read_report_forward_failed(st), completion_of(r), "{id}");
-                assert_eq!(r.req("qdepth_after"), "0", "{id}");
+                assert_eq!(completion(&io, upper), Some(completion_of(r)), "{id}");
                 "route/read_report_forward_failed"
             }
-        },
+        }
         route @ (InternalIoctl::GetFeature | InternalIoctl::SetFeature) => {
             // A valid HID_XFER_PACKET with report id 0x55 (README "route").
             let report_id = num(r.req("xfer_report_id")) as u8;
@@ -126,9 +139,8 @@ fn replay_route(r: &Record) -> &'static str {
 /// 0x027a (the outputs use x.min -6243 / y.max 7685).
 struct Fifo {
     state: DeviceState,
-    contacts: ContactTracker,
-    reqs: Vec<(Vec<u8>, Option<Completion>)>,
-    queue: VecDeque<usize>,
+    io: Usb,
+    reqs: Vec<Upper>,
 }
 
 impl Fifo {
@@ -138,29 +150,26 @@ impl Fifo {
         let mut hw = FakeHw::new(0x027a);
         assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
         assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-        Self {
-            state,
-            contacts: ContactTracker::new(),
-            reqs: vec![(vec![0xcc; 50], None); 3],
-            queue: (0..3).collect(),
-        }
+        let (io, reqs) = with_parked_reads(vec![vec![0xcc; 50]; 3]);
+        Self { state, io, reqs }
     }
 
     fn deliver(&mut self, packet: &[u8]) {
-        if let PacketAction::Deliver(result) =
-            process_packet(&self.state, &mut self.contacts, packet, 10_000_000)
-            && let Some(i) = self.queue.pop_front()
-        {
-            let (buf, done) = &mut self.reqs[i];
-            *done = Some(complete_read_report(&result, Ok(&mut **buf)));
-        }
+        let _outcome = interrupt_packet(&mut self.io, &self.state, packet);
     }
 
     fn check(&self, r: &Record) {
         let id = r.id();
-        for (i, (buf, done)) in self.reqs.iter().enumerate() {
+        for (i, upper) in self.reqs.iter().enumerate() {
             let req = kv(r.req(&format!("req{}", i + 1)));
-            if let Some(c) = done {
+            let buf = &self.io.fw.uppers[upper].output;
+            assert_eq!(
+                self.io.fw.parked.contains(upper),
+                req["queued"] == "1",
+                "{id} req{}",
+                i + 1
+            );
+            if let Some(c) = completion(&self.io, *upper) {
                 assert_eq!(req["completed"], "1", "{id} req{}", i + 1);
                 assert_eq!(status(&req["status"]), c.status, "{id}");
                 assert_eq!(num(&req["info"]) as usize, c.information, "{id}");

@@ -13,12 +13,14 @@ use core::ptr;
 use core::slice;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
+use amtptp_core::hid::pipeline::park_upper_read;
 use amtptp_usb_bt::usb::feature::{self, GetFeaturePacket, HID_XFER_PACKET_LEN, SetFeaturePacket};
 use amtptp_usb_bt::usb::hid::{self, HID_DEVICE_ATTRIBUTES_LEN, InternalIoctl};
 use amtptp_usb_bt::usb::lifecycle::IoStopAction;
 use amtptp_usb_bt::usb::output::OutputMemory;
 use amtptp_usb_bt::usb::status::{Completion, NtStatus};
 use tracelogging as tlg;
+use wdf_support::handle::WdfHandle;
 use wdf_support::hid as wdf_hid;
 use wdf_support::init::{io_queue_config_init, object_attributes_init};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_NOT_SUPPORTED};
@@ -30,7 +32,8 @@ use wdk_sys::{
 };
 
 use crate::PROVIDER;
-use crate::context::{DeviceContext, ParkedRead};
+use crate::context::DeviceContext;
+use crate::interrupt::ReaderCalls;
 use crate::trace::KW_QUEUE;
 use crate::usb::UsbIo;
 
@@ -155,15 +158,6 @@ pub(crate) fn retrieve_output_memory(
 ) -> Result<RequestOutputMemory<'_>, NtStatus> {
     // SAFETY: the borrowed request is owned and stays live for the memory object's lifetime.
     unsafe { output_memory_of(request.as_raw()) }
-}
-
-/// [`retrieve_output_memory`] of a parked read held as a raw handle (under the pipeline lock).
-pub(crate) fn retrieve_parked_output_memory(
-    request: &ParkedRead,
-) -> Result<RequestOutputMemory<'_>, NtStatus> {
-    // SAFETY: a parked read taken from `InputQueue` is owned by the driver until it is completed
-    // outside the lock, after the memory object's last use (it borrows the handle).
-    unsafe { output_memory_of(request.get()) }
 }
 
 /// # Safety
@@ -422,7 +416,10 @@ unsafe extern "C" fn evt_io_internal_device_control(
             forward_to_device_queue(request, context.passive_queue());
         }
         InternalIoctl::ReadReport => {
-            forward_to_device_queue(request, context.input_queue());
+            // SAFETY: `context` belongs to the request's live device; IRQL <= DISPATCH_LEVEL.
+            let mut io = unsafe { ReaderCalls::new(context) };
+            // The core parks the read or completes it: the guard gives it up here.
+            let _parked = park_upper_read(&mut io, WdfHandle::new(request.into_raw()));
         }
         InternalIoctl::GetFeature => {
             // AmtPtpReportFeatures (Hid.c:287-418).
@@ -450,8 +447,7 @@ unsafe extern "C" fn evt_io_internal_device_control(
     }
 }
 
-/// Forwards `request` to one of the device's auxiliary queues (`InputQueue` or `PassiveQueue`),
-/// completing it on error.
+/// Forwards `request` to the device's `PassiveQueue`, completing it on error.
 fn forward_to_device_queue(request: Request, target_queue: WDFQUEUE) {
     if target_queue.is_null() {
         complete(request, Completion::status(STATUS_INVALID_DEVICE_STATE));

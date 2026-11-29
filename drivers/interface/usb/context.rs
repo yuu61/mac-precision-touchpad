@@ -18,29 +18,24 @@
 
 use amtptp_usb_bt::usb::wellspring::WELLSPRING_DATA_LEN;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
-use amtptp_core::hid::delivery::CompletionQueue;
-use amtptp_usb_bt::usb::input::ContactTracker;
+use amtptp_core::hid::pipeline::Delivery;
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::Completion;
 use wdf_support::declare_context_type;
-use wdf_support::handle::WdfHandle;
+use wdf_support::pipeline::RequestHandle;
 use wdf_support::sync::{SpinLocked, WaitLock};
 use wdk_sys::{
-    WDFQUEUE, WDFQUEUE__, WDFREQUEST__, WDFUSBDEVICE, WDFUSBDEVICE__, WDFUSBINTERFACE,
-    WDFUSBINTERFACE__, WDFUSBPIPE, WDFUSBPIPE__,
+    WDFQUEUE, WDFQUEUE__, WDFUSBDEVICE, WDFUSBDEVICE__, WDFUSBINTERFACE, WDFUSBINTERFACE__,
+    WDFUSBPIPE, WDFUSBPIPE__,
 };
 
 const RELAXED: Ordering = Ordering::Relaxed;
 
-/// A `READ_REPORT` taken from `InputQueue` under the pipeline lock, held as a raw handle: it becomes
-/// a [`Request`](wdf_support::request::Request), whose drop completes it, only outside the lock, so
-/// no path inside the lock can complete it (HIDCLASS would send the next read into the same lock).
-pub(crate) type ParkedRead = WdfHandle<WDFREQUEST__>;
-
-/// Serialized input-report state: active contacts paired with the FIFO completion queue.
-pub(crate) type InputPipeline = (ContactTracker, CompletionQueue<(ParkedRead, Completion)>);
+/// Serialized input-report state: the contacts the host last saw and the completion order. A
+/// `READ_REPORT` taken from `InputQueue` is held as a raw handle, so nothing inside the lock can
+/// complete it (HIDCLASS would send the next read into the same lock).
+pub(crate) type InputPipeline = Delivery<RequestHandle>;
 
 /// Per-device context (`DEVICE_CONTEXT`).
 pub(crate) struct DeviceContext {
@@ -54,7 +49,7 @@ pub(crate) struct DeviceContext {
     input_queue: AtomicPtr<WDFQUEUE__>,
     /// Parallel `WdfExecutionLevelPassive` queue for `GET_STRING` and `SET_FEATURE`.
     passive_queue: AtomicPtr<WDFQUEUE__>,
-    pub(crate) recovery_pending: AtomicBool,
+    /// The mode-recovery work item (not in C).
     pub(crate) mode_recovery: AtomicPtr<wdk_sys::WDFWORKITEM__>,
     /// Serializes the wellspring mode switches (not in C): created in `create_device`, held by
     /// `UsbIo::serialized` around each outermost `GET_REPORT`/`SET_REPORT` sequence.
@@ -78,10 +73,9 @@ impl DeviceContext {
             usb_interface: AtomicPtr::new(ptr::null_mut()),
             input_queue: AtomicPtr::new(ptr::null_mut()),
             passive_queue: AtomicPtr::new(ptr::null_mut()),
-            recovery_pending: AtomicBool::new(false),
             mode_recovery: AtomicPtr::new(ptr::null_mut()),
             mode_switch_lock: WaitLock::new([0; WELLSPRING_DATA_LEN]),
-            pipeline: SpinLocked::new((ContactTracker::new(), CompletionQueue::new())),
+            pipeline: SpinLocked::new(Delivery::new()),
             state: DeviceState::new(),
         }
     }
@@ -148,6 +142,6 @@ impl DeviceContext {
     /// `pipeline.create` succeeded; IRQL <= `DISPATCH_LEVEL`.
     pub(crate) unsafe fn reset_contacts(&self) {
         // SAFETY: caller guarantees initialized lock and IRQL <= DISPATCH_LEVEL; `reset` is pure.
-        unsafe { self.pipeline.with(|(contacts, _)| contacts.reset()) };
+        unsafe { self.pipeline.with(|delivery| delivery.contacts.reset()) };
     }
 }

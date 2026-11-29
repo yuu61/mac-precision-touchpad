@@ -1,4 +1,5 @@
-//! Decode USB interrupt packets and complete pending HID reads with a five-slot PTP report.
+//! Decode USB interrupt packets into the five-slot PTP report. The reader completion that
+//! delivers it is in [`crate::usb::reader`].
 
 use amtptp_core::application::{Reporting, report_input};
 use amtptp_core::domain::ContactMatching;
@@ -7,9 +8,7 @@ use amtptp_core::hid::input::{PTP_REPORT_LEN, PtpReport};
 
 use crate::bcm5974::input::{decode_usb_contacts, usb_button_pressed, usb_frame_contacts};
 use crate::usb::config::{Firmware, TrackpadType, UsbModel};
-use crate::usb::output::OutputMemory;
 use crate::usb::state::{DeviceState, InputGates};
-use crate::usb::status::{Completion, NtStatus, nt_success};
 
 pub use crate::bcm5974::input::TRACKPAD_FINGER_LEN;
 
@@ -19,8 +18,7 @@ pub enum PacketAction {
     /// The length gate failed: drop the packet and do not touch the `InputQueue` (the pended `READ_REPORT`
     /// stays queued).
     Discard,
-    /// Dequeue the next `READ_REPORT` (`WdfIoQueueRetrieveNextRequest`); if there is none, drop the packet.
-    /// Otherwise complete it with [`complete_read_report`].
+    /// The report for the next parked `READ_REPORT`; if there is none, the packet is dropped.
     Deliver([u8; PTP_REPORT_LEN]),
 }
 
@@ -34,20 +32,25 @@ pub fn parse_packet(
     scan_time: u16,
     contacts: &mut ContactTracker,
 ) -> PacketAction {
-    parse_packet_with_clock(cfg, packet, gates, contacts, || scan_time)
+    action(parse_frame(cfg, packet, gates, contacts, || scan_time))
 }
 
-fn parse_packet_with_clock<F: FnOnce() -> u16>(
+const fn action(report: Option<PtpReport>) -> PacketAction {
+    match report {
+        Some(report) => PacketAction::Deliver(report.to_bytes()),
+        None => PacketAction::Discard,
+    }
+}
+
+fn parse_frame<F: FnOnce() -> u16>(
     cfg: &UsbModel,
     packet: &[u8],
     gates: InputGates,
     contacts: &mut ContactTracker,
     scan_time: F,
-) -> PacketAction {
+) -> Option<PtpReport> {
     let format = cfg.profile.tp_type;
-    let Some(raw_count) = usb_frame_contacts(format, packet) else {
-        return PacketAction::Discard;
-    };
+    let raw_count = usb_frame_contacts(format, packet)?;
     let count = if gates.report_touch { raw_count } else { 0 };
     let (decoded, count) = decode_usb_contacts(
         &cfg.profile,
@@ -70,7 +73,7 @@ fn parse_packet_with_clock<F: FnOnce() -> u16>(
             button: gates.report_button,
         },
     );
-    PacketAction::Deliver(PtpReport::from_frame(&frame, scan_time()).to_bytes())
+    Some(PtpReport::from_frame(&frame, scan_time()))
 }
 
 /// Whether `packet` is a valid multitouch frame for the device's current format.
@@ -86,36 +89,21 @@ pub fn needs_mode_recovery(state: &DeviceState, packet: &[u8]) -> bool {
     state.can_recover_mode() && !is_valid_packet(state, packet)
 }
 
-/// Delivers a validated packet to a retrieved upper `READ_REPORT`, committing `contacts` **only**
-/// when the 50-byte report is successfully copied to the host buffer so `contacts` always reflects
-/// the last contact state seen by the host.
-#[must_use]
-pub fn deliver_packet_to<M: OutputMemory + ?Sized>(
+/// The report of `packet` with the device's selected config, input gates and reporting clock
+/// (`scan_time` samples it), or `None` if the packet is not a frame of the device's format.
+pub fn frame_report<F: FnOnce() -> u16>(
     state: &DeviceState,
     contacts: &mut ContactTracker,
     packet: &[u8],
-    counter: i64,
-    output: Result<&mut M, NtStatus>,
-) -> Option<([u8; PTP_REPORT_LEN], Completion)> {
-    if !state.wellspring_mode_on() {
-        contacts.reset();
-        return None;
-    }
-    let mut staged = *contacts;
-    let PacketAction::Deliver(report) = parse_packet_with_clock(
+    scan_time: F,
+) -> Option<PtpReport> {
+    parse_frame(
         state.config(),
         packet,
         state.input_gates(),
-        &mut staged,
-        || state.scan_clock.sample(counter),
-    ) else {
-        return None;
-    };
-    let completion = complete_read_report_to(&report, output);
-    if nt_success(completion.status) {
-        *contacts = staged;
-    }
-    Some((report, completion))
+        contacts,
+        scan_time,
+    )
 }
 
 /// Parses a packet using the device's selected config, wellspring mode gate, input gates,
@@ -132,74 +120,15 @@ pub fn process_packet(
         contacts.reset();
         return PacketAction::Discard;
     }
-    parse_packet_with_clock(
-        state.config(),
-        packet,
-        state.input_gates(),
-        contacts,
-        || state.scan_clock.sample(counter),
-    )
-}
-
-/// Completes a dequeued `READ_REPORT`.
-///
-/// `output` is the result of `WdfRequestRetrieveOutputMemory`: the driver passes its `WDFMEMORY` wrapper
-/// (so the copy is the framework's `WdfMemoryCopyFromBuffer(mem, 0, report, 50)`), tests pass a byte slice.
-///
-#[must_use]
-pub fn complete_read_report_to<M: OutputMemory + ?Sized>(
-    result: &[u8; PTP_REPORT_LEN],
-    output: Result<&mut M, NtStatus>,
-) -> Completion {
-    let memory = match output {
-        Ok(memory) => memory,
-        Err(status) => return Completion::status(status),
-    };
-    let status = memory.copy_from_buffer(result);
-    if nt_success(status) {
-        Completion {
-            status,
-            information: PTP_REPORT_LEN,
-        }
-    } else {
-        Completion::status(status)
-    }
-}
-
-/// [`complete_read_report_to`] on a byte slice (the [`OutputMemory`] model of `WdfMemoryCopyFromBuffer`:
-/// `STATUS_BUFFER_TOO_SMALL` below 50 bytes).
-#[must_use]
-pub fn complete_read_report(
-    result: &[u8; PTP_REPORT_LEN],
-    output: Result<&mut [u8], NtStatus>,
-) -> Completion {
-    complete_read_report_to(result, output)
+    action(frame_report(state, contacts, packet, || {
+        state.scan_clock.sample(counter)
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::usb::config::{FALLBACK_CONFIG, config_for_pid};
-    use crate::usb::status::{STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_BUFFER_SIZE};
-
-    /// An output memory whose copy fails with a framework status other than `BUFFER_TOO_SMALL`.
-    struct FailingMemory(NtStatus);
-
-    impl OutputMemory for FailingMemory {
-        fn copy_from_buffer(&mut self, _src: &[u8]) -> NtStatus {
-            self.0
-        }
-    }
-
-    #[test]
-    fn copy_status_is_the_frameworks() {
-        let report = [5; 50];
-        let mut memory = FailingMemory(STATUS_INVALID_BUFFER_SIZE);
-        assert_eq!(
-            complete_read_report_to(&report, Ok(&mut memory)),
-            Completion::status(STATUS_INVALID_BUFFER_SIZE)
-        );
-    }
 
     #[test]
     fn golden_a_header_only() {
@@ -241,89 +170,5 @@ mod tests {
             parse_packet(cfg, &[0; 226], gates, 0, &mut contacts),
             PacketAction::Deliver(_)
         ));
-    }
-
-    #[test]
-    fn completion_precedence() {
-        let report = [5; 50];
-        assert_eq!(
-            complete_read_report(&report, Err(STATUS_BUFFER_TOO_SMALL)),
-            Completion::status(STATUS_BUFFER_TOO_SMALL)
-        );
-        let mut short = [0xa5_u8; 49];
-        assert_eq!(
-            complete_read_report(&report, Ok(&mut short)),
-            Completion::status(STATUS_BUFFER_TOO_SMALL)
-        );
-        assert!(short.iter().all(|&b| b == 0xa5));
-        let mut long = [0xa5_u8; 51];
-        assert_eq!(
-            complete_read_report(&report, Ok(&mut long)),
-            Completion::success(50)
-        );
-        assert_eq!(long[50], 0xa5);
-    }
-
-    #[test]
-    fn dropped_packets_and_failed_copies_keep_host_contact_state() {
-        use crate::usb::state::DeviceStateSnapshot;
-
-        let state = DeviceState::new();
-        state.on_device_create();
-        state.restore(DeviceStateSnapshot {
-            wellspring_mode_on: true,
-            report_touch: true,
-            report_button: true,
-            config_index: Some(1),
-            ..Default::default()
-        });
-        let mut contacts = ContactTracker::new();
-
-        // Frame 1: finger touches down and is delivered to host.
-        let mut touch_pkt = [0_u8; 76];
-        touch_pkt[64..66].copy_from_slice(&150_i16.to_le_bytes());
-        let mut host_buf = [0_u8; 50];
-        let (_, c1) = deliver_packet_to(
-            &state,
-            &mut contacts,
-            &touch_pkt,
-            100,
-            Ok(&mut host_buf[..]),
-        )
-        .expect("delivered");
-        assert_eq!(c1, Completion::success(50));
-        assert_eq!((host_buf[1], host_buf[48]), (0x03, 1));
-
-        // Frame 2: empty packet (liftoff), but upper buffer is too small -> ContactTracker MUST NOT
-        // consume the liftoff yet!
-        let empty_pkt = [0_u8; 46];
-        let mut short_buf = [0_u8; 10];
-        let (_, c2) = deliver_packet_to(
-            &state,
-            &mut contacts,
-            &empty_pkt,
-            200,
-            Ok(&mut short_buf[..]),
-        )
-        .expect("attempted");
-        assert_eq!(c2, Completion::status(STATUS_BUFFER_TOO_SMALL));
-        assert!(contacts.has_active_contacts());
-
-        // Frame 3: next valid upper request still receives the 1-frame liftoff!
-        let (_, c3) = deliver_packet_to(
-            &state,
-            &mut contacts,
-            &empty_pkt,
-            300,
-            Ok(&mut host_buf[..]),
-        )
-        .expect("delivered");
-        assert_eq!(c3, Completion::success(50));
-        assert_eq!(
-            (host_buf[1], host_buf[48]),
-            (0x01, 1),
-            "liftoff synthesized from last host-delivered contact"
-        );
-        assert!(!contacts.has_active_contacts());
     }
 }
