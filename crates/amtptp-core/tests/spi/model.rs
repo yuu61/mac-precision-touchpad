@@ -1,0 +1,285 @@
+//! The SPI driver on the recording framework model: [`SpiIo`] for the model, and a device that runs
+//! the driver's callbacks (`amtptp_core::spi::io`) from the fixtures' event notation.
+
+#[path = "../support/framework.rs"]
+pub mod framework;
+
+use amtptp_core::hid::pipeline::CompletedRead;
+use amtptp_core::spi::device::{APPLE_VENDOR_ID, SpiTrackpadInfo, lookup_trackpad};
+use amtptp_core::spi::io::{
+    Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, read_report,
+    recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
+};
+use amtptp_core::spi::runtime::DeviceRuntime;
+use amtptp_core::spi::status::NtStatus;
+use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
+use framework::{Model, st};
+
+use super::common::{prefill, to_hex};
+
+/// A one-shot timer: whether it is queued, and the due time of its last start.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Timer {
+    pub armed: bool,
+    pub due: i64,
+}
+
+impl Timer {
+    /// `armed:due`, as the fixtures print the recovery timer.
+    pub fn snapshot(self) -> String {
+        format!("{}:{}", u8::from(self.armed), self.due)
+    }
+}
+
+/// What the SPI driver adds to the framework model.
+#[derive(Debug, Default)]
+pub struct SpiFramework {
+    pub recovery_timer: Timer,
+    pub read_retry_timer: Timer,
+    /// The status the lower driver completes the next mode switch to multitouch with.
+    pub set_state_status: NtStatus,
+    /// Every mode switch sent: `true` to multitouch, `false` back to mouse mode.
+    pub mode_switches: Vec<bool>,
+    pub failed: Option<Escalation>,
+}
+
+pub type Spi = Model<SpiFramework>;
+
+impl SpiIo for Spi {
+    fn start_recovery_timer(&mut self, due_time: i64) {
+        self.ext.recovery_timer = Timer {
+            armed: true,
+            due: due_time,
+        };
+        self.call(format!("WdfTimerStart(recovery,{due_time})"));
+    }
+
+    fn stop_recovery_timer(&mut self) -> bool {
+        let was_queued = self.ext.recovery_timer.armed;
+        self.ext.recovery_timer.armed = false;
+        self.call(format!("WdfTimerStop(recovery)={}", u8::from(was_queued)));
+        was_queued
+    }
+
+    fn start_read_retry_timer(&mut self, due_time: i64) {
+        self.ext.read_retry_timer = Timer {
+            armed: true,
+            due: due_time,
+        };
+        self.call(format!("WdfTimerStart(retry,{due_time})"));
+    }
+
+    fn stop_read_retry_timer(&mut self) -> bool {
+        let was_queued = self.ext.read_retry_timer.armed;
+        self.ext.read_retry_timer.armed = false;
+        self.call(format!("WdfTimerStop(retry)={}", u8::from(was_queued)));
+        was_queued
+    }
+
+    fn set_state(&mut self, enabled: bool) -> NtStatus {
+        self.ext.mode_switches.push(enabled);
+        // The fixtures only fail the switch to multitouch.
+        let status = if enabled {
+            self.ext.set_state_status
+        } else {
+            0
+        };
+        self.call(format!(
+            "WdfIoTargetSendInternalIoctlSynchronously(enabled={})={}",
+            u8::from(enabled),
+            st(status)
+        ));
+        status
+    }
+
+    fn fail_device(&mut self, reason: Escalation) {
+        self.ext.failed = Some(reason);
+        self.call(format!("WdfDeviceSetFailed({reason:?})"));
+    }
+}
+
+/// One SPI trackpad (0x0272) and its driver state.
+pub struct Device {
+    pub io: Spi,
+    pub rt: DeviceRuntime,
+    pub trackpad: &'static SpiTrackpadInfo,
+    /// The framework calls of the last [`Device::step`].
+    pub calls: Vec<String>,
+    /// What the last lower-read completion did.
+    pub completion: Option<ReadCompletion>,
+}
+
+impl Device {
+    pub fn new() -> Self {
+        Self {
+            io: Spi::new(SpiFramework::default()),
+            rt: DeviceRuntime::new(),
+            trackpad: lookup_trackpad(APPLE_VENDOR_ID, 0x0272).expect("0272"),
+            calls: Vec::new(),
+            completion: None,
+        }
+    }
+
+    pub fn hidq(&self) -> String {
+        self.io.fw.parked_labels()
+    }
+
+    pub fn inflight(&self) -> String {
+        self.io.fw.pending_labels()
+    }
+
+    pub fn timer(&self) -> String {
+        self.io.ext.recovery_timer.snapshot()
+    }
+
+    /// Mode switches to multitouch sent so far.
+    pub fn mode_on_calls(&self) -> usize {
+        self.io.ext.mode_switches.iter().filter(|on| **on).count()
+    }
+
+    /// `WdfRequestComplete(u<n>,<status>,info=<n>)` calls of the last step, in order.
+    pub fn completions(&self) -> Vec<String> {
+        self.calls
+            .iter()
+            .filter(|call| call.starts_with("WdfRequestComplete("))
+            .cloned()
+            .collect()
+    }
+
+    /// The upper read the last step completed last.
+    pub fn last_completed(&self) -> Option<String> {
+        let last = self.completions().pop()?;
+        let args = last.strip_prefix("WdfRequestComplete(")?;
+        Some(args.split(',').next()?.to_owned())
+    }
+
+    /// `KeQueryPerformanceCounter` calls of the last step.
+    pub fn qpc_calls(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|call| call.as_str() == "KeQueryPerformanceCounter")
+            .count()
+    }
+
+    /// The output buffer of upper read `label` (`u<n>`).
+    pub fn output(&self, label: &str) -> String {
+        to_hex(&self.io.fw.uppers[&number(label, 'u')].output)
+    }
+
+    /// Runs one event (fixture notation) with the framework failures of `wdf` (the record's `wdf`
+    /// field) and returns the callback's `ret` field.
+    pub fn step(&mut self, ev: &str, wdf: &[(String, String)]) -> String {
+        let (name, args) = call(ev);
+        for (function, status) in wdf {
+            let failure = (status != "false").then(|| hex_status(status));
+            match function.as_str() {
+                "WdfRequestCreate" => self.io.faults.create = failure,
+                "WdfMemoryCreateFromLookaside" => self.io.faults.memory = failure,
+                "WdfIoTargetFormatRequestForInternalIoctl" => self.io.faults.format = failure,
+                "WdfRequestSend" => self.io.faults.send = true,
+                // The event's `lower_setfeature` argument carries the same status.
+                "WdfIoTargetSendInternalIoctlSynchronously" => {}
+                other => panic!("no fault injection for {other}"),
+            }
+        }
+        self.completion = None;
+        let ret = match name {
+            "D0Entry" => st(d0_entry(&mut self.io, &self.rt)),
+            "SelfManagedIoInit" | "SelfManagedIoRestart" => {
+                self.io.ext.set_state_status = hex_status(arg(args, "lower_setfeature"));
+                st(self_managed_io_init_or_restart(&mut self.io, &self.rt).status)
+            }
+            "TimerCallback" => {
+                // The one-shot timer fired (or its callback was already queued when it was stopped).
+                self.io.ext.recovery_timer.armed = false;
+                self.io.ext.set_state_status = hex_status(arg(args, "lower_setfeature"));
+                let _ran = recovery_timer(&mut self.io, &self.rt);
+                "-".to_owned()
+            }
+            "READ_REPORT" => {
+                let label = args.split(',').next().expect("label");
+                let outlen: usize = arg(args, "outlen").parse().expect("outlen");
+                let upper = self.io.new_upper(prefill(outlen));
+                assert_eq!(format!("u{upper}"), label, "upper reads arrive in order");
+                let _parked = read_report(&mut self.io, &self.rt, upper);
+                "queued".to_owned()
+            }
+            "LowerReadComplete" => {
+                let read = number(args.split(',').next().expect("label"), 'l');
+                assert_eq!(arg(args, "pkt"), "pkt1");
+                let information: usize = arg(args, "len").parse().expect("len");
+                let (memory, ticket) = self.io.complete_lower(read);
+                self.completion = Some(lower_read_completed(
+                    &mut self.io,
+                    &self.rt,
+                    self.trackpad,
+                    CompletedRead {
+                        read,
+                        memory,
+                        ticket,
+                        status: 0,
+                        information,
+                        packet: &pkt1(),
+                    },
+                ));
+                "-".to_owned()
+            }
+            "D0Exit" => {
+                // KMDF calls SelfManagedIoSuspend before every D0Exit.
+                let _suspended = self_managed_io_suspend(&mut self.io, &self.rt);
+                st(d0_exit(&mut self.io, &self.rt).status)
+            }
+            "FrameworkCancelsQueued" => {
+                let cancelled = self.io.framework_cancels_parked().expect("a parked read");
+                assert_eq!(format!("u{cancelled}"), args, "the oldest is cancelled");
+                "-".to_owned()
+            }
+            other => panic!("event {other}"),
+        };
+        self.io.faults = framework::Faults::default();
+        self.calls = self.io.take_calls();
+        ret
+    }
+}
+
+/// The `pkt1` lower buffer: n=1, click=1, X=100, Y=2000, Pressure=30, TouchMajor=800, TouchMinor=600.
+pub fn pkt1() -> Vec<u8> {
+    let mut b = vec![0_u8; LOWER_READ_BUFFER_LEN];
+    b[0] = 2;
+    b[1] = 1;
+    b[30] = 1;
+    let f = 46;
+    b[f + 4..f + 6].copy_from_slice(&100_i16.to_le_bytes());
+    b[f + 6..f + 8].copy_from_slice(&2000_i16.to_le_bytes());
+    b[f + 18..f + 20].copy_from_slice(&800_i16.to_le_bytes());
+    b[f + 20..f + 22].copy_from_slice(&600_i16.to_le_bytes());
+    b[f + 26..f + 28].copy_from_slice(&30_i16.to_le_bytes());
+    b
+}
+
+/// The report `pkt1` gives in a fresh reporting session (`ScanTime` 0).
+pub const PKT1_REPORT: &str = "0503f2127a12000000000000000000000000000000000000000000000101";
+
+/// `Name(args)` -> (`Name`, `args`).
+pub fn call(ev: &str) -> (&str, &str) {
+    let (name, rest) = ev.split_once('(').expect("event call");
+    (name, rest.strip_suffix(')').expect("closing paren"))
+}
+
+fn arg<'a>(args: &'a str, key: &str) -> &'a str {
+    args.split(',')
+        .find_map(|a| a.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("arg {key} in {args}"))
+}
+
+fn hex_status(s: &str) -> NtStatus {
+    u32::from_str_radix(s, 16).expect("status") as i32
+}
+
+/// `u3` -> 3.
+fn number(label: &str, prefix: char) -> u32 {
+    label
+        .strip_prefix(prefix)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("label {label}"))
+}

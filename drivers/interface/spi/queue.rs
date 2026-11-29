@@ -2,8 +2,10 @@
 
 use core::ptr::null_mut;
 
+use amtptp_core::spi::io::{ReadReport, read_report};
 use amtptp_core::spi::ioctl::{InternalIoctl, NOT_SUPPORTED_STATUS, classify_internal_ioctl};
 use tracelogging as tlg;
+use wdf_support::handle::WdfHandle;
 use wdf_support::hid as wdf_hid;
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::request::Request;
@@ -13,7 +15,8 @@ use wdk_sys::{
 };
 
 use crate::device::device_context;
-use crate::{PROVIDER, hid, input, keyword};
+use crate::io::{Io, trace_read_report};
+use crate::{PROVIDER, hid, keyword};
 
 /// `AmtPtpDeviceSpiKmQueueInitialize` (Queue.c:24-88), `PASSIVE_LEVEL` (`PAGE`, as in C).
 ///
@@ -122,8 +125,13 @@ unsafe extern "C" fn evt_io_internal_device_control(
         }
         InternalIoctl::GetString => hid::get_strings(context, request),
         InternalIoctl::ReadReport => {
-            // SAFETY: `device` is the request's device and `context` its context; IRQL <= DISPATCH.
-            unsafe { input::spi_input_routine_worker(device, context, request) };
+            // SAFETY: `context` belongs to the request's live device; IRQL <= DISPATCH_LEVEL.
+            let mut io = unsafe { Io::new(context) };
+            // The core parks the read or completes it: the guard gives it up here.
+            let upper = WdfHandle::new(request.into_raw());
+            if let ReadReport::Issued(issued) = read_report(&mut io, &context.runtime, upper) {
+                trace_read_report(issued);
+            }
         }
         InternalIoctl::GetFeature => {
             let status = hid::report_features(&request);

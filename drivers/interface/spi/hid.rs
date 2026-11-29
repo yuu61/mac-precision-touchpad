@@ -251,7 +251,7 @@ pub(crate) fn set_features(context: &DeviceContext, request: &Request) -> NTSTAT
         .surface_report
     {
         // SAFETY: `context` belongs to our live device; IRQL <= DISPATCH_LEVEL.
-        unsafe { context.with_contacts(|_, contacts| contacts.reset()) };
+        unsafe { context.reset_contacts() };
     }
     tlg::write_event!(
         PROVIDER,

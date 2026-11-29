@@ -21,6 +21,8 @@
 //! - [`input`]: packet parsing, `ScanTime` arithmetic and report construction.
 //! - [`runtime`]: the shared mutable state (`DeviceStatus`, the reporting clock, PTP flags, all atomics),
 //!   the bookkeeping of the lower reads in flight and the power/read state machine.
+//! - [`io`]: the callbacks of the read path and of power management, over the framework calls of
+//!   [`io::SpiIo`].
 //! - [`wire`]: the bytes and parameters of the requests sent to the lower device, and `AddDevice` constants.
 //!
 //! Behavior follows the C driver at commit 2edb0f2 byte for byte (policy P1), except for the P2 fixes
@@ -33,16 +35,18 @@
 //!
 //! The device context holds a [`device::SharedDeviceConfig`] (per-field atomics; written only in
 //! `PrepareHardware`, which runs again on every restart while reads may still complete, so readers take a
-//! [`device::SharedDeviceConfig::load`] snapshot) and a [`runtime::DeviceRuntime`] (atomics; shared by every
-//! callback), a [`runtime::ReadTracker`] behind a `WDFSPINLOCK` (every [`runtime::DeviceRuntime`] method that
-//! takes `&mut ReadTracker` runs under that lock), plus the WDF handles (`HidQueue`, the local I/O target,
-//! the lookaside list, `PowerOnRecoveryTimer`).
+//! [`device::SharedDeviceConfig::load`] snapshot), a [`runtime::DeviceRuntime`] (atomics; shared by every
+//! callback) and a [`crate::hid::pipeline::ReadPipeline`] behind a `WDFSPINLOCK`, plus the WDF handles.
+//!
+//! The callbacks of the read path and of power management are the functions of [`io`]. The driver crate
+//! implements [`io::SpiIo`] with one framework call per method and calls them; nothing about their order
+//! is left to the driver crate. What remains there:
 //!
 //! **`AddDevice`** (`WdfFdoInitSetFilter`; no `WdfPdoInitAllowForwardingRequestToParent`): the lookaside list
 //! uses [`wire::LOWER_READ_BUFFER_LEN`] and [`wire::POOL_TAG`] (parent: the device); the passive-level
-//! one-shot timer has period [`runtime::RECOVERY_TIMER_PERIOD`]; no local I/O target gives
-//! [`wire::NO_IO_TARGET_STATUS`]; the context
-//! starts as [`runtime::DeviceRuntime::new`] / [`device::SharedDeviceConfig::new`].
+//! one-shot timers have period [`runtime::RECOVERY_TIMER_PERIOD`]; no local I/O target gives
+//! [`wire::NO_IO_TARGET_STATUS`]; the context starts as [`runtime::DeviceRuntime::new`] /
+//! [`device::SharedDeviceConfig::new`].
 //!
 //! **`PrepareHardware`**:
 //! 1. Send [`wire::LOWER_ATTRIBUTES_IOCTL`] synchronously with a zeroed [`wire::LOWER_ATTRIBUTES_LEN`]-byte
@@ -53,28 +57,6 @@
 //!    query [`device::DESIRED_REPORT_TYPE_VALUE_NAME`] into a **zeroed** 4-byte buffer and use
 //!    [`device::desired_report_type_value`] with `query_status` and `buf`, then close the key.
 //!    `config.apply_desired_report_type(value)`, `shared.store(&config)` and return `STATUS_SUCCESS`.
-//!
-//! **`D0Entry`**: `runtime.on_d0_entry(freq)`, where `freq` is what `KeQueryPerformanceCounter(&mut freq)`
-//! writes to its frequency output.
-//!
-//! **`SelfManagedIoInit` / `SelfManagedIoRestart`** (one function): use [`wire::with_set_state_packet`] to send the 255 bytes with `WdfIoTargetSendInternalIoctlSynchronously`
-//! and [`wire::SET_STATE_IOCTL`], with no request handle, output, or options. Then call
-//! `runtime.on_self_managed_io_init_or_restart(tracker, status, || freq)`; if the outcome has
-//! `start_recovery_timer: Some(due)`, `WdfTimerStart(timer, due)`; if it is `configured`, issue the backlog
-//! (below). Return `outcome.status`.
-//!
-//! **Recovery timer callback**: `runtime.begin_recovery(tracker)`; `None` ends the callback. Otherwise run
-//! the same mode switch, then `runtime.finish_recovery(tracker, ticket, status, || freq)`; if it returns
-//! true, issue the backlog.
-//!
-//! **Backlog**: `WdfIoQueueGetState(HidQueue)` for the queued count, then issue
-//! `runtime.backlog_reads(tracker, queued)` lower reads.
-//!
-//! **`SelfManagedIoSuspend`**: `runtime.suspend(tracker)`, referencing each returned read under the lock;
-//! `WdfTimerStop(timer, FALSE)`; then `WdfRequestCancelSentRequest` and dereference each read.
-//!
-//! **`D0Exit`**: `runtime.on_d0_exit(tracker)` (cancel what it returns, as above), then complete every
-//! request retrieved from `HidQueue` with [`runtime::D0_EXIT_DRAIN_STATUS`].
 //!
 //! **`EvtIoInternalDeviceControl`** dispatches according to [`ioctl::classify_internal_ioctl`].
 //! - `GetDeviceDescriptor` / `GetReportDescriptor`: `WdfRequestRetrieveOutputMemory` (fail: complete with
@@ -89,30 +71,14 @@
 //! - `GetFeature` / `SetFeature`: see the [`feature`] module docs (Information always 0).
 //! - `GetString`: format with the current type and send-and-forget to the lower target; on send failure
 //!   complete with `WdfRequestGetStatus`.
-//! - `ReadReport`: `WdfRequestForwardToIoQueue(HidQueue)` (fail: complete with it); then if
-//!   `runtime.should_issue_lower_read()` issue one lower read (below). The dispatcher never completes it.
+//! - `ReadReport`: [`io::read_report`].
 //! - `NotSupported`: complete with [`ioctl::NOT_SUPPORTED_STATUS`].
-//!
-//! **Issue a lower read**: `WdfRequestCreate` (parent: device), `WdfMemoryCreateFromLookaside`, format
-//! [`wire::LOWER_READ_IOCTL`] with the memory as output, set the completion routine, then
-//! `runtime.prepare_lower_read(tracker, request)` under the lock (store the ticket in the request
-//! context), `WdfRequestSend` outside it, and `runtime.complete_lower_read_send(tracker, request, ticket,
-//! sent)` under the lock again: `DeleteUnsent` deletes the request and its memory; `CancelSent` (a
-//! suspend ran during the send) cancels the request once the send has succeeded, so a cancel never
-//! precedes the send. Any failure deletes what was created and returns silently; the upstream request
-//! stays queued.
-//!
-//! **Lower read completion**: `runtime.finish_lower_read(tracker, request, ticket)`; a stale read skips to
-//! cleanup. Otherwise `WdfIoQueueRetrieveNextRequest(HidQueue)`; if none, skip to cleanup (data
-//! dropped). Else `runtime.complete_lower_read(&shared.trackpad_info(), WdfRequestGetInformation(lower),
-//! buffer, || freq)`; `Ok(bytes)`: retrieve output memory + copy 30 bytes + Information 30 + complete
-//! SUCCESS (a WDF failure completes with that status instead); `Err(s)`: complete with `s`. Cleanup: take
-//! the memory handle, delete the lower request, then delete the memory.
 
 pub mod descriptors;
 pub mod device;
 pub mod feature;
 pub mod input;
+pub mod io;
 pub mod ioctl;
 pub mod runtime;
 pub mod status;

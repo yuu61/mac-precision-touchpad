@@ -2,11 +2,9 @@
 
 use core::ptr::null_mut;
 
-use amtptp_core::hid::delivery::CompletionQueue;
+use amtptp_core::hid::pipeline::ReadPipeline;
 use amtptp_core::spi::device::SharedDeviceConfig;
-use amtptp_core::spi::runtime::{
-    ContactTracker, DeviceRuntime, RECOVERY_TIMER_PERIOD, ReadTracker, ReplenishAction,
-};
+use amtptp_core::spi::runtime::{DeviceRuntime, RECOVERY_TIMER_PERIOD};
 use amtptp_core::spi::wire::{LOWER_READ_BUFFER_LEN, NO_IO_TARGET_STATUS, POOL_TAG};
 use tracelogging as tlg;
 use wdf_support::declare_context_type;
@@ -16,11 +14,12 @@ use wdf_support::init::{
     timer_config_init,
 };
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
+use wdf_support::pipeline::{LowerReadContext, LowerReadType, RequestHandle};
 use wdf_support::sync::SpinLocked;
 use wdk_sys::{
-    _POOL_TYPE, _WDF_DEVICE_FAILED_ACTION, _WDF_EXECUTION_LEVEL, NTSTATUS, PWDFDEVICE_INIT,
-    WDF_NO_OBJECT_ATTRIBUTES, WDFDEVICE, WDFIOTARGET__, WDFLOOKASIDE, WDFLOOKASIDE__, WDFQUEUE,
-    WDFQUEUE__, WDFREQUEST__, WDFTIMER, WDFTIMER__, call_unsafe_wdf_function_binding,
+    _POOL_TYPE, _WDF_EXECUTION_LEVEL, NTSTATUS, PWDFDEVICE_INIT, WDF_NO_OBJECT_ATTRIBUTES,
+    WDFDEVICE, WDFDEVICE__, WDFIOTARGET__, WDFLOOKASIDE, WDFLOOKASIDE__, WDFQUEUE, WDFQUEUE__,
+    WDFREQUEST__, WDFTIMER, WDFTIMER__, call_unsafe_wdf_function_binding,
 };
 
 use crate::{PROVIDER, keyword, queue};
@@ -34,34 +33,46 @@ use power::{
     evt_device_self_managed_io_suspend, power_recovery_timer_callback, read_retry_timer_callback,
 };
 
-/// A lower read request as the read tracker stores it.
-pub(crate) type LowerRead = WdfHandle<WDFREQUEST__>;
+/// Guarded pipeline state: the lower reads in flight, the contacts the host last saw and the
+/// serialized upper completions. Both kinds of request are held as raw handles, so nothing inside the
+/// lock can complete an upstream `READ_REPORT` (HIDCLASS would send the next read into the same
+/// lock).
+pub(crate) type SpiPipeline = ReadPipeline<RequestHandle, RequestHandle>;
 
-/// An upstream `READ_REPORT` taken from `HidQueue` under the read lock, held as a raw handle: it
-/// becomes a [`Request`](wdf_support::request::Request), whose drop completes it, only outside the lock, so no path inside the lock
-/// can complete it (HIDCLASS would send the next read into the same lock).
-pub(crate) type ParkedRead = WdfHandle<WDFREQUEST__>;
+/// `WORKER_REQUEST_CONTEXT`: the context of every driver-created lower read.
+pub(crate) type WorkerRequestContext = LowerReadContext<DeviceContext>;
 
-/// Guarded pipeline state: lower reads, contact tracker, and serialized upper completions.
-pub(crate) type SpiPipeline = (
-    ReadTracker<LowerRead>,
-    ContactTracker,
-    CompletionQueue<(ParkedRead, NTSTATUS)>,
+declare_context_type!(
+    pub(crate) WorkerRequestContext,
+    WORKER_REQUEST_CONTEXT_TYPE_INFO,
+    worker_request_get_context,
+    name = "WORKER_REQUEST_CONTEXT"
 );
+
+/// What creates, arms and sends the device's lower reads.
+// SAFETY: the static and the getter that the `declare_context_type!` above generated.
+pub(crate) static LOWER_READS: LowerReadType<DeviceContext> = unsafe {
+    LowerReadType::new(
+        &WORKER_REQUEST_CONTEXT_TYPE_INFO,
+        worker_request_get_context::<WDFREQUEST__>,
+    )
+};
 
 /// Port of the C `DEVICE_CONTEXT` (Device.h:56-84). Named `DEVICE_CONTEXT` for `!wdfkd`.
 ///
-/// The four handles and the read lock are created exactly once, inside [`create_device`], before the
+/// The handles and the pipeline lock are created exactly once, inside [`create_device`], before the
 /// device can receive any request or PnP/power callback; afterwards the context is only accessed through
 /// shared references. All state that changes later is atomic ([`SharedDeviceConfig`], [`DeviceRuntime`])
-/// or behind the read lock (`reads`), so concurrent callbacks at up to `DISPATCH_LEVEL` never race on
-/// plain fields (P2 for SPI-B15). The handles are [`WdfHandle`]s, so the context is `Sync`, as
+/// or behind the pipeline lock (`pipeline`), so concurrent callbacks at up to `DISPATCH_LEVEL` never race
+/// on plain fields (P2 for SPI-B15). The handles are [`WdfHandle`]s, so the context is `Sync`, as
 /// `declare_context_type!` requires.
 ///
 /// Dropped C fields (dead): `SpiDevice`, `InputPollThreadHandle`. `HidVendorID`, `HidProductID`,
 /// `HidVersionNumber`, `TrackpadInfo` and `ReportType` are in `config`; `DeviceStatus`, the reporting clock,
 /// `PtpInputOn`, `PtpReportButton` and `PtpReportTouch` are in `runtime`.
 pub(crate) struct DeviceContext {
+    /// The device itself (not in C, which passed it along with the context).
+    pub(crate) device: WdfHandle<WDFDEVICE__>,
     /// `SpiTrackpadIoTarget`: the local (default) I/O target, i.e. the Apple SPI PDO below us.
     pub(crate) spi_trackpad_io_target: WdfHandle<WDFIOTARGET__>,
     /// `HidQueue`: the manual queue holding the pending upstream `IOCTL_HID_READ_REPORT` requests.
@@ -77,14 +88,16 @@ pub(crate) struct DeviceContext {
     /// `DeviceStatus`, the reporting clock and the PTP feature flags.
     pub(crate) runtime: DeviceRuntime,
     /// Lower reads, active contact tracker, and FIFO completion serializer.
-    pub(crate) reads: SpinLocked<SpiPipeline>,
+    pub(crate) pipeline: SpinLocked<SpiPipeline>,
 }
 
 impl DeviceContext {
-    /// The state right after `WdfDeviceCreate`: null handles, the zero configuration and
-    /// `DeviceStatus = D3` (C: zero-filled context, then `DeviceStatus = D3` at Device.c:134).
-    const fn new() -> Self {
+    /// The state right after `WdfDeviceCreate`: null handles other than the device's, the zero
+    /// configuration and `DeviceStatus = D3` (C: zero-filled context, then `DeviceStatus = D3` at
+    /// Device.c:134).
+    const fn new(device: WDFDEVICE) -> Self {
         Self {
+            device: WdfHandle::new(device),
             spi_trackpad_io_target: WdfHandle::NULL,
             hid_queue: WdfHandle::NULL,
             power_on_recovery_timer: WdfHandle::NULL,
@@ -92,76 +105,17 @@ impl DeviceContext {
             hid_read_buffer_lookaside: WdfHandle::NULL,
             config: SharedDeviceConfig::new(),
             runtime: DeviceRuntime::new(),
-            reads: SpinLocked::new((
-                ReadTracker::new(),
-                ContactTracker::new(),
-                CompletionQueue::new(),
-            )),
+            pipeline: SpinLocked::new(ReadPipeline::new()),
         }
     }
 
-    /// Runs `f` with the runtime and the read tracker while holding the read lock.
+    /// Forgets the tracked contacts, under the pipeline lock.
     ///
     /// # Safety
     /// The context was set up by [`create_device`] (so the lock exists); IRQL <= `DISPATCH_LEVEL`.
-    pub(crate) unsafe fn with_reads<R, F>(&self, f: F) -> R
-    where
-        F: FnOnce(&DeviceRuntime, &mut ReadTracker<LowerRead>) -> R,
-    {
-        // SAFETY: the lock was created in `initialize_device` (caller contract).
-        unsafe { self.reads.with(|(reads, _, _)| f(&self.runtime, reads)) }
-    }
-
-    /// Runs `f` with the runtime and the contact tracker while holding the read lock.
-    ///
-    /// # Safety
-    /// The context was set up by [`create_device`] (so the lock exists); IRQL <= `DISPATCH_LEVEL`.
-    pub(crate) unsafe fn with_contacts<R, F>(&self, f: F) -> R
-    where
-        F: FnOnce(&DeviceRuntime, &mut ContactTracker) -> R,
-    {
-        // SAFETY: the lock was created in `initialize_device` (caller contract).
-        unsafe {
-            self.reads
-                .with(|(_, contacts, _)| f(&self.runtime, contacts))
-        }
-    }
-
-    /// Handles a lower-read issue or completion failure by arming `read_retry_timer` or escalating
-    /// to `WdfDeviceSetFailed(AttemptRestart)`.
-    ///
-    /// # Safety
-    /// `device` owns `self`; IRQL <= `DISPATCH_LEVEL`.
-    pub(crate) unsafe fn handle_read_failure(&self, device: WDFDEVICE) {
-        match self.runtime.note_lower_read_failure() {
-            ReplenishAction::None => {}
-            ReplenishAction::Retry(due_time) => {
-                // SAFETY: `read_retry_timer` was created in `initialize_device`; callable <= DISPATCH.
-                let _was_pending = unsafe {
-                    call_unsafe_wdf_function_binding!(
-                        WdfTimerStart,
-                        self.read_retry_timer.get(),
-                        due_time
-                    )
-                };
-            }
-            ReplenishAction::FailDevice => {
-                tlg::write_event!(
-                    PROVIDER,
-                    "ReadReplenishEscalated",
-                    level(Error),
-                    keyword(keyword::DRIVER)
-                );
-                // SAFETY: `device` is live; `WdfDeviceSetFailed` is callable <= DISPATCH_LEVEL.
-                unsafe {
-                    call_unsafe_wdf_function_binding!(
-                        WdfDeviceSetFailed,
-                        device,
-                        _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
-                    );
-                }
-            }
-        }
+    pub(crate) unsafe fn reset_contacts(&self) {
+        // SAFETY: the lock was created in `initialize_device` (caller contract); a pure reset.
+        unsafe { self.pipeline.with(|state| state.delivery.contacts.reset()) };
     }
 }
 
@@ -249,7 +203,7 @@ pub(crate) unsafe fn create_device(mut device_init: PWDFDEVICE_INIT) -> NTSTATUS
     // SAFETY: `context` is the zero-filled, suitably aligned DEVICE_CONTEXT
     // memory of the new device; nothing else can reach it before this
     // callback returns, so writing (and the raw field writes below) cannot race.
-    unsafe { context.write(DeviceContext::new()) };
+    unsafe { context.write(DeviceContext::new(device)) };
 
     // SAFETY: as above; `device` is the device this context belongs to.
     unsafe { initialize_device(device, context) }
@@ -331,10 +285,10 @@ unsafe fn initialize_device(device: WDFDEVICE, context: *mut DeviceContext) -> N
         return status;
     }
 
-    // The read lock (parent = the device). Not in C: see `DeviceContext::reads`.
+    // The pipeline lock (parent = the device). Not in C: see `DeviceContext::pipeline`.
     // SAFETY: PASSIVE_LEVEL; the context is not reachable by any callback yet, and the device outlives
     // the lock (its child).
-    let status = unsafe { (*context).reads.create(device.cast()) };
+    let status = unsafe { (*context).pipeline.create(device.cast()) };
     if !NT_SUCCESS(status) {
         trace_create_device_failure(b"WdfSpinLockCreate", status);
         return status;

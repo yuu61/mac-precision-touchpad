@@ -10,8 +10,9 @@
 //! trackpad into multitouch mode at every self-managed-I/O init/restart.
 //!
 //! This crate is the WDF glue only. Every decision that does not need WDF (descriptors, identification,
-//! IOCTL routing, feature reports, the input conversion and the power/read state machine) lives in
-//! [`amtptp_core::spi`], which is host-tested against fixtures recorded from the C driver.
+//! IOCTL routing, feature reports, the input conversion, the power/read state machine and the order of
+//! the framework calls of the read path) lives in [`amtptp_core::spi`], which is host-tested against
+//! fixtures recorded from the C driver.
 //!
 //! Modules, after the C files:
 //! - this file: `DriverEntry`, the driver-object cleanup callback and `EvtDriverDeviceAdd` (Driver.c);
@@ -19,7 +20,8 @@
 //!   power-on recovery timer (Device.c);
 //! - [`queue`]: the queues and the internal-IOCTL dispatcher (Queue.c);
 //! - [`hid`]: the HID IOCTL handlers (Hid.c);
-//! - [`input`]: the read path: upstream reads, lower reads and their completion routine (Input.c).
+//! - [`io`]: the framework calls of the read path and of power management, in the order
+//!   [`amtptp_core::spi::io`] makes them (Input.c).
 //!
 //! Code placement mirrors the C `#pragma alloc_text`: `DriverEntry` in `INIT`; device add, device
 //! creation, queue creation and the driver cleanup in `PAGE` (all `PASSIVE_LEVEL` only). Everything that can
@@ -32,7 +34,7 @@ extern crate wdk_panic; // #[panic_handler]: a panic is a bugcheck (0x52504E43).
 
 mod device;
 mod hid;
-mod input;
+mod io;
 mod queue;
 
 use tracelogging as tlg;

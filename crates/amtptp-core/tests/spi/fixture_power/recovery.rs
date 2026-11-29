@@ -1,25 +1,26 @@
 //! Stop/resume and retry scenarios that supersede legacy power fixtures.
 
-use super::{Framework, PKT1_REPORT, QPC_FREQUENCY};
+use crate::model::{Device, PKT1_REPORT};
+use amtptp_core::hid::pipeline::CompletedRead;
+use amtptp_core::spi::io::{Escalation, ReadCompletion, lower_read_completed, read_retry_timer};
 use amtptp_core::spi::runtime::{
-    D0_EXIT_DRAIN_STATUS, DeviceRuntime, DeviceStatus, MAX_READ_RETRIES, MAX_RECOVERY_RETRIES,
-    READ_RETRY_INITIAL_DUE_TIME, RECOVERY_TIMER_DUE_TIME, ReadTracker, ReplenishAction,
+    DeviceStatus, MAX_READ_RETRIES, MAX_RECOVERY_RETRIES, READ_RETRY_INITIAL_DUE_TIME,
+    RECOVERY_TIMER_DUE_TIME,
 };
-use amtptp_core::spi::status::STATUS_SUCCESS;
 
 /// Runs `events` from a new device and checks the state after each one: `(event, status, hidq,
 /// inflight, timer)`.
-fn run(steps: &[(&str, DeviceStatus, &str, &str, &str)]) -> Framework {
-    let mut fw = Framework::new();
+fn run(steps: &[(&str, DeviceStatus, &str, &str, &str)]) -> Device {
+    let mut dev = Device::new();
     for (i, (ev, status, hidq, inflight, timer)) in steps.iter().enumerate() {
         let ctx = format!("step {i} {ev}");
-        let _ret = fw.step(ev, &[]);
-        assert_eq!(fw.rt.device_status(), *status, "{ctx}: status");
-        assert_eq!(fw.hidq(), *hidq, "{ctx}: hidq");
-        assert_eq!(fw.inflight(), *inflight, "{ctx}: inflight");
-        assert_eq!(fw.timer(), *timer, "{ctx}: timer");
+        let _ret = dev.step(ev, &[]);
+        assert_eq!(dev.rt.device_status(), *status, "{ctx}: status");
+        assert_eq!(dev.hidq(), *hidq, "{ctx}: hidq");
+        assert_eq!(dev.inflight(), *inflight, "{ctx}: inflight");
+        assert_eq!(dev.timer(), *timer, "{ctx}: timer");
     }
-    fw
+    dev
 }
 
 const ARMED: &str = "1:-50000000";
@@ -28,9 +29,15 @@ const OFF: &str = "0:0";
 use DeviceStatus::{D0ActiveAndConfigured as ON, D0ActiveAndUnconfigured as UNCONF, D3};
 
 const FAIL: &str = "c0000001";
+const SEND_FAILS: &str = "WdfRequestSend";
 
 fn smio(kind: &str, status: &str) -> String {
     format!("{kind}(lower_setfeature={status})")
+}
+
+/// One framework failure for a step, in the fixtures' `wdf` notation.
+fn failing(function: &str) -> Vec<(String, String)> {
+    vec![(function.to_owned(), "false".to_owned())]
 }
 
 /// `timer-fires-in-d3`: the timer armed by a failed `SelfManagedIoInit` is stopped by the suspend. A
@@ -40,7 +47,7 @@ fn smio(kind: &str, status: &str) -> String {
 fn recovery_timer_after_d0_exit_does_nothing() {
     let init = smio("SelfManagedIoInit", FAIL);
     let restart = smio("SelfManagedIoRestart", "00000000");
-    let fw = run(&[
+    let dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, UNCONF, "-", "-", ARMED),
         ("D0Exit(target=D3)", D3, "-", "-", "0:-50000000"),
@@ -56,10 +63,11 @@ fn recovery_timer_after_d0_exit_does_nothing() {
         (&restart, ON, "u1", "l1", FIRED),
         ("LowerReadComplete(l1,len=76,pkt=pkt1)", ON, "-", "-", FIRED),
     ]);
-    // Only SelfManagedIoInit and the restart sent the mode switch.
-    assert_eq!(fw.set_state_calls, 2);
-    assert_eq!(fw.last_completed.as_deref(), Some("u1"));
-    assert_eq!(fw.output("u1"), PKT1_REPORT);
+    // Only SelfManagedIoInit and the restart sent the switch to multitouch; D0Exit sent the one
+    // back to mouse mode.
+    assert_eq!(dev.io.ext.mode_switches, [true, false, true]);
+    assert_eq!(dev.last_completed().as_deref(), Some("u1"));
+    assert_eq!(dev.output("u1"), PKT1_REPORT);
 }
 
 /// `reads-before-smio-stay-queued`: reads queued while unconfigured each get a lower read as soon as
@@ -67,7 +75,7 @@ fn recovery_timer_after_d0_exit_does_nothing() {
 #[test]
 fn reads_queued_before_configuration_are_served() {
     let init = smio("SelfManagedIoInit", "00000000");
-    let mut fw = run(&[
+    let mut dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         ("READ_REPORT(u1,outlen=30)", UNCONF, "u1", "-", OFF),
         ("READ_REPORT(u2,outlen=30)", UNCONF, "u1,u2", "-", OFF),
@@ -75,12 +83,14 @@ fn reads_queued_before_configuration_are_served() {
         ("READ_REPORT(u3,outlen=30)", ON, "u1,u2,u3", "l1,l2,l3", OFF),
     ]);
     for (read, served) in [("l1", "u1"), ("l2", "u2"), ("l3", "u3")] {
-        let _ret = fw.step(&format!("LowerReadComplete({read},len=76,pkt=pkt1)"), &[]);
-        assert_eq!(fw.last_completed.as_deref(), Some(served));
-        assert_eq!(fw.completions, [(served.to_owned(), STATUS_SUCCESS, 30)]);
+        let _ret = dev.step(&format!("LowerReadComplete({read},len=76,pkt=pkt1)"), &[]);
+        assert_eq!(
+            dev.completions(),
+            [format!("WdfRequestComplete({served},00000000,info=30)")]
+        );
     }
-    assert_eq!(fw.hidq(), "-");
-    assert_eq!(fw.inflight(), "-");
+    assert_eq!(dev.hidq(), "-");
+    assert_eq!(dev.inflight(), "-");
 }
 
 /// `smio-fail-timer-ok-backlog`: a successful recovery timer issues one read per queued request
@@ -88,25 +98,29 @@ fn reads_queued_before_configuration_are_served() {
 #[test]
 fn recovery_timer_serves_the_whole_backlog() {
     let init = smio("SelfManagedIoInit", FAIL);
-    let mut fw = run(&[
+    let mut dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, UNCONF, "-", "-", ARMED),
         ("READ_REPORT(u1,outlen=30)", UNCONF, "u1", "-", ARMED),
         ("READ_REPORT(u2,outlen=30)", UNCONF, "u1,u2", "-", ARMED),
         ("READ_REPORT(u3,outlen=30)", UNCONF, "u1,u2,u3", "-", ARMED),
     ]);
-    let _ret = fw.step("TimerCallback(lower_setfeature=00000000)", &[]);
-    assert_eq!(fw.rt.device_status(), ON);
-    assert_eq!(fw.inflight(), "l1,l2,l3");
-    assert_eq!(fw.qpc_calls, 1, "the timer restarts the reporting clock");
+    let _ret = dev.step("TimerCallback(lower_setfeature=00000000)", &[]);
+    assert_eq!(dev.rt.device_status(), ON);
+    assert_eq!(dev.inflight(), "l1,l2,l3");
+    assert_eq!(dev.qpc_calls(), 1, "the timer restarts the reporting clock");
     for (read, served) in [("l1", "u1"), ("l2", "u2"), ("l3", "u3")] {
-        let _ret = fw.step(&format!("LowerReadComplete({read},len=76,pkt=pkt1)"), &[]);
-        assert_eq!(fw.last_completed.as_deref(), Some(served));
+        let _ret = dev.step(&format!("LowerReadComplete({read},len=76,pkt=pkt1)"), &[]);
+        assert_eq!(dev.last_completed().as_deref(), Some(served));
     }
-    let _ret = fw.step("READ_REPORT(u4,outlen=30)", &[]);
-    assert_eq!(fw.inflight(), "l4");
-    let _ret = fw.step("D0Exit(target=D3)", &[]);
-    assert_eq!(fw.completions, [("u4".to_owned(), D0_EXIT_DRAIN_STATUS, 0)]);
+    let _ret = dev.step("READ_REPORT(u4,outlen=30)", &[]);
+    assert_eq!(dev.inflight(), "l4");
+    let _ret = dev.step("D0Exit(target=D3)", &[]);
+    assert_eq!(
+        dev.completions(),
+        ["WdfRequestComplete(u4,c0000120,info=0)"]
+    );
+    assert_eq!(dev.io.cancelled_labels(), "l4");
 }
 
 /// `stale-timer-after-restart-ok`: the timer armed before `D0Exit` is stopped; a stale callback after
@@ -115,7 +129,7 @@ fn recovery_timer_serves_the_whole_backlog() {
 fn stale_timer_after_successful_restart_does_nothing() {
     let init = smio("SelfManagedIoInit", FAIL);
     let restart = smio("SelfManagedIoRestart", "00000000");
-    let mut fw = run(&[
+    let mut dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, UNCONF, "-", "-", ARMED),
         ("D0Exit(target=D3)", D3, "-", "-", FIRED),
@@ -130,9 +144,9 @@ fn stale_timer_after_successful_restart_does_nothing() {
         ),
         ("READ_REPORT(u1,outlen=30)", ON, "u1", "l1", FIRED),
     ]);
-    assert_eq!(fw.set_state_calls, 2);
-    let _ret = fw.step("LowerReadComplete(l1,len=76,pkt=pkt1)", &[]);
-    assert_eq!(fw.last_completed.as_deref(), Some("u1"));
+    assert_eq!(dev.mode_on_calls(), 2);
+    let _ret = dev.step("LowerReadComplete(l1,len=76,pkt=pkt1)", &[]);
+    assert_eq!(dev.last_completed().as_deref(), Some("u1"));
 }
 
 /// `restart-fail-rearms-timer`: the suspend stops the timer, the failed restart arms it again, and
@@ -141,7 +155,7 @@ fn stale_timer_after_successful_restart_does_nothing() {
 fn failed_restart_rearms_the_timer() {
     let init = smio("SelfManagedIoInit", FAIL);
     let restart = smio("SelfManagedIoRestart", FAIL);
-    let mut fw = run(&[
+    let mut dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, UNCONF, "-", "-", ARMED),
         ("D0Exit(target=D3)", D3, "-", "-", FIRED),
@@ -156,9 +170,9 @@ fn failed_restart_rearms_the_timer() {
             FIRED,
         ),
     ]);
-    let _ret = fw.step("LowerReadComplete(l1,len=76,pkt=pkt1)", &[]);
-    assert_eq!(fw.last_completed.as_deref(), Some("u1"));
-    assert_eq!(fw.output("u1"), PKT1_REPORT);
+    let _ret = dev.step("LowerReadComplete(l1,len=76,pkt=pkt1)", &[]);
+    assert_eq!(dev.last_completed().as_deref(), Some("u1"));
+    assert_eq!(dev.output("u1"), PKT1_REPORT);
 }
 
 /// A read issued before the suspend completes after the resume: it is stale, so it does not consume
@@ -167,7 +181,7 @@ fn failed_restart_rearms_the_timer() {
 fn read_in_flight_across_suspend_does_not_touch_the_new_queue() {
     let init = smio("SelfManagedIoInit", "00000000");
     let restart = smio("SelfManagedIoRestart", "00000000");
-    let mut fw = run(&[
+    let mut dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, ON, "-", "-", OFF),
         ("READ_REPORT(u1,outlen=30)", ON, "u1", "l1", OFF),
@@ -176,26 +190,34 @@ fn read_in_flight_across_suspend_does_not_touch_the_new_queue() {
         (&restart, ON, "-", "l1", OFF),
         ("READ_REPORT(u2,outlen=30)", ON, "u2", "l1,l2", OFF),
     ]);
-    let _ret = fw.step("LowerReadComplete(l1,len=76,pkt=pkt1)", &[]);
-    assert_eq!(fw.last_completed, None);
-    assert_eq!(fw.qpc_calls, 0, "a stale read is not converted");
-    assert_eq!(fw.hidq(), "u2");
-    let _ret = fw.step("LowerReadComplete(l2,len=76,pkt=pkt1)", &[]);
-    assert_eq!(fw.last_completed.as_deref(), Some("u2"));
-    assert_eq!(fw.output("u2"), PKT1_REPORT);
+    assert_eq!(dev.io.cancelled_labels(), "l1", "the suspend cancelled it");
+    let _ret = dev.step("LowerReadComplete(l1,len=76,pkt=pkt1)", &[]);
+    assert_eq!(dev.completion, Some(ReadCompletion::Stale));
+    assert_eq!(
+        dev.calls,
+        ["WdfObjectDelete(l1)", "WdfObjectDelete(m1)"],
+        "a stale read is neither converted nor served"
+    );
+    assert_eq!(dev.hidq(), "u2");
+    let _ret = dev.step("LowerReadComplete(l2,len=76,pkt=pkt1)", &[]);
+    assert_eq!(dev.last_completed().as_deref(), Some("u2"));
+    assert_eq!(dev.output("u2"), PKT1_REPORT);
 }
 
 /// `D0Exit` cancels the queued reads; the recovery timer never re-arms in D3.
 #[test]
 fn suspend_disarms_a_pending_timer() {
     let init = smio("SelfManagedIoInit", FAIL);
-    let fw = run(&[
+    let dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, UNCONF, "-", "-", ARMED),
         ("READ_REPORT(u1,outlen=30)", UNCONF, "u1", "-", ARMED),
         ("D0Exit(target=D3)", D3, "-", "-", FIRED),
     ]);
-    assert_eq!(fw.completions, [("u1".to_owned(), D0_EXIT_DRAIN_STATUS, 0)]);
+    assert_eq!(
+        dev.completions(),
+        ["WdfRequestComplete(u1,c0000120,info=0)"]
+    );
     assert_eq!(RECOVERY_TIMER_DUE_TIME, -50_000_000);
 }
 
@@ -205,40 +227,108 @@ fn suspend_disarms_a_pending_timer() {
 fn failed_recovery_timer_retries_then_escalates() {
     let init = smio("SelfManagedIoInit", FAIL);
     let cb_fail = format!("TimerCallback(lower_setfeature={FAIL})");
-    let mut fw = run(&[
+    let mut dev = run(&[
         ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
         (&init, UNCONF, "-", "-", ARMED),
         ("READ_REPORT(u1,outlen=30)", UNCONF, "u1", "-", ARMED),
     ]);
     for _ in 1..MAX_RECOVERY_RETRIES {
-        let _ret = fw.step(&cb_fail, &[]);
-        assert!(!fw.device_failed);
-        assert_eq!(fw.timer(), ARMED);
+        let _ret = dev.step(&cb_fail, &[]);
+        assert_eq!(dev.io.ext.failed, None);
+        assert_eq!(dev.timer(), ARMED);
     }
-    let _ret = fw.step(&cb_fail, &[]);
-    assert!(fw.device_failed);
-    assert_eq!(fw.timer(), FIRED);
+    let _ret = dev.step(&cb_fail, &[]);
+    assert_eq!(dev.io.ext.failed, Some(Escalation::ModeRecovery));
+    assert_eq!(dev.timer(), FIRED);
 }
 
+/// A lower read that cannot be sent leaves its upstream read queued and arms the read-retry timer
+/// with a growing delay. Past `MAX_READ_RETRIES` failures in a row the device is failed. A read that
+/// completes ends the run.
 #[test]
 fn lower_read_failure_replenishes_with_backoff_and_escalates() {
-    let rt = DeviceRuntime::new();
-    let mut tracker = ReadTracker::<u32>::new();
-    rt.on_d0_entry(QPC_FREQUENCY);
-    let _out =
-        rt.on_self_managed_io_init_or_restart(&mut tracker, STATUS_SUCCESS, || QPC_FREQUENCY);
-
+    let init = smio("SelfManagedIoInit", "00000000");
+    let mut dev = run(&[
+        ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
+        (&init, ON, "-", "-", OFF),
+    ]);
     for attempt in 0..MAX_READ_RETRIES {
-        let expected_due = READ_RETRY_INITIAL_DUE_TIME * (1_i64 << attempt.min(5));
+        let upper = attempt + 1;
+        let _ret = dev.step(
+            &format!("READ_REPORT(u{upper},outlen=30)"),
+            &failing(SEND_FAILS),
+        );
+        let due = READ_RETRY_INITIAL_DUE_TIME * (1_i64 << attempt.min(5));
         assert_eq!(
-            rt.note_lower_read_failure(),
-            ReplenishAction::Retry(expected_due)
+            dev.calls.last().map(String::as_str),
+            Some(format!("WdfTimerStart(retry,{due})").as_str())
+        );
+        assert_eq!(dev.io.ext.failed, None);
+        assert_eq!(dev.inflight(), "-");
+    }
+    assert_eq!(dev.hidq(), "u1,u2,u3,u4,u5,u6");
+
+    // The retry timer issues the reads the queued upstream reads are missing.
+    let issued = read_retry_timer(&mut dev.io, &dev.rt);
+    assert_eq!(issued, 6);
+    assert_eq!(dev.inflight(), "l7,l8,l9,l10,l11,l12");
+
+    // A completed read resets the budget: the next failure starts from the initial delay.
+    let _ret = dev.step("LowerReadComplete(l7,len=76,pkt=pkt1)", &[]);
+    let _ret = dev.step("READ_REPORT(u7,outlen=30)", &failing(SEND_FAILS));
+    assert_eq!(
+        dev.calls.last().map(String::as_str),
+        Some(format!("WdfTimerStart(retry,{READ_RETRY_INITIAL_DUE_TIME})").as_str())
+    );
+
+    // One failure more than the budget fails the device.
+    for attempt in 1..=MAX_READ_RETRIES {
+        let upper = 7 + attempt;
+        let _ret = dev.step(
+            &format!("READ_REPORT(u{upper},outlen=30)"),
+            &failing(SEND_FAILS),
         );
     }
-    assert_eq!(rt.note_lower_read_failure(), ReplenishAction::FailDevice);
-    rt.reset_read_failures();
+    assert_eq!(dev.io.ext.failed, Some(Escalation::ReadReplenish));
     assert_eq!(
-        rt.note_lower_read_failure(),
-        ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME)
+        dev.calls.last().map(String::as_str),
+        Some("WdfDeviceSetFailed(ReadReplenish)")
     );
+}
+
+/// A lower read the lower driver fails counts against the same budget, and leaves the upstream read
+/// queued for the retry timer.
+#[test]
+fn a_failed_lower_read_arms_the_retry_timer() {
+    let init = smio("SelfManagedIoInit", "00000000");
+    let mut dev = run(&[
+        ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
+        (&init, ON, "-", "-", OFF),
+        ("READ_REPORT(u1,outlen=30)", ON, "u1", "l1", OFF),
+    ]);
+    let (memory, ticket) = dev.io.complete_lower(1);
+    let failed = 0xC000_009C_u32 as i32;
+    let completion = lower_read_completed(
+        &mut dev.io,
+        &dev.rt,
+        dev.trackpad,
+        CompletedRead {
+            read: 1,
+            memory,
+            ticket,
+            status: failed,
+            information: 0,
+            packet: &[],
+        },
+    );
+    assert_eq!(completion, ReadCompletion::LowerFailed(failed));
+    assert_eq!(
+        dev.io.take_calls(),
+        [
+            format!("WdfTimerStart(retry,{READ_RETRY_INITIAL_DUE_TIME})"),
+            "WdfObjectDelete(l1)".to_owned(),
+            "WdfObjectDelete(m1)".to_owned(),
+        ]
+    );
+    assert_eq!(dev.hidq(), "u1", "the upstream read waits for the retry");
 }
