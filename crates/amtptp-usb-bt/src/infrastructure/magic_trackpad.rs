@@ -9,6 +9,9 @@ pub use crate::infrastructure::bcm5974::config::{
     Bcm5974Param, MAGIC_TRACKPAD_2_PID as HID_PID_MAGIC_TRACKPAD_2,
     USB_VENDOR_ID_APPLE as HID_VID_APPLE_USB,
 };
+use crate::infrastructure::bth::{
+    MODE_SWITCH_REPORT_ID, MODE_SWITCH_REPORT_LEN, MULTITOUCH_REPORT_ID,
+};
 
 /// `HID_VID_APPLE_BT` (Device.h:15): Apple's Bluetooth vendor ID.
 pub const HID_VID_APPLE_BT: u16 = 0x004C;
@@ -93,12 +96,16 @@ impl Transport {
                 payload: &[0x02, 0x01, 0x00, 0x00],
             },
             Self::Bluetooth => ModeSwitch {
-                report_id: 0xF1,
-                payload: &[0xF1, 0x02, 0x01],
+                report_id: MODE_SWITCH_REPORT_ID,
+                payload: &BT_MODE_SWITCH,
             },
         }
     }
 }
+
+/// The Bluetooth mode switch, `F1 02 01`, sent to the vendor collection that `AmtPtpBthFilter`
+/// declares: its type fixes its length to the declared one (`bth::MODE_SWITCH_REPORT_LEN`).
+const BT_MODE_SWITCH: [u8; MODE_SWITCH_REPORT_LEN] = [MODE_SWITCH_REPORT_ID, 0x02, 0x01];
 
 /// One mode-switch feature report: `HID_XFER_PACKET.reportId` and the `reportBufferLen` bytes at
 /// `reportBuffer`.
@@ -167,7 +174,7 @@ pub const fn multitouch_report_id(vendor_id: u16) -> u8 {
     if vendor_id == HID_VID_APPLE_USB {
         0x02
     } else {
-        0x31
+        MULTITOUCH_REPORT_ID
     }
 }
 

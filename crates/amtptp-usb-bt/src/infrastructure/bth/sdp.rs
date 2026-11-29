@@ -218,6 +218,62 @@ pub fn descriptor_declares_report(descriptor: &[u8], id: u8) -> bool {
     false
 }
 
+/// Main item tag (with its size bits cleared) of an `Input` item.
+const MAIN_INPUT: u8 = 0x80;
+/// Main item tag (with its size bits cleared) of a `Feature` item.
+const MAIN_FEATURE: u8 = 0xB0;
+
+/// Bytes of report `id` of one kind (`main`: [`MAIN_INPUT`] or [`MAIN_FEATURE`]) as `descriptor`
+/// declares it, report ID included: the `Report Size` x `Report Count` bits of every such main item
+/// under that `Report ID`, rounded up to bytes. 0 if the descriptor has none.
+///
+/// Reads short items only, without `Push`/`Pop`, and global values of at most two bytes: enough for
+/// [`VENDOR_TLC`], which it checks at compile time.
+const fn declared_report_len(descriptor: &[u8], main: u8, id: u8) -> usize {
+    let mut rest = descriptor;
+    let (mut size, mut count, mut current, mut bits) = (0_usize, 0_usize, 0_usize, 0_usize);
+    while let [prefix, tail @ ..] = rest {
+        let data_len = match *prefix & 3 {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        let value = match (data_len, tail) {
+            (1, [low, ..]) => *low as usize,
+            (2 | 4, [low, high, ..]) => *low as usize | ((*high as usize) << 8),
+            _ => 0,
+        };
+        match *prefix & 0xFC {
+            0x74 => size = value,
+            0x94 => count = value,
+            0x84 => current = value,
+            tag if tag == main && current == id as usize => bits += size * count,
+            _ => {}
+        }
+        rest = tail;
+        let mut skip = data_len;
+        while skip > 0 {
+            if let [_, after @ ..] = rest {
+                rest = after;
+            }
+            skip -= 1;
+        }
+    }
+    if bits == 0 { 0 } else { 1 + bits.div_ceil(8) }
+}
+
+/// Length of the mode-switch feature report (`0xF1`) that [`VENDOR_TLC`] declares, report ID
+/// included. HIDCLASS rejects a `SET_FEATURE` of another length, so the collection filter's mode
+/// switch must be exactly this long.
+pub const MODE_SWITCH_REPORT_LEN: usize =
+    declared_report_len(&VENDOR_TLC, MAIN_FEATURE, MODE_SWITCH_REPORT_ID);
+const _: () = assert!(MODE_SWITCH_REPORT_LEN == 3);
+// HIDCLASS delivers whole declared reports, so the padded `0x31` report must be its declared length.
+const _: () = assert!(
+    declared_report_len(&VENDOR_TLC, MAIN_INPUT, MULTITOUCH_REPORT_ID) == PADDED_REPORT_LEN
+);
+
 /// Most elements between the stream and the report descriptor text: the attribute lists, one
 /// attribute list, the `HIDDescriptorList` value, a class-descriptor sequence and the text.
 const MAX_DEPTH: usize = 5;

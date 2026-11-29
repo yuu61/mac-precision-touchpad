@@ -31,5 +31,6 @@ pub use report::{
     RAW_REPORT_MAX_LEN, pad_interrupt_payload, unpad_report,
 };
 pub use sdp::{
-    SdpAugmentError, VENDOR_TLC, augment_sdp_attribute_list, descriptor_declares_report,
+    MODE_SWITCH_REPORT_LEN, SdpAugmentError, VENDOR_TLC, augment_sdp_attribute_list,
+    descriptor_declares_report,
 };

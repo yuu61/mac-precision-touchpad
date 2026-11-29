@@ -201,3 +201,21 @@ fn the_tlc_is_a_well_formed_collection() {
     assert_eq!(PADDED_REPORT_LEN, 140);
     assert_eq!(PADDED_PAYLOAD_LEN, 141);
 }
+
+/// The declared lengths the filters rely on (also checked at compile time), and that the walk tells
+/// the input and feature reports apart.
+#[test]
+fn the_tlc_declares_the_reports_the_filters_exchange() {
+    let len = |main, id| declared_report_len(&VENDOR_TLC, main, id);
+    assert_eq!(len(MAIN_INPUT, MULTITOUCH_REPORT_ID), PADDED_REPORT_LEN);
+    assert_eq!(
+        len(MAIN_FEATURE, MODE_SWITCH_REPORT_ID),
+        MODE_SWITCH_REPORT_LEN
+    );
+    assert_eq!(MODE_SWITCH_REPORT_LEN, 3);
+    assert_eq!(len(MAIN_FEATURE, MULTITOUCH_REPORT_ID), 0);
+    assert_eq!(len(MAIN_INPUT, MODE_SWITCH_REPORT_ID), 0);
+    // The Magic Trackpad 2's own reports: feature 0x55 (64 bytes) and input 0x90 (3 + 5 + 8 bits).
+    assert_eq!(declared_report_len(&MT2_DESCRIPTOR, MAIN_FEATURE, 0x55), 65);
+    assert_eq!(declared_report_len(&MT2_DESCRIPTOR, MAIN_INPUT, 0x90), 3);
+}
