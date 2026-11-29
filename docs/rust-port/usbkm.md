@@ -25,9 +25,9 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | KM-B1 | FIXED (PR #7) | `ptp_hid::scan_time::ScanClock` reports the time since the first report of the session in 100 µs units: the first report is 0 and the 16-bit value wraps every 6.5536 s. D0Entry caches the QPC frequency (`UsbHardware::query_performance_frequency`) and starts a new session (`lifecycle::d0_entry`). The reader passes the return value of `KeQueryPerformanceCounter(NULL)`, the counter, not the out-parameter (`wdf_support::time::query_performance_counter`). |
 | KM-B2 | FIXED (PR #7) | GET_FEATURE 0x08 writes all 257 bytes, the report ID and the 256-byte certification blob (`ptp_hid::feature::write_hqa_report`). Information stays 0 (KM-B13). |
 | KM-B3 | PRESERVED (P1) wire, FIXED (P2) buffer | Both setup packets keep `wLength = 4` (`wellspring::WELLSPRING_DATA_LEN`). The SET_REPORT data stage is `[buf0, mode, buf2, buf3]`. The buffer is a full 4 bytes, zeroed by `set_wellspring_mode`, so there is no pool overrun on the read and no over-read on the write. Bytes the device does not return are `00`. |
-| KM-B4 | FIXED (P2) | `ControlTransfer::allocate_transfer_buffer` returns `Err(status)` and `set_wellspring_mode` returns that status. There is no `WdfObjectDelete(NULL)`: the buffer type's `Drop` deletes only a real allocation. |
+| KM-B4 | FIXED (P2) | The port does not allocate a buffer per transfer: one 4-byte buffer lives under the mode-switch lock (`DeviceContext::mode_switch_lock`). No allocation can fail, and there is no `WdfObjectDelete(NULL)`. |
 | KM-B5 | PRESERVED (P3) | The GET_REPORT byte count is not checked. |
-| KM-B6 | FIXED (P2) | When `WdfRequestRetrieveOutputMemory` fails for a dequeued READ_REPORT, `input::complete_read_report(.., Err(status))` completes it with that status and Information 0. In C it leaked, non-cancelable, and removal hung. This failure takes precedence over DATA_ERROR, as in the C order. |
+| KM-B6 | FIXED (P2) | When `WdfRequestRetrieveOutputMemory` fails for a dequeued READ_REPORT, the read pipeline (`amtptp_core::hid::pipeline::deliver_to_parked_read`) completes it with that status and Information 0. In C it leaked, non-cancelable, and removal hung. This failure takes precedence over DATA_ERROR, as in the C order. |
 | KM-B7 | FIXED (P2) | When the output buffer is shorter than 50 bytes, the request is completed with `STATUS_BUFFER_TOO_SMALL` (the `WdfMemoryCopyFromBuffer` status) and nothing is written. In C it leaked. DATA_ERROR takes precedence, as in the C order. |
 | KM-B8 | PRESERVED (P1) | More than 5 finger blocks give `ReadReportResult::DataError`, which completes with `STATUS_DATA_ERROR` and Information 0. The check sits inside the `PtpReportTouch` gate. |
 | KM-B9 | FIXED (P3) | `lifecycle::configure_continuous_reader` returns the `WdfUsbTargetPipeConfigContinuousReader` status, and PrepareHardware fails with it. |
@@ -104,20 +104,23 @@ Details:
     result. The test asserts that it is a buffer the driver never touched: either the previous case's `out`
     (`req-none`, a 3-contact report for a 2-finger packet) or the untouched prefill (`req-none-6fingers`). `res`,
     `completed` and the queue depths are compared.
-  - The `ops` of the 27 records per file that carry it are not compared. That is the WDF call order of the reader
-    callback, which the glue owns: it is documented in `input`'s module docs, and the order-relevant outcomes are
-    asserted via `res`.
+  - Each record runs through the driver's reader completion (`reader::interrupt_packet`) on the recording
+    framework model (`tests/usb/model.rs`). A packet of another length while raw mode is requested therefore queues
+    the mode recovery, where the C record only says it was dropped. The `ops` of the 27 records per file that carry
+    it are not compared with the model's call log; the order-relevant outcomes are asserted via `res`.
 - **wire.txt**:
-  - PrepareHardware (37 + 1 B20 + 2 P3: `pipes-int-out-first` takes the interrupt IN pipe 1, and
-    `fail-cont-reader-masked` returns the reader failure), D0Entry (45 + 1 B4) and D0Exit (24 + 1 B4 + 2 B10: the OFF transfer failed, the port returns `STATUS_SUCCESS` and
-    reports the C return value as `mode_switch_status`) run through
-    `lifecycle::*`. Each
-    asserts the status, `ctx_out`, the wire bytes and the normalized WDF call list (`fake::normalize_ops`). That
-    list includes `mem_create`, `ctl_xfer` setup/dir/mdlen and `obj_delete`.
-  - The 42 `driver_entry` and 41 `device_add` steps are WDF configuration the glue performs. For these the test
-    asserts the injected framework status, the core constants (`DEFAULT_QUEUE`, `INPUT_QUEUE`,
-    `DEVICE_INTERFACE_GUID`) against the `queuecreate`/`devif` ops, the call order without the B12 call, and the
-    initial context.
+  - PrepareHardware (35 + 1 B20 + 2 P3: `pipes-int-out-first` takes the interrupt IN pipe 1, and
+    `fail-cont-reader-masked` returns the reader failure), D0Entry (41 + 2 P3) and D0Exit (24 + 2 B10: the OFF
+    transfer failed, the port returns `STATUS_SUCCESS` and reports the C return value as `mode_switch_status`) run
+    through `lifecycle::*`. Each asserts the status, `ctx_out`, the wire bytes and the normalized WDF call list
+    (`fake::normalize_ops`: `ctl_xfer` setup/dir/mdlen and the USB target calls). The C driver's per-transfer
+    `mem_create` and `obj_delete` are dropped from that list, because the port keeps one transfer buffer.
+  - The two scenarios that fail that allocation (`d0entry-memcreate-fail`, `d0exit-memcreate-fail`, 15 records,
+    KM-B4) are not replayed: the port has no allocation to fail (bucket `retired/c_transfer_allocation_B4`).
+  - The 40 `driver_entry` and 39 `device_add` steps are WDF configuration of the driver crate, which no host test
+    runs. For these the test only asserts the injected framework status and the initial context. (The queue
+    constants the test used to compare, `DEFAULT_QUEUE` and `INPUT_QUEUE`, were never read by the driver and are
+    gone.)
   - The 7 cleanup steps assert "no WDF call, no context change".
   - The 37 `harness_*` / `note` lines are directives for the fake and are consumed (buckets `harness_directive`,
     `harness_note`).
@@ -138,9 +141,11 @@ These were all resolved in stage 2; see "Driver (stage 2)" below. The reader ord
 as listed, `GET_DEVICE_ATTRIBUTES` reads `usb_device_ids()`, the concurrency is preserved, and the masked reader
 status is traced in `UsbIo::configure_continuous_reader`.
 
-- The order inside the reader completion is: `process_packet` (pure), then `WdfIoQueueRetrieveNextRequest`, then
-  output memory, then `complete_read_report`. Skipping the dequeue on `PacketAction::Discard` is required: a
-  bad-length packet must leave the pended request queued.
+- The reader completion is `reader::interrupt_packet`: the packet is validated first (a bad-length packet must
+  leave the pended request queued), and then, under the pipeline lock, the mode is checked again before
+  `WdfIoQueueRetrieveNextRequest`, the report, the output memory and the copy
+  (`amtptp_core::hid::pipeline::deliver_to_parked_read`). A mode switch that gets in between drops the frame and
+  leaves the request queued; before, the request was taken first and then failed with `STATUS_UNSUCCESSFUL`.
 - The core cannot express the DeviceAdd sequence (WDF owns `DeviceInit` and the context memory). The glue must
   follow the crate docs: `WdfFdoInitSetFilter`, PnP callbacks (prepare, D0Entry, D0Exit only), `WdfDeviceCreate`,
   `ptr.write(DeviceState::new())` plus `on_device_create()`, device interface, default queue, then InputQueue,
@@ -163,10 +168,10 @@ The KMDF glue makes the WDF calls and leaves the hardware-independent decisions 
 | `device.rs` | `AmtPtpDeviceUsbKmEvtDevicePrepareHardware` | `evt_device_prepare_hardware` (`PAGE`) → `lifecycle::prepare_hardware` |
 | `device.rs` | `AmtPtpEvtDeviceD0Entry`, `AmtPtpEvtDeviceD0Exit` | `evt_device_d0_entry`, `evt_device_d0_exit` (non-paged) → `lifecycle::d0_entry` / `d0_exit` |
 | `usb.rs` | `SelectInterruptInterface`, `AmtPtpConfigContReaderForInterruptEndPoint`, `AmtPtpSetWellspringMode` (WDF calls) | `UsbIo` (`UsbHardware` + `ControlTransfer`), `TransferBuffer` |
-| `queue.rs` | `AmtPtpDeviceUsbKmQueueInitialize` | `queue_initialize` (`PAGE`), configs built from `lifecycle::DEFAULT_QUEUE` / `INPUT_QUEUE` |
+| `queue.rs` | `AmtPtpDeviceUsbKmQueueInitialize` | `queue_initialize` (`PAGE`): the default queue, `InputQueue` and the passive-level queue |
 | `queue.rs` | `AmtPtpDeviceUsbKmEvtIoDeviceControl` + `AmtPtpGetHidDescriptor`, `AmtPtpGetDeviceAttribs`, `AmtPtpGetReportDescriptor`, `AmtPtpDispatchReadReportRequests`, `AmtPtpReportFeatures`, `AmtPtpSetFeatures` | `evt_io_internal_device_control` → `hid::route_internal_ioctl` + `hid::*` / `feature::*` |
 | `queue.rs` | `AmtPtpDeviceUsbKmEvtIoStop` | `evt_io_stop` (registered, trace only) |
-| `interrupt.rs` | `AmtPtpEvtUsbInterruptPipeReadComplete`, `AmtPtpEvtUsbInterruptReadersFailed` | `evt_usb_interrupt_pipe_read_complete`, `evt_usb_interrupt_readers_failed` |
+| `interrupt.rs` | `AmtPtpEvtUsbInterruptPipeReadComplete`, `AmtPtpEvtUsbInterruptReadersFailed` | `evt_usb_interrupt_pipe_read_complete` → `reader::interrupt_packet` over `ReaderCalls` (the framework calls), `evt_usb_interrupt_readers_failed` |
 | `context.rs` | `DEVICE_CONTEXT` / `DeviceGetContext` | `DeviceContext` (WDF context name `"DEVICE_CONTEXT"`) / `DeviceContext::of` |
 | `trace.rs` | WPP (`Trace.h`), `DbgDevicePowerString` | TraceLogging provider `AmtPtpDeviceUsbKmTraceProvider` {b409cf52-f41a-4193-98c2-bad95204203b}, keywords = the WPP flag bits, `power_state_name` |
 
@@ -178,8 +183,9 @@ The KMDF glue makes the WDF calls and leaves the hardware-independent decisions 
   not use `WdfRequestCompleteWithInformation(status, 0)`, which would overwrite that value.
 - **Framework copies.** The descriptors and the READ_REPORT go through `WdfRequestRetrieveOutputMemory` and
   `WdfMemoryCopyFromBuffer`, so the copy status is the framework's own. The attributes go through
-  `WdfRequestRetrieveOutputBuffer(Request, 32, ..)`. The core decides the precedence (`complete_read_report_to`);
-  the WDFMEMORY wrapper `queue::RequestOutputMemory` does the copy.
+  `WdfRequestRetrieveOutputBuffer(Request, 32, ..)`. For the READ_REPORT the read pipeline decides the precedence
+  (`amtptp_core::hid::pipeline::deliver_to_parked_read`); for the descriptors the WDFMEMORY wrapper
+  `queue::RequestOutputMemory` does the copy.
 - **Wellspring transfers.** The setup packet handed to WDF is the one the C builds
   (`WDF_USB_CONTROL_SETUP_PACKET_INIT` plus `Type = Class`). It is the core's `UsbSetupPacket::to_bytes` with
   wLength left 0 (fixture `setup_raw`), placed in `WDF_USB_CONTROL_SETUP_PACKET.Generic.Bytes`.
@@ -206,7 +212,7 @@ The KMDF glue makes the WDF calls and leaves the hardware-independent decisions 
 |---|---|---|
 | KM-B12 | FIXED (P2) | `WdfPdoInitAllowForwardingRequestToParent` is not called. `evt_device_add` calls only `WdfFdoInitSetFilter` and then CreateDevice. |
 | KM-B16 / KM-B24 | FIXED (P2) / PRESERVED | `queue::xfer_packet` reads `Irp->UserBuffer` only after the core's 16-byte check, and NULL becomes `None`. The report slice is `(reportBuffer, reportBufferLen)`, and a NULL `reportBuffer` becomes a literal empty slice, never `from_raw_parts(NULL, ..)`. hidclass is trusted for the length. |
-| KM-B27 / KM-B3 / KM-B4 | FIXED (P2) | `UsbIo::allocate_transfer_buffer` calls `WdfMemoryCreate(WDF_NO_OBJECT_ATTRIBUTES, NonPagedPoolNx, 'PTPC', 4, ..)`. `TransferBuffer::drop` calls `WdfObjectDelete` once, and only for a real allocation. |
+| KM-B27 / KM-B3 / KM-B4 | FIXED (P2) | No `WdfMemoryCreate` per transfer: `UsbIo::serialized` lends the 4-byte buffer that lives under the mode-switch lock in the (non-paged) device context. |
 | KM-B9 | FIXED (P3) | `UsbIo::configure_continuous_reader` traces a failed `WdfUsbTargetPipeConfigContinuousReader` (`WdfUsbTargetPipeConfigContinuousReaderFailed`) and returns the status; the core returns it from PrepareHardware. |
 | KM-B6 / KM-B7 | FIXED (P2) | The reader completes a dequeued READ_REPORT on every path: the retrieval status, `STATUS_DATA_ERROR`, or the `WdfMemoryCopyFromBuffer` status. Each failure is traced. The `Request` guard's drop fallback (`STATUS_UNSUCCESSFUL`) is unreachable. |
 | KM-X5 | FIXED (P2) | `UsbIo::control_transfer` returns `STATUS_INVALID_DEVICE_STATE` when no `WDFUSBDEVICE` exists yet. `queue::retrieve_output_memory` maps a (framework-impossible) success with a NULL WDFMEMORY to `STATUS_INVALID_DEVICE_STATE`, so a READ_REPORT is never completed as success without data. That only happens for a SET_FEATURE input mode 3 before the first PrepareHardware, which hidclass never sends. The C would send on a NULL handle, a bugcheck. The other unreachable NULLs are guarded the same way: a missing context, a missing InputQueue in the dispatcher (`STATUS_INVALID_DEVICE_STATE`) or in the reader (packet dropped), and a missing pipe handle (start fails with `STATUS_INVALID_DEVICE_STATE`, stop is skipped). |
@@ -243,8 +249,8 @@ These additions are backward compatible: the slice-based functions and the exist
 
 - `output::OutputMemory`: the request output buffer as written by `WdfMemoryCopyFromBuffer`. The `[u8]`
   implementation is the documented model, `STATUS_BUFFER_TOO_SMALL` with nothing written.
-- `hid::get_hid_descriptor_to`, `hid::get_report_descriptor_to`, `input::complete_read_report_to`: generic over
-  `OutputMemory`. The old slice functions now delegate to them, and the success status is the copy status, as in
+- `hid::get_hid_descriptor_to`, `hid::get_report_descriptor_to`: generic over
+  `OutputMemory`. (`input::complete_read_report_to` is gone: the READ_REPORT is completed by the read pipeline.) The old slice functions now delegate to them, and the success status is the copy status, as in
   C.
 - `lifecycle::UsbHardware::interrupt_pipe_selected(Option<u8>)`: a default no-op hook, called with `None` at the
   start of every selection and with `Some(index)` where the C assigns `InterruptPipe`. It is pinned by a unit test.
