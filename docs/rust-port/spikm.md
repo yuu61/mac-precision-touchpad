@@ -30,10 +30,10 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | SPI-B9c | FIXED (P2) | Packet bytes at or past `min((LONG)Information, 1024)` read as 0 (`input::SpiPacket`). C read stale or uninitialized lookaside bytes there. The fixtures compare `out_tail0` on `b9=1` records. |
 | SPI-B10 | FIXED (P2), required of the glue (stage 2) | The use-after-free is removed. In the completion routine the glue reads the memory handle first, then deletes the lower request, then the memory. |
 | SPI-B11 | PRESERVED (P1) | A lower completion that finds `HidQueue` empty drops the data. No QPC call, no clock sample and no new read follow. |
-| SPI-B12 | FIXED (P3) | `SelfManagedIoSuspend` stops the recovery timer. The timer callback works only on a device in D0 that still waits for the mode switch (`runtime::DeviceRuntime::begin_recovery`), and only marks it configured if no suspend happened meanwhile (`finish_recovery`). Success issues one lower read per queued request. |
+| SPI-B12 | FIXED (P3) | `SelfManagedIoSuspend` stops the recovery timer. The timer callback works only on a device in D0 that still waits for the mode switch, and only for a start of the current epoch (`session::SpiSession::begin_recovery`, SPI-X13), and only marks it configured if no suspend happened meanwhile (`finish_recovery`). Success issues one lower read per queued request. |
 | SPI-B13 | FIXED (P3) | Every transition to configured (SelfManagedIoInit/Restart or the timer) issues a lower read for each upstream read already in `HidQueue` (`session::SpiSession::backlog_reads`). |
 | SPI-B14 | FIXED (P3) for reads, PRESERVED for the mode | `SelfManagedIoSuspend` starts a new epoch and cancels the lower reads in flight (`runtime::ReadTracker`, behind a spin lock in the glue). A read from an earlier epoch is dropped when it completes and never consumes a request queued after the resume. D0Exit still does not send `SetState(FALSE)`. |
-| SPI-B15 | FIXED (P2) | `DeviceStatus`, the ScanTime clock (`ScanClock`, which replaced `LastReportTime` in PR #7) and the PTP flags are atomics (`runtime::DeviceRuntime`, `feature::PtpSettings`). Their single-variable semantics are the same as before. |
+| SPI-B15 | FIXED (P2) | The ScanTime clock (`ScanClock`, which replaced `LastReportTime` in PR #7) and the PTP flags are atomics (`runtime::DeviceRuntime`, `feature::PtpSettings`). Their single-variable semantics are the same as before. `DeviceStatus` and the two retry budgets are one `session::SpiSession` under the pipeline lock, with the epoch of the reads in flight (audit S5). |
 | SPI-B16 | PRESERVED (P1) | Unknown internal IOCTLs complete with `STATUS_NOT_SUPPORTED` and are not forwarded (`ioctl::classify_internal_ioctl`). |
 | SPI-B17 | RESOLVED | The INF no longer binds 0x0280 to this driver (it is a USB KMDF binding). `device::SPI_MODELS` is the only PID list; the `xtask` INF test checks that every SPI binding resolves to it. |
 | SPI-B18 | FIXED (Step 2) | The Family 1 Y logical maximum is 6217, matching the table's `6089 - (-128)` span (`descriptors::AXES_F1`). |
@@ -55,6 +55,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | SPI-X4 | The mode-switch buffer is an 8-byte-aligned `#[repr(C, align(8))]` struct (`wire::SetStatePacket`). C cast an unaligned `UCHAR[255]`. The bytes, including the self-pointer to offset 16, are the same as in C. |
 | SPI-X5 | The config-table lookup iterates the 9 entries and does not rely on a sentinel. The result is identical for every input. |
 | SPI-X6 | All packet fields are decoded as explicit little-endian `i16`/`u8` reads, not through packed or unaligned struct access. |
+| SPI-X13 | Not in C (audit R5). Both timers are started after the lock is released and stopped without waiting, so a callback can still run after a suspend, and after the next `D0Entry`. `session::SpiSession` records the epoch of every start, and a callback acts only on an unconsumed start of the current epoch: a stale mode-recovery callback sends no mode switch while `SelfManagedIoRestart` sends its own, and a stale read-retry callback issues no lower reads while the restart issues the backlog (which gave a parked read two lower reads). A stale callback is traced (`PowerRecoveryTimerSkipped`, `ReadRetryTimerSkipped`). Shown on the recording model (`tests/spi/fixture_power/stale_timers.rs`); not observed on hardware. |
 
 ### Kept as C (worth knowing)
 
@@ -193,7 +194,7 @@ Lower reads that the driver creates itself are never wrapped in `Request`. They 
   Without it a lower driver that never completes them hung device start or resume (on the PnP/power thread), or the timer's work item. A slow S3 wake that exceeds the timeout fails that attempt only: the 5 s recovery timer (commit e92581b) retries the mode switch. If the lower driver ignores the cancellation, the framework keeps waiting for its completion and returns its real status. Both sends run at PASSIVE_LEVEL, as in C.
 - **SPI-B12/B13/B14 in the glue**:
   - `SelfManagedIoSuspend` suspends the read tracker under its `WDFSPINLOCK`, references the reads it hands out, stops the timer with `Wait = FALSE`, then cancels and dereferences each read. Nothing waits for the cancelled reads; their completions are stale and are dropped. D0Exit does not send `SetState(FALSE)`.
-  - The timer callback takes a recovery ticket first and does nothing (not even the mode switch) unless the device is in D0 and unconfigured.
+  - The timer callback takes a recovery ticket first and does nothing (not even the mode switch) unless the device is in D0 and unconfigured and the timer was started in the current epoch (SPI-X13). The read-retry timer checks its start the same way.
   - Every transition to configured reads the `HidQueue` depth (`WdfIoQueueGetState`) and issues the missing lower reads.
 - **SPI-B16**: unknown internal IOCTLs complete with `STATUS_NOT_SUPPORTED` and are not forwarded. Non-internal request types have no queue callback, so the framework forwards them down (filter rule), as in C.
 - **Identity and inheritance**: the PnP/power callback setter is the only `WdfDeviceInitSet*` call. The filter therefore inherits these from the lower device:
@@ -222,8 +223,8 @@ Events:
 - driver and device setup: `DriverEntry`, `WdfDriverCreateFailed`, `DriverContextCleanup`, `DeviceAdd`, `CreateDeviceFailed`, `QueueCreateFailed`;
 - PrepareHardware: `PrepareHardware`, `PrepareHardwareFailed`;
 - power: `D0Entry`, `D0Exit` (with the number of cancelled reads);
-- mode switch: `SetState`, `SetStateFailed`, `SetStateFailedRetryIn5s`, `PowerRecoveryTimer`;
+- mode switch: `SetState`, `SetStateFailed`, `SetStateFailedRetryIn5s`, `PowerRecoveryTimer`, `PowerRecoveryTimerSkipped`, `ModeRecoveryEscalated`;
 - IOCTLs: `IoctlNotSupported`, `HidRequestFailed`, `GetStringForwardFailed`, `GetFeatureFailed`, `SetFeature`;
-- read path: `ForwardToHidQueueFailed`, `LowerReadIssueFailed`, `LowerReadSendFailed`, `LowerReadDropped`, `LowerReadTooShort`, `ReportCopyFailed`.
+- read path: `ForwardToHidQueueFailed`, `LowerReadIssueFailed`, `LowerReadSendFailed`, `LowerReadDropped`, `LowerReadTooShort`, `ReportCopyFailed`, `ReadRetryTimerSkipped`, `ReadReplenishEscalated`.
 
 Nothing is traced for a report that is delivered.

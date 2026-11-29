@@ -23,7 +23,7 @@ use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, Family, SpiTrackpadInfo, family_for_product, lookup_trackpad,
 };
 use amtptp_core::spi::input::{MAX_FILLED_CONTACTS, packet_len_for};
-use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime};
+use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime, ReadTracker};
 use amtptp_core::spi::session::{DeviceStatus, ModeSwitched, SpiSession};
 use amtptp_core::spi::status::{STATUS_BUFFER_TOO_SMALL, STATUS_DEVICE_DATA_ERROR, STATUS_SUCCESS};
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
@@ -196,7 +196,7 @@ fn replay(e: &Expect) -> Tally {
         rt.restart_clock(lrt_in);
         session.enter_d0();
         assert_eq!(
-            session.mode_switched(STATUS_SUCCESS),
+            session.mode_switched(&ReadTracker::<u32>::new(), STATUS_SUCCESS),
             ModeSwitched::Configured
         );
         rt.restart_clock(lrt_in);

@@ -88,7 +88,7 @@ pub fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
     let issued =
         pipeline::issue_lower_read(io, (), |reads, session, read| session.admit(reads, read));
     if matches!(issued, Issued::Failed(_)) {
-        let action = io.with_pipeline(|_, pipeline| pipeline.session.read_failed());
+        let action = io.with_pipeline(|_, pipeline| pipeline.session.read_failed(&pipeline.reads));
         note_read_failure(io, action);
     }
     issued
@@ -178,7 +178,7 @@ pub fn lower_read_completed<Io: SpiIo>(
             return Step::Stale;
         }
         if !nt_success(status) {
-            return Step::LowerFailed(pipeline.session.read_failed());
+            return Step::LowerFailed(pipeline.session.read_failed(&pipeline.reads));
         }
         pipeline.session.read_succeeded();
         Step::Delivered(pipeline::deliver_to_parked_read(

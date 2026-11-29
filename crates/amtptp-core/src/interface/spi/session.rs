@@ -100,9 +100,19 @@ pub enum ClaimRefused {
 }
 
 /// The SPI driver's state under the pipeline lock.
+///
+/// Both timers are started once the lock is released and stopped without waiting
+/// (`SelfManagedIoSuspend`), so a callback can still run after a suspend: one that was already queued
+/// or running, or a timer started just after the suspend stopped it. Each start is therefore
+/// recorded here with the epoch it belongs to, and a callback acts only on a start of the current
+/// epoch, which it consumes (audit R5).
 #[derive(Debug)]
 pub struct SpiSession {
     phase: Phase,
+    /// The epoch of the last start of the mode-recovery timer that no callback has consumed.
+    recovery_timer: Option<u32>,
+    /// The epoch of the last start of the read-retry timer that no callback has consumed.
+    read_retry_timer: Option<u32>,
 }
 
 impl Default for SpiSession {
@@ -115,7 +125,11 @@ impl SpiSession {
     /// A device just created: in D3.
     #[must_use]
     pub const fn new() -> Self {
-        Self { phase: Phase::D3 }
+        Self {
+            phase: Phase::D3,
+            recovery_timer: None,
+            read_retry_timer: None,
+        }
     }
 
     /// The current phase.
@@ -148,12 +162,17 @@ impl SpiSession {
     }
 
     /// The mode switch of `SelfManagedIoInit` / `SelfManagedIoRestart` returned `status`.
-    pub const fn mode_switched(&mut self, status: NtStatus) -> ModeSwitched {
+    pub const fn mode_switched<R, const N: usize>(
+        &mut self,
+        reads: &ReadTracker<R, N>,
+        status: NtStatus,
+    ) -> ModeSwitched {
         if nt_success(status) {
             self.configure();
             ModeSwitched::Configured
         } else {
             self.enter_d0();
+            self.recovery_timer = Some(reads.epoch());
             ModeSwitched::StartRecoveryTimer(RECOVERY_TIMER_DUE_TIME)
         }
     }
@@ -162,14 +181,16 @@ impl SpiSession {
         self.phase = Phase::Configured { read_failures: 0 };
     }
 
-    /// The mode-recovery timer fired: the epoch to check the attempt against, if the device is still
-    /// waiting for the mode switch.
+    /// The mode-recovery timer fired: the epoch to check the attempt against, if the timer was
+    /// started in the current epoch and the device is still waiting for the mode switch.
     #[must_use]
     pub fn begin_recovery<R, const N: usize>(
-        &self,
+        &mut self,
         reads: &ReadTracker<R, N>,
     ) -> Option<RecoveryTicket> {
-        matches!(self.phase, Phase::Unconfigured { .. }).then_some(RecoveryTicket {
+        let started_now = self.recovery_timer.take() == Some(reads.epoch());
+        let waiting = matches!(self.phase, Phase::Unconfigured { .. });
+        (started_now && waiting).then_some(RecoveryTicket {
             epoch: reads.epoch(),
         })
     }
@@ -197,6 +218,7 @@ impl SpiSession {
             recovery_failures: failures,
         };
         if failures < MAX_RECOVERY_RETRIES {
+            self.recovery_timer = Some(reads.epoch());
             RecoveryAction::Retry(RECOVERY_TIMER_DUE_TIME)
         } else {
             RecoveryAction::FailDevice
@@ -241,7 +263,7 @@ impl SpiSession {
     }
 
     /// A lower read could not be issued, or the lower driver failed it.
-    pub fn read_failed(&mut self) -> ReplenishAction {
+    pub fn read_failed<R, const N: usize>(&mut self, reads: &ReadTracker<R, N>) -> ReplenishAction {
         let Phase::Configured { read_failures } = &mut self.phase else {
             return ReplenishAction::None;
         };
@@ -250,7 +272,15 @@ impl SpiSession {
             return ReplenishAction::FailDevice;
         }
         let shift = read_failures.saturating_sub(1).min(5);
+        self.read_retry_timer = Some(reads.epoch());
         ReplenishAction::Retry(READ_RETRY_INITIAL_DUE_TIME.saturating_mul(1_i64 << shift))
+    }
+
+    /// The read-retry timer fired: whether it was started in the current epoch, while the device
+    /// is configured.
+    #[must_use]
+    pub fn read_retry_due<R, const N: usize>(&mut self, reads: &ReadTracker<R, N>) -> bool {
+        self.read_retry_timer.take() == Some(reads.epoch()) && self.is_configured()
     }
 
     /// `SelfManagedIoSuspend` / `D0Exit`: the device is in D3 and a new epoch starts. Returns the

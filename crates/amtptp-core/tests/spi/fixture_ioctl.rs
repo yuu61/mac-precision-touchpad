@@ -4,6 +4,7 @@
 use super::common;
 
 use amtptp_core::spi::ioctl::{InternalIoctl, NOT_SUPPORTED_STATUS, classify_internal_ioctl};
+use amtptp_core::spi::runtime::ReadTracker;
 use amtptp_core::spi::session::{DeviceStatus, SpiSession};
 use amtptp_core::spi::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
 use common::{Record, Tally, load, wdf_failures};
@@ -24,11 +25,11 @@ fn session_in(ds: u32) -> SpiSession {
         2 => session.enter_d0(),
         1 => {
             session.enter_d0();
-            let _switched = session.mode_switched(STATUS_SUCCESS);
+            let _switched = session.mode_switched(&ReadTracker::<u32>::new(), STATUS_SUCCESS);
         }
         _ => {
             session.enter_d0();
-            let _switched = session.mode_switched(STATUS_UNSUCCESSFUL);
+            let _switched = session.mode_switched(&ReadTracker::<u32>::new(), STATUS_UNSUCCESSFUL);
         }
     }
     assert_eq!(session.status() as u32, ds);

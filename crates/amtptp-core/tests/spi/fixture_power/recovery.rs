@@ -270,7 +270,7 @@ fn lower_read_failure_replenishes_with_backoff_and_escalates() {
 
     // The retry timer issues the reads the queued upstream reads are missing.
     let issued = read_retry_timer(&mut dev.io);
-    assert_eq!(issued, 6);
+    assert_eq!(issued, Some(6));
     assert_eq!(dev.inflight(), "l7,l8,l9,l10,l11,l12");
 
     // A completed read resets the budget: the next failure starts from the initial delay.

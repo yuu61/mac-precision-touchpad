@@ -15,6 +15,7 @@
 //! behaviour.
 
 mod recovery;
+mod stale_timers;
 
 use super::common::{Record, Tally, load, wdf_failures};
 use super::model::{Device, call};

@@ -17,6 +17,7 @@ use amtptp_core::spi::session::{
 };
 use amtptp_core::spi::status::{
     NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
+    STATUS_UNSUCCESSFUL,
 };
 use amtptp_core::spi::wire::{
     LOWER_ATTRIBUTES_IOCTL, LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN, LOWER_READ_IOCTL,
@@ -216,7 +217,7 @@ fn wire_records() {
             let ev = r.get("ev");
             if ev.starts_with("SelfManagedIo") {
                 let mut qpc = 0;
-                let switched = session.mode_switched(lower_status);
+                let switched = session.mode_switched(&ReadTracker::<u32>::new(), lower_status);
                 // The callback always returns STATUS_SUCCESS.
                 assert_eq!(r.status("status"), STATUS_SUCCESS, "{ctx}");
                 if let ModeSwitched::StartRecoveryTimer(due) = switched {
@@ -243,9 +244,11 @@ fn wire_records() {
                 assert_eq!(ev, "TimerCallback", "{ctx}");
                 assert_eq!(r.get("status"), "-", "{ctx}");
                 let tracker = ReadTracker::<u32>::new();
+                // The timer runs after a failed SelfManagedIoInit started it.
+                let _switched = session.mode_switched(&tracker, STATUS_UNSUCCESSFUL);
                 let ticket = session
                     .begin_recovery(&tracker)
-                    .expect("unconfigured device");
+                    .expect("started, unconfigured device");
                 assert_eq!(
                     session.finish_recovery(&tracker, ticket, lower_status),
                     RecoveryAction::Configured
@@ -265,7 +268,7 @@ fn wire_records() {
         } else if case.starts_with("lower-read-") {
             let (_, _rt, mut session) = bring_up();
             assert_eq!(
-                session.mode_switched(STATUS_SUCCESS),
+                session.mode_switched(&ReadTracker::<u32>::new(), STATUS_SUCCESS),
                 ModeSwitched::Configured
             );
             assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
