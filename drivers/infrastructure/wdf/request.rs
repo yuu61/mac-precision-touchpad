@@ -182,11 +182,7 @@ impl Request {
         // SAFETY: valid owned request (from_raw contract); `queue` is a valid
         // queue handle (caller contract).
         let status = unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfRequestForwardToIoQueue,
-                self.handle.get(),
-                queue
-            )
+            call_unsafe_wdf_function_binding!(WdfRequestForwardToIoQueue, self.handle.get(), queue)
         };
         if NT_SUCCESS(status) {
             let _transferred = self.into_raw();
@@ -226,8 +222,9 @@ impl Request {
         );
         // SAFETY: valid owned request, formatted above; `target` is a valid
         // I/O target (caller contract); `options` is initialized.
-        let sent =
-            unsafe { call_unsafe_wdf_function_binding!(WdfRequestSend, raw, target, &raw mut options) };
+        let sent = unsafe {
+            call_unsafe_wdf_function_binding!(WdfRequestSend, raw, target, &raw mut options)
+        };
         if sent != 0 {
             let _transferred = self.into_raw();
             Ok(())

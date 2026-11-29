@@ -50,7 +50,12 @@ pub(crate) unsafe fn queue_initialize(device: WDFDEVICE, context: &DeviceContext
     let mut queue: WDFQUEUE = ptr::null_mut();
     // SAFETY: live device; `config` initialized; `WDF_NO_OBJECT_ATTRIBUTES` inherits execution level.
     let status = unsafe {
-        wdf_hid::create_queue(device, &mut config, WDF_NO_OBJECT_ATTRIBUTES, &raw mut queue)
+        wdf_hid::create_queue(
+            device,
+            &mut config,
+            WDF_NO_OBJECT_ATTRIBUTES,
+            &raw mut queue,
+        )
     };
     if !NT_SUCCESS(status) {
         tlg::write_event!(

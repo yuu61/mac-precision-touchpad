@@ -484,11 +484,7 @@ unsafe fn lower_packet_slice<'a>(params: PWDF_REQUEST_COMPLETION_PARAMS) -> &'a 
     let mut buffer_size: usize = 0;
     // SAFETY: `output_memory` is the live lookaside memory formatted on the lower read.
     let buffer = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfMemoryGetBuffer,
-            output_memory,
-            &raw mut buffer_size
-        )
+        call_unsafe_wdf_function_binding!(WdfMemoryGetBuffer, output_memory, &raw mut buffer_size)
     };
     if buffer.is_null() {
         &[]
