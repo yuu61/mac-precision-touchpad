@@ -282,7 +282,8 @@ pub const MAX_READER_RESTARTS: u32 = 3;
 /// Decision returned by [`on_readers_failed`] for `EvtUsbTargetPipeReadersFailed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReaderFailureAction {
-    /// Return `TRUE` so WDF resets the pipe and restarts the continuous reader.
+    /// Return `TRUE` so WDF resets the pipe and restarts the continuous reader, and start the reader
+    /// watchdog ([`READER_WATCHDOG_DUE_TIME`], [`reader_watchdog_due`]).
     Restart,
     /// Return `FALSE` quietly (e.g. cancelled during power-down or device removed).
     Stop,
@@ -312,6 +313,27 @@ pub fn on_readers_failed(
     } else {
         ReaderFailureAction::FailDevice
     }
+}
+
+/// Due time of the reader watchdog, started with every [`ReaderFailureAction::Restart`]: 2 s,
+/// relative, in 100 ns units (not in C).
+///
+/// A reader failure is also how an unplugged cable first shows itself: on hardware (2026-11-30) the
+/// failure came up to 0.56 s before `D0Exit`, with the same statuses (`STATUS_UNSUCCESSFUL`,
+/// `USBD_STATUS_XACT_ERROR`). `D0Exit` stops the watchdog, so it only acts on a device that stayed.
+pub const READER_WATCHDOG_DUE_TIME: i64 = -2 * 10_000_000;
+
+/// The reader watchdog, [`READER_WATCHDOG_DUE_TIME`] after a reader restart: whether the device is
+/// restarted (`WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`). Not in C.
+///
+/// It is due while no valid packet has arrived since the failure. On hardware a Magic Trackpad 2
+/// whose read failed while it switched from Bluetooth to the cable stayed present, but sent nothing
+/// after the pipe reset and the reader restart, until its device node was restarted (audit R9). An
+/// idle trackpad sends nothing either; it is then restarted needlessly, which costs a few
+/// milliseconds after a failure that is rare.
+#[must_use]
+pub fn reader_watchdog_due(state: &DeviceState) -> bool {
+    state.reader_failures() > 0
 }
 
 /// What `AmtPtpDeviceUsbKmEvtIoStop` does with a request.

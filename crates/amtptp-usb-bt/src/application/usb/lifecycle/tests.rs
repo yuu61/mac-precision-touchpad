@@ -183,6 +183,32 @@ fn prepare_hardware_twice_configures_the_reader_twice() {
 }
 
 #[test]
+fn the_reader_watchdog_is_due_until_a_valid_packet_arrives() {
+    let state = DeviceState::new();
+    assert!(!reader_watchdog_due(&state));
+    // The statuses of a removal or a stop neither restart the reader nor make the watchdog due.
+    assert_eq!(
+        on_readers_failed(&state, STATUS_CANCELLED, 0),
+        ReaderFailureAction::Stop
+    );
+    assert_eq!(
+        on_readers_failed(&state, STATUS_DEVICE_NOT_CONNECTED, 0),
+        ReaderFailureAction::Stop
+    );
+    assert!(!reader_watchdog_due(&state));
+    // The failure of a device that stayed (hardware: `STATUS_UNSUCCESSFUL`, `USBD_STATUS_XACT_ERROR`).
+    assert_eq!(
+        on_readers_failed(&state, 0xC000_0001_u32 as i32, 0xC000_0011_u32 as i32),
+        ReaderFailureAction::Restart
+    );
+    assert!(reader_watchdog_due(&state));
+    // A valid packet (`reader::interrupt_packet`) or `D0Entry` ends it.
+    state.reset_reader_failures();
+    assert!(!reader_watchdog_due(&state));
+    assert_eq!(READER_WATCHDOG_DUE_TIME, -20_000_000);
+}
+
+#[test]
 fn constants_and_reader_failure_budget() {
     let state = DeviceState::new();
     assert_eq!(io_stop(1), IoStopAction::None);

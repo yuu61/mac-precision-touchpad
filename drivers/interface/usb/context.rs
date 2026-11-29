@@ -51,6 +51,9 @@ pub(crate) struct DeviceContext {
     passive_queue: AtomicPtr<WDFQUEUE__>,
     /// The mode-recovery work item (not in C).
     pub(crate) mode_recovery: AtomicPtr<wdk_sys::WDFWORKITEM__>,
+    /// The reader watchdog (not in C): started when the continuous reader is restarted after a
+    /// failure, stopped in `D0Exit` (`lifecycle::reader_watchdog_due`).
+    pub(crate) reader_watchdog: AtomicPtr<wdk_sys::WDFTIMER__>,
     /// Serializes the wellspring mode switches (not in C): created in `create_device`, held by
     /// `UsbIo::serialized` around each outermost `GET_REPORT`/`SET_REPORT` sequence.
     pub(crate) mode_switch_lock: WaitLock<[u8; WELLSPRING_DATA_LEN]>,
@@ -74,6 +77,7 @@ impl DeviceContext {
             input_queue: AtomicPtr::new(ptr::null_mut()),
             passive_queue: AtomicPtr::new(ptr::null_mut()),
             mode_recovery: AtomicPtr::new(ptr::null_mut()),
+            reader_watchdog: AtomicPtr::new(ptr::null_mut()),
             mode_switch_lock: WaitLock::new([0; WELLSPRING_DATA_LEN]),
             pipeline: SpinLocked::new(Delivery::new()),
             state: DeviceState::new(),

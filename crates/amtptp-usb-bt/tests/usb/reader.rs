@@ -4,7 +4,7 @@
 use super::fake::FakeHw;
 use super::model::{Usb, completion, with_parked_reads};
 use amtptp_core::hid::pipeline::{DeliveryStep, UpperReads as _, drain_completions};
-use amtptp_usb_bt::usb::lifecycle;
+use amtptp_usb_bt::usb::lifecycle::{self, ReaderFailureAction};
 use amtptp_usb_bt::usb::reader::{
     Packet, interrupt_packet, mode_recovery_work_item, reader_stopped,
 };
@@ -169,6 +169,26 @@ fn nothing_is_delivered_while_wellspring_mode_is_off() {
     assert_eq!(io.take_calls(), Vec::<String>::new());
     assert_eq!(completion(&io, uppers[0]), None);
     assert_eq!(io.fw.parked_labels(), "u1");
+}
+
+/// After a reader failure the watchdog stays due until a valid frame arrives: a packet in another
+/// format (it queues the mode recovery) does not end it.
+#[test]
+fn only_a_valid_frame_ends_a_reader_failure() {
+    let (state, _hw) = started();
+    let (mut io, _uppers) = with_parked_reads(vec![vec![0; 50]; 2]);
+    assert_eq!(
+        lifecycle::on_readers_failed(&state, 0xC000_0001_u32 as i32, 0xC000_0011_u32 as i32),
+        ReaderFailureAction::Restart
+    );
+    assert!(lifecycle::reader_watchdog_due(&state));
+    assert_eq!(
+        interrupt_packet(&mut io, &state, &[0_u8; 8]),
+        Packet::RecoveryQueued
+    );
+    assert!(lifecycle::reader_watchdog_due(&state));
+    let _touch = delivered(&mut io, &state, &touch_packet());
+    assert!(!lifecycle::reader_watchdog_due(&state));
 }
 
 /// `D0Exit` ends with the parked reads cancelled, after a running mode recovery finished.
