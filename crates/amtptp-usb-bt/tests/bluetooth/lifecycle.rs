@@ -2,20 +2,23 @@
 //! read-issue path and its faults, the work item, `READ_REPORT` and `GET_STRING` dispatch, and the
 //! pipeline FIFO order.
 //!
+//! The records run the driver's own callbacks (`amtptp_usb_bt::bluetooth::io`) on the recording
+//! framework model; the framework calls are compared, in order, with the ones C made
+//! (`common::calls`).
+//!
 //! The HIDCLASS detour is gone (the data source replaces it, `amtptp_usb_bt::bluetooth::bth`): its
 //! records are counted as removed, `SelfManagedIoInit` is checked against the new start (static
 //! identity, no I/O until the source opens), and `GET_STRING` against the data source's strings.
 
 use super::common;
+use super::model::{Bt, complete_read, completed, device, pending_reads, read_buffer, upper};
 
+use amtptp_usb_bt::bluetooth::io::{
+    add_device, d0_entry, d0_exit, dispatch_internal_ioctl, issue_lower_read, prepare_hardware,
+    recovery_timer, recovery_work_item, self_managed_io_init,
+};
 use amtptp_usb_bt::bluetooth::{
     DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, STATUS_SUCCESS, config,
-};
-use common::add::add_device;
-use common::dispatch::dispatch_internal_ioctl;
-use common::pipeline::{complete_lower_read, issue_lower_read, work_item_callback};
-use common::pnp::{
-    d0_entry, d0_exit, prepare_hardware, recovery_timer_callback, self_managed_io_init,
 };
 use common::*;
 
@@ -30,11 +33,28 @@ const REMOVED_DETOUR: &str = "removed: the HIDCLASS detour (replaced by the data
 const SOURCE_INIT: &str =
     "data source: SelfManagedIoInit sets the static identity and waits for the source";
 const SOURCE_STRING: &str = "data source: GET_STRING answered from the source's strings";
+const REORDERED: &str = "reordered: an unsent read is deleted before the timer starts";
 
-/// The corrected expectation of the records whose C behaviour is fixed: (events, `st_out`,
-/// `lower_reads_pending`).
-fn p3_expectation(case: &str, r: &Rec) -> Option<(Vec<String>, DeviceSnapshot, Option<i128>)> {
-    match case {
+/// C's events of a failed send with the timer start moved after the two deletes. C started the timer
+/// and then deleted the unsent read; the pipeline deletes what it did not send on its own path, and the
+/// driver starts the timer after it.
+fn timer_after_deletes(mut events: Vec<String>) -> Vec<String> {
+    let timer = events
+        .iter()
+        .position(|e| e.starts_with("WdfTimerStart("))
+        .expect("C started the timer");
+    let start = events.remove(timer);
+    events.push(start);
+    events
+}
+
+/// The corrected expectation of the records whose C behaviour is fixed or whose calls the port makes
+/// in another order: (events, `st_out`, `lower_reads_pending`, bucket).
+fn changed_expectation(
+    case: &str,
+    r: &Rec,
+) -> Option<(Vec<String>, DeviceSnapshot, Option<i128>, &'static str)> {
+    let (events, state, pending) = match case {
         // HF-B30: PrepareHardware no longer zeroes the IDs.
         "prepare-hardware-after-start" => {
             let st_in = parse_state(r.get("st_in"));
@@ -43,15 +63,26 @@ fn p3_expectation(case: &str, r: &Rec) -> Option<(Vec<String>, DeviceSnapshot, O
             out.product_id = st_in.product_id;
             out.version_number = st_in.version_number;
             out.ptp_input_on = true;
-            Some((events(r), out, None))
+            (events(r), out, None)
         }
         // C issued a read for an unconfigured device, and the timer marked a device without the detour
         // configured; both now do nothing.
         "workitem-run-unconfigured" | "timer-without-detour" => {
-            Some((Vec::new(), parse_state(r.get("st_in")), Some(0)))
+            (Vec::new(), parse_state(r.get("st_in")), Some(0))
         }
-        _ => None,
-    }
+        // C started the timer and then deleted the unsent read; the pipeline deletes what it did not
+        // send on its own path, and the driver starts the timer after it.
+        "issue-read-send-fails" => {
+            return Some((
+                timer_after_deletes(events(r)),
+                parse_state(r.get("st_out")),
+                None,
+                REORDERED,
+            ));
+        }
+        _ => return None,
+    };
+    Some((events, state, pending, P3))
 }
 
 fn state_in(r: &Rec) -> DeviceSnapshot {
@@ -65,7 +96,7 @@ fn state_in(r: &Rec) -> DeviceSnapshot {
 /// `AddDevice`: checks the fixture's object configuration against `config`, then the call sequence.
 fn replay_add_device(record: &Rec, tally: &mut Tally) {
     let case = record.case();
-    let mut mock = Mock::new();
+    let mut mock = device();
     let fixture_ev = events(record);
     let fault: Option<(&'static str, i32)> = match case {
         "device-add-ok" | "device-add-wdm-do-null" => None,
@@ -78,8 +109,8 @@ fn replay_add_device(record: &Rec, tally: &mut Tally) {
         "device-add-read-queue-fails" => Some(("ReadQueue", RESOURCE_FAIL)),
         other => panic!("unknown AddDevice case {other}"),
     };
-    mock.faults.add = fault;
-    mock.faults.wdm_null = case == "device-add-wdm-do-null";
+    mock.ext.add_fault = fault;
+    mock.ext.wdm_null = case == "device-add-wdm-do-null";
     let ret = add_device(&mut mock);
 
     // C: (name, result) of every call, and its return value.
@@ -88,11 +119,13 @@ fn replay_add_device(record: &Rec, tally: &mut Tally) {
         .filter(|e| !e.starts_with("WdfDeviceCreateDeviceInterface("))
         .map(|e| ev_name_result(e))
         .collect();
+    // The model prints a status without its `0x`.
     let got: Vec<(String, Option<String>)> = mock
-        .ev
+        .fw
+        .calls
         .iter()
         .map(|e| match e.split_once('=') {
-            Some((n, s)) => (n.to_owned(), Some(s.to_owned())),
+            Some((n, s)) => (n.to_owned(), Some(format!("0x{s}"))),
             None => (e.clone(), None),
         })
         .collect();
@@ -222,10 +255,10 @@ fn replay_lifecycle() {
             tally.add(REMOVED_DETOUR);
             continue;
         }
-        let mut m = Mock::new();
+        let mut m = device();
         let mut ret = None;
         match op {
-            "PtpFilterPrepareHardware" => ret = Some(prepare_hardware(&state)),
+            "PtpFilterPrepareHardware" => ret = Some(prepare_hardware(&mut m, &state)),
             "PtpFilterDeviceD0Entry" => ret = Some(d0_entry(&state)),
             "PtpFilterDeviceD0Exit" => {
                 let parked: usize = case
@@ -233,12 +266,14 @@ fn replay_lifecycle() {
                     .and_then(|n| n.parse().ok())
                     .expect("parked count");
                 for _ in 0..parked {
-                    let q = m.add_upper(Upper::with_output(50, 0xEE));
-                    m.read_queue.push_back(q);
+                    let q = upper(&mut m, 50, 0xEE);
+                    m.fw.parked.push_back(q);
                 }
-                ret = Some(d0_exit(&mut m, &state));
-                for (i, u) in m.uppers.iter().enumerate() {
-                    let (s, info) = u.completed.expect("drained");
+                let exited = d0_exit(&mut m, &state);
+                assert_eq!(exited.drained, parked, "{case}");
+                ret = Some(exited.status);
+                for (i, request) in m.fw.uppers.keys().enumerate() {
+                    let (s, info) = completed(&m, *request).expect("drained");
                     assert_eq!(
                         format!("completed:{}:{info}", st(s)),
                         r.get(&format!("upper{}", i + 1))
@@ -253,7 +288,7 @@ fn replay_lifecycle() {
                     STATUS_SUCCESS,
                     "{case}"
                 );
-                assert!(m.ev.is_empty(), "{case}: {:?}", m.ev);
+                assert!(m.fw.calls.is_empty(), "{case}: {:?}", m.fw.calls);
                 let mut want = snap;
                 want.vendor_id = 0x004C;
                 want.product_id = 0x0265;
@@ -265,68 +300,62 @@ fn replay_lifecycle() {
             "PtpFilterInputIssueTransportRequest" => {
                 match case {
                     "issue-read-ok" => {}
-                    "issue-read-request-create-fails" => {
-                        m.faults.lower_create = Some(RESOURCE_FAIL);
-                    }
-                    "issue-read-lookaside-fails" => m.faults.lookaside = Some(RESOURCE_FAIL),
-                    "issue-read-format-fails" => m.faults.lower_format = Some(FORMAT_FAIL),
-                    "issue-read-send-fails" => m.faults.lower_send_false = true,
+                    "issue-read-request-create-fails" => m.faults.create = Some(RESOURCE_FAIL),
+                    "issue-read-lookaside-fails" => m.faults.memory = Some(RESOURCE_FAIL),
+                    "issue-read-format-fails" => m.faults.format = Some(FORMAT_FAIL),
+                    "issue-read-send-fails" => m.faults.send = true,
                     other => panic!("unknown case {other}"),
                 }
-                issue_lower_read(&mut m, &state);
+                let _issued = issue_lower_read(&mut m, &state);
             }
             "PtpFilterWorkItemCallback" => {
                 assert_eq!(d0_entry(&state), 0);
-                work_item_callback(&mut m, &state);
+                assert_eq!(recovery_work_item(&mut m, &state), None);
             }
             "PtpFilterRecoveryTimerCallback" => {
                 assert_eq!(d0_entry(&state), 0);
-                recovery_timer_callback(&mut m, &state);
+                recovery_timer(&mut m, &state);
             }
             "FilterEvtIoIntDeviceControl" if case.starts_with("get-string") => {
                 // Before the source is open there are no strings: completed with the failure.
-                let req = m.add_upper(Upper::with_output(128, 0xCC));
+                let req = upper(&mut m, 128, 0xCC);
                 dispatch_internal_ioctl(&mut m, &state, req, 128, 0, IOCTL_HID_GET_STRING);
                 assert_eq!(
-                    m.ev,
+                    m.fw.calls,
                     [
-                        "CopyString(req=upper1)",
-                        // Information untouched (the mock's sentinel 0x5A5A).
-                        "WdfRequestComplete(req=upper1,status=0xc0000184,info=23130)",
+                        "CopyString(u1)",
+                        // Information untouched (the model's preset 0x5A5A).
+                        "WdfRequestComplete(u1,c0000184,info=23130)",
                     ],
                     "{case}"
                 );
                 assert_eq!(
-                    m.uppers[req].completed,
+                    completed(&m, req),
                     Some((
                         amtptp_usb_bt::bluetooth::STATUS_INVALID_DEVICE_STATE,
                         0x5A5A
                     )),
                     "{case}"
                 );
-                assert!(!m.read_queue.contains(&req));
+                assert!(!m.fw.parked.contains(&req));
                 assert_eq!(state.snapshot(), snap, "{case}");
                 tally.add(SOURCE_STRING);
                 continue;
             }
             "FilterEvtIoIntDeviceControl" => {
-                let code = {
-                    if case == "read-report-forward-fails" {
-                        m.faults.forward = Some(FORMAT_FAIL);
-                    }
-                    IOCTL_HID_READ_REPORT
-                };
-                let req = m.add_upper(Upper::with_output(128, 0xCC));
-                dispatch_internal_ioctl(&mut m, &state, req, 128, 0, code);
-                let u = &m.uppers[req];
-                let disp = match (u.completed, m.read_queue.contains(&req)) {
+                if case == "read-report-forward-fails" {
+                    m.faults.park = Some(FORMAT_FAIL);
+                }
+                let req = upper(&mut m, 128, 0xCC);
+                dispatch_internal_ioctl(&mut m, &state, req, 128, 0, IOCTL_HID_READ_REPORT);
+                let disp = match (completed(&m, req), m.fw.parked.contains(&req)) {
                     (Some((s, info)), false) => {
                         assert_eq!(st(s), r.get("status"));
                         assert_eq!(info as i128, r.num("info"));
                         "completed"
                     }
                     (None, true) => "queued",
-                    (None, false) => "forwarded",
+                    (None, false) => panic!("{case}: neither completed nor queued"),
                     _ => panic!("{case}: completed and queued"),
                 };
                 assert_eq!(disp, r.get("disp"), "{case}");
@@ -340,73 +369,67 @@ fn replay_lifecycle() {
             (Some(s), want) => assert_eq!(st(s), want, "{case}"),
             (None, want) => assert_eq!(want, "-", "{case}"),
         }
-        let p3 = p3_expectation(case, r);
-        let (mut expected_events, expected_state, expected_pending) = match p3.clone() {
-            Some(expected) => expected,
-            None => (
-                events(r),
-                parse_state(r.get("st_out")),
-                r.opt("lower_reads_pending").map(num),
-            ),
-        };
-        if op == "FilterEvtIoIntDeviceControl*2+PtpFilterInputRequestCompletionCallback" {
-            for event in &mut expected_events {
-                *event = event.replace("freq_ptr=nonnull", "freq_ptr=null");
-            }
-        }
-        assert_eq!(m.ev, expected_events, "{case}");
+        let (expected_events, expected_state, expected_pending, bucket) =
+            changed_expectation(case, r).unwrap_or_else(|| {
+                (
+                    events(r),
+                    parse_state(r.get("st_out")),
+                    r.opt("lower_reads_pending").map(num),
+                    "exact",
+                )
+            });
+        assert_eq!(port_calls(&m.fw.calls), c_calls(&expected_events), "{case}");
         assert_eq!(state.snapshot(), expected_state, "{case}");
         if let Some(d) = r.opt("readq_depth") {
-            assert_eq!(m.read_queue.len() as i128, num(d), "{case}");
+            assert_eq!(m.fw.parked.len() as i128, num(d), "{case}");
         }
         if let Some(p) = expected_pending {
-            assert_eq!(i128::from(m.lower_reads_pending), p, "{case}");
+            assert_eq!(pending_reads(&m).len() as i128, p, "{case}");
         }
-        tally.add(if p3.is_some() { P3 } else { "exact" });
+        tally.add(bucket);
     }
     let total = tally.assert(&[
         (SKIP_DRIVER_ENTRY, 3),
         (ADD_EXACT, 5),
         (ADD_P2, 4),
         (P3, 3),
+        (REORDERED, 1),
         (REMOVED_DETOUR, 13),
         (SOURCE_INIT, 11),
         (SOURCE_STRING, 2),
-        ("exact", 12),
+        ("exact", 11),
     ]);
     assert_eq!(total, TOTAL);
 }
 
 /// Two upper `READ_REPORTs` (each issues a lower read), then one lower completion delivering to the
 /// first parked request (FIFO).
-fn replay_pipeline(r: &Rec, m: &mut Mock, state: &DeviceState) {
-    for _ in 0..2 {
-        let req = m.add_upper(Upper::with_output(50, 0xEE));
-        dispatch_internal_ioctl(m, state, req, 50, 0, IOCTL_HID_READ_REPORT);
-    }
-    assert_eq!(
+fn replay_pipeline(r: &Rec, m: &mut Bt, state: &DeviceState) {
+    let queues = |m: &Bt| {
         format!(
             "readq:{},lower:{}",
-            m.read_queue.len(),
-            m.lower_reads_pending
-        ),
-        r.get("after_dispatch")
-    );
+            m.fw.parked.len(),
+            pending_reads(m).len()
+        )
+    };
+    let first = upper(m, 50, 0xEE);
+    dispatch_internal_ioctl(m, state, first, 50, 0, IOCTL_HID_READ_REPORT);
+    let second = upper(m, 50, 0xEE);
+    dispatch_internal_ioctl(m, state, second, 50, 0, IOCTL_HID_READ_REPORT);
+    assert_eq!(queues(m), r.get("after_dispatch"));
     let packet = r.bytes("lower_in");
-    m.lower_buf[..packet.len()].copy_from_slice(&packet);
-    let ticket = sent_read(m, 0);
-    complete_lower_read(m, state, 0, (), ticket, STATUS_SUCCESS, packet.len());
-    m.lower_reads_pending -= 1;
-    assert_eq!(
-        format!(
-            "readq:{},lower:{}",
-            m.read_queue.len(),
-            m.lower_reads_pending
-        ),
-        r.get("after_completion")
+    let oldest = pending_reads(m)[0];
+    let _completion = complete_read(
+        m,
+        state,
+        oldest,
+        STATUS_SUCCESS,
+        packet.len(),
+        &read_buffer(&packet, 0),
     );
+    assert_eq!(queues(m), r.get("after_completion"));
     assert_eq!(r.get("upper1"), "completed");
-    assert_eq!(m.uppers[0].completed, Some((0, 50)));
+    assert_eq!(completed(m, first), Some((0, 50)));
     assert_eq!(r.get("upper2"), "queued");
-    assert!(m.uppers[1].completed.is_none() && m.read_queue.contains(&1));
+    assert!(completed(m, second).is_none() && m.fw.parked.contains(&second));
 }

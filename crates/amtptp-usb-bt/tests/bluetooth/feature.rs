@@ -7,8 +7,9 @@
 
 use super::common;
 
+use super::model::{Feature, completed, device, upper};
 use amtptp_usb_bt::bluetooth::DeviceState;
-use common::dispatch::dispatch_internal_ioctl;
+use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use common::*;
 
 use amtptp_core::hid::common::REPORTID_PTPHQA;
@@ -48,14 +49,18 @@ fn replay_feature_reports() {
             );
             buf.resize(rblen, 0);
         }
-        let mut m = Mock::new();
-        let mut upper = Upper::with_output(0, 0);
-        upper.feature = (r.get("ub") == "1").then(|| Feature {
-            rid: r.num("rid") as u8,
-            buf,
-            rblen,
-        });
-        let req = m.add_upper(upper);
+        let mut m = device();
+        let req = upper(&mut m, 0, 0);
+        if r.get("ub") == "1" {
+            m.ext.features.insert(
+                req,
+                Feature {
+                    rid: r.num("rid") as u8,
+                    buf,
+                    rblen,
+                },
+            );
+        }
         dispatch_internal_ioctl(
             &mut m,
             &state,
@@ -66,8 +71,8 @@ fn replay_feature_reports() {
         );
 
         // The only framework call is the completion; Information is never set (HF-B21).
-        let (s, info) = m.uppers[req].completed.expect("completed");
-        assert_eq!(m.ev.len(), 1, "{}", r.case());
+        let (s, info) = completed(&m, req).expect("completed");
+        assert_eq!(m.fw.calls.len(), 1, "{}", r.case());
         assert_eq!(st(s), r.get("status"), "{}", r.case());
         assert_eq!(info as i128, r.num("info"), "{}", r.case());
         assert_eq!(info, INFO_IN);
@@ -75,7 +80,7 @@ fn replay_feature_reports() {
         if r.get("op") == "get" && r.num("rid") == i128::from(REPORTID_PTPHQA) && s == 0 {
             buf_out[..HQA_REPORT_LEN].copy_from_slice(&HQA_REPORT);
         }
-        if let Some(f) = &m.uppers[req].feature {
+        if let Some(f) = m.ext.features.get(&req) {
             assert_eq!(f.buf[..buf_out.len()], buf_out[..], "{}", r.case());
         } else {
             assert_eq!(buf_out, buf_in);

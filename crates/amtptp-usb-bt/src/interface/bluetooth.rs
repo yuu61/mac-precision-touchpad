@@ -13,6 +13,7 @@ pub mod config;
 mod descriptor;
 mod feature;
 mod input;
+pub mod io;
 mod status;
 
 pub use amtptp_core::domain::ContactTracker;

@@ -1,7 +1,7 @@
 //! `IOCTL_HID_GET_FEATURE` / `IOCTL_HID_SET_FEATURE` (Hid.c:176-345) as pure functions.
 //!
 //! The common preamble (transfer-buffer length, then `Irp->UserBuffer != NULL`) lives in
-//! [`crate::bluetooth::dispatch_internal_ioctl`], which then calls [`get_feature_report`] or
+//! [`crate::bluetooth::io::dispatch_internal_ioctl`], which then calls [`get_feature_report`] or
 //! [`decode_set_feature`] with the `HID_XFER_PACKET` contents. Neither handler sets `Information`
 //! (HF-B21); the dispatcher completes the request with the returned status only.
 //!
