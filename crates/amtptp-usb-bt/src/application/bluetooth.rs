@@ -14,11 +14,12 @@ use crate::infrastructure::magic_trackpad::{
 /// no limit). Past this, a failed read waits for the 3 s recovery timer instead, so a lower driver that
 /// fails every read immediately (a dropped link) cannot keep a worker thread in a zero-delay loop.
 ///
-/// `HidBth` fails a read with `STATUS_DEVICE_DATA_ERROR` now and then during normal use. It is the read sent
-/// right after the Bluetooth device's own HIDCLASS took a multi-finger packet (`docs/rust-port/hidfilter.md`,
-/// "Competing reader on Bluetooth"). On hardware these failures came singly or in pairs between
-/// successful reads. Waiting 3 s for each (as the first version of this fix did) left no read in flight
-/// after two of them and froze input for 3 s. The limit is far above such runs.
+/// The limit dates from the detour, when this filter read `HidBth` beside the Bluetooth device's own
+/// HIDCLASS: `HidBth` then failed the read sent right after HIDCLASS took a multi-finger packet with
+/// `STATUS_DEVICE_DATA_ERROR`, singly or in pairs between successful reads, and waiting 3 s for each
+/// (as the first version of this fix did) froze input for 3 s (`docs/rust-port/hidfilter.md`,
+/// "Competing reader on Bluetooth"). Since the filter reads the vendor collection, the hardware
+/// measurement saw no failed read; the limit stays as a bound for transient failures.
 pub const MAX_IMMEDIATE_READ_RETRIES: u32 = 8;
 
 /// What the completion routine does with a finished lower read, decided before any upper request is

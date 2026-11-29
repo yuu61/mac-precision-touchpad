@@ -55,5 +55,6 @@ VendorID 0x8910, are unchanged.
   sources function by function, with every request path (completed or forwarded exactly once)
   and every callback (IRQL, code section) accounted for.
 - AmtPtpHidFilter and AmtPtpBthFilter have been run on hardware (Bluetooth Magic Trackpad 2,
-  x64); see their records. AmtPtpDeviceUsbUm has been run with the same trackpad over USB.
-  AmtPtpDeviceUsbKm and AmtPtpDeviceSpiKm have not been run on hardware.
+  x64); see their records. The same trackpad ran over USB with the former UMDF driver
+  (AmtPtpDeviceUsbUm, removed in c39b7bf). AmtPtpDeviceUsbKm, which took over USB, and
+  AmtPtpDeviceSpiKm have not been run on hardware.

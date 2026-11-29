@@ -9,10 +9,9 @@
 //! `METHOD_IN_DIRECT` / `METHOD_OUT_DIRECT`).
 //!
 //! Which driver uses which code:
-//! - All four dispatch on the 9 `hidport.h` minidriver codes and on `IOCTL_UMDF_HID_GET_INPUT_REPORT`,
-//!   `IOCTL_UMDF_HID_SET_OUTPUT_REPORT`, mostly to complete them with `STATUS_NOT_SUPPORTED`.
-//! - `UsbUm` (UMDF) handles `IOCTL_UMDF_HID_GET_FEATURE` / `IOCTL_UMDF_HID_SET_FEATURE`.
-//! - The three KMDF drivers handle `IOCTL_HID_GET_FEATURE` / `IOCTL_HID_SET_FEATURE`.
+//! - The three HID drivers (`UsbKm`, `SpiKm`, `HidFilter`) dispatch on the 9 `hidport.h` minidriver
+//!   codes and handle `IOCTL_HID_GET_FEATURE` / `IOCTL_HID_SET_FEATURE`; every other code, including
+//!   the `IOCTL_UMDF_*` ones (named here only for traces), completes with `STATUS_NOT_SUPPORTED`.
 //! - `SpiKm` and `HidFilter` also *send* `IOCTL_HID_GET_DEVICE_ATTRIBUTES`, `IOCTL_HID_SET_FEATURE` and
 //!   `IOCTL_HID_READ_REPORT` down their stacks.
 

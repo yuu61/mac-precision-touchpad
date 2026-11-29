@@ -1,7 +1,9 @@
-//! `AmtPtpDeviceUsbKm`: KMDF Precision Touchpad driver for Apple T2 USB trackpads (C: `src/AmtPtpDeviceUsbKm`).
+//! `AmtPtpDeviceUsbKm`: KMDF Precision Touchpad driver for Apple USB trackpads: Wellspring laptops, T2
+//! Macs and the Magic Trackpad 2 over USB (C: `src/AmtPtpDeviceUsbKm`).
 //!
-//! A KMDF lower filter on interface 2 of the T2 keyboard/trackpad (`USB\VID_05AC&PID_027x&MI_02`) whose
-//! function driver is `mshidkmdf`, so this filter is the real HID minidriver: it answers the HID internal
+//! A KMDF lower filter on the trackpad's USB interface (`MI_01` on Wellspring laptops and the Magic
+//! Trackpad 2, `MI_02` on the T2 keyboard/trackpad) whose function driver is `mshidkmdf`, so this filter
+//! is the real HID minidriver: it answers the HID internal
 //! IOCTLs, reads the trackpad with a USB continuous reader and switches it into wellspring (raw multitouch)
 //! mode. Porting spec: `usbkm.md`; port record: `docs/rust-port/usbkm.md`.
 //!
