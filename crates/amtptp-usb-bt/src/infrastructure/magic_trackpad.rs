@@ -7,10 +7,12 @@
 //! switch by vendor ID, for a USB transport no INF bound (Device.c:221-223, 286-361).
 
 use amtptp_core::domain::Contact;
-use amtptp_core::hid::common::MAX_FINGERS;
 
 use crate::infrastructure::bcm5974::config::MAGIC_TRACKPAD_2;
 pub use crate::infrastructure::bcm5974::config::MAGIC_TRACKPAD_2_PID as HID_PID_MAGIC_TRACKPAD_2;
+use crate::infrastructure::bcm5974::input::{
+    MAX_RAW_CONTACTS, decode_mt2_contacts, mt2_record_count,
+};
 use crate::infrastructure::bth::{MODE_SWITCH_REPORT_ID, MODE_SWITCH_REPORT_LEN};
 
 /// Bytes of the Bluetooth multitouch report before finger 0 (`HOFFSET_TYPE_BTH_5` = 2 * 2): the
@@ -55,52 +57,24 @@ pub const HID_XFER_PACKET_SIZE: usize = 32;
 
 pub use crate::bcm5974::input::{MT2_FINGER_LEN as FINGER_RECORD_LEN, mt2_contact as parse_finger};
 
-/// The finger records in a report of `length` bytes (a partial record does not count).
-const fn finger_count(length: usize) -> usize {
-    match length.checked_sub(HEADER_LEN) {
-        Some(payload) => payload / FINGER_RECORD_LEN,
-        None => 0,
-    }
-}
-
 /// Whether a report of `length` bytes holds the header and only complete finger records.
 pub(crate) const fn holds_whole_records(length: usize) -> bool {
-    match length.checked_sub(HEADER_LEN) {
-        Some(payload) => payload % FINGER_RECORD_LEN == 0,
-        None => false,
-    }
+    mt2_record_count(HEADER_LEN, length).is_some()
 }
 
-/// Reads `buffer[base + offset]`, or 0 if that is outside `buffer` (port policy P2). With the 1024-byte
-/// lookaside buffer every byte C reads is inside it.
-fn byte_at(buffer: &[u8], base: usize, offset: usize) -> u8 {
-    base.checked_add(offset)
-        .and_then(|i| buffer.get(i))
-        .copied()
-        .unwrap_or(0)
-}
-
-const MAX_RAW_MT2_FINGERS: usize = MAX_FINGERS as usize;
-
-/// Decodes up to 16 finger records and the button bit of the multitouch report whose `length` bytes
-/// start `buffer`.
+/// Decodes the multitouch report whose `length` bytes start `buffer` (the read buffer): up to 16
+/// finger records (a partial record does not count) and the button, bit 0 of the button byte as in
+/// Linux hid-magicmouse. Nothing past `length` is read.
 #[must_use]
 pub fn decode_raw_packet(
     length: usize,
     buffer: &[u8],
-) -> ([Contact; MAX_RAW_MT2_FINGERS], usize, bool) {
-    let raw_count = finger_count(length).min(MAX_RAW_MT2_FINGERS);
-    let mut contacts = [Contact::EMPTY; MAX_RAW_MT2_FINGERS];
-    for (i, slot) in contacts.iter_mut().take(raw_count).enumerate() {
-        let base = HEADER_LEN + i * FINGER_RECORD_LEN;
-        let mut record = [0_u8; FINGER_RECORD_LEN];
-        for (j, byte) in record.iter_mut().enumerate() {
-            *byte = byte_at(buffer, base, j);
-        }
-        *slot = parse_finger(&record, MAGIC_TRACKPAD_2.x.min, MAGIC_TRACKPAD_2.y.min);
-    }
-    let button_pressed = byte_at(buffer, BUTTON_OFFSET, 0) & 1 != 0;
-    (contacts, raw_count, button_pressed)
+) -> ([Contact; MAX_RAW_CONTACTS], usize, bool) {
+    let report = buffer.get(..length).unwrap_or(buffer);
+    let records = length.saturating_sub(HEADER_LEN) / FINGER_RECORD_LEN;
+    let (contacts, count) = decode_mt2_contacts(report, HEADER_LEN, records);
+    let button_pressed = report.get(BUTTON_OFFSET).is_some_and(|&byte| byte & 1 != 0);
+    (contacts, count, button_pressed)
 }
 
 #[cfg(test)]
@@ -114,8 +88,8 @@ mod tests {
         assert!(holds_whole_records(4));
         assert!(!holds_whole_records(12));
         assert!(holds_whole_records(13));
-        assert_eq!(finger_count(12), 0);
-        assert_eq!(finger_count(58), 6);
+        assert_eq!(decode_raw_packet(12, &[0x31; 12]).1, 0);
+        assert_eq!(decode_raw_packet(58, &[0x31; 58]).1, 6);
         assert_eq!(
             (MODE_SWITCH.report_id, MODE_SWITCH.payload),
             (0xF1, &[0xF1, 0x02, 0x01][..])
@@ -124,7 +98,20 @@ mod tests {
 
     #[test]
     fn minimum_signed_y_maps_to_top_of_logical_range() {
-        let c = parse_finger(&[0, 0, 0, 2, 10, 10, 0, 0, 6], -3678, -2479);
+        let c = parse_finger(&[0, 0, 0, 2, 10, 10, 0, 0, 6]);
         assert_eq!((c.x, c.y), (3678, 5065));
+    }
+
+    /// The button is bit 0 of byte 1, read only inside the report.
+    #[test]
+    fn button_bit() {
+        for (byte, pressed) in [(0x00, false), (0x01, true), (0x02, false), (0xFF, true)] {
+            assert_eq!(
+                decode_raw_packet(4, &[0x31, byte, 0, 0]).2,
+                pressed,
+                "{byte:#04x}"
+            );
+        }
+        assert!(!decode_raw_packet(1, &[0x31, 0x01, 0, 0]).2);
     }
 }

@@ -1,4 +1,6 @@
-//! USB input report assembly and contact decoding for Wellspring and Magic Trackpad 2.
+//! Contact decoding for Wellspring and Magic Trackpad 2 frames. The Magic Trackpad 2 decoder serves
+//! both drivers: its frames differ only in the prefix before the finger records (USB 12 bytes,
+//! Bluetooth 4).
 
 use amtptp_core::domain::Contact;
 use amtptp_core::hid::common::MAX_FINGERS;
@@ -15,7 +17,8 @@ pub const MT2_USB_REPORT_ID: u8 = 0x02;
 /// as an unintended palm (`Confidence = 0`). Matches `SpiKm`'s `CONFIDENCE_TOUCH_LIMIT`.
 pub const WELLSPRING_CONFIDENCE_LIMIT: i32 = 2500;
 
-const MAX_RAW_USB_CONTACTS: usize = MAX_FINGERS as usize;
+/// The most finger records a frame is decoded with (`MAX_FINGERS`).
+pub const MAX_RAW_CONTACTS: usize = MAX_FINGERS as usize;
 const FINGER_ABS_X: usize = 2;
 const FINGER_ABS_Y: usize = 4;
 const FINGER_TOUCH_MAJOR: usize = 16;
@@ -52,23 +55,51 @@ pub(crate) fn decode_usb_contacts(
     packet: &[u8],
     raw_count: usize,
     minor_tip_threshold: Option<i32>,
-) -> ([Contact; MAX_RAW_USB_CONTACTS], usize) {
+) -> ([Contact; MAX_RAW_CONTACTS], usize) {
     let format = profile.tp_type;
     let header = format.header() as usize;
+    if format == TrackpadType::Type5 {
+        return decode_mt2_contacts(packet, header, raw_count);
+    }
     let stride = format.finger_size() as usize;
-    let count = raw_count.min(MAX_RAW_USB_CONTACTS);
+    let count = raw_count.min(MAX_RAW_CONTACTS);
     let base = header + format.delta() as usize;
-    let mut decoded = [Contact::EMPTY; MAX_RAW_USB_CONTACTS];
+    let mut decoded = [Contact::EMPTY; MAX_RAW_CONTACTS];
     for (slot, dst) in decoded.iter_mut().take(count).enumerate() {
         let start = base + slot * stride;
         let finger = packet.get(start..).unwrap_or_default();
-        *dst = if format == TrackpadType::Type5 {
-            finger.first_chunk().map_or(Contact::EMPTY, |record| {
-                mt2_contact(record, profile.x.min, profile.y.min)
-            })
-        } else {
-            wellspring_contact(profile, finger, slot, minor_tip_threshold)
-        };
+        *dst = wellspring_contact(profile, finger, slot, minor_tip_threshold);
+    }
+    (decoded, count)
+}
+
+/// Counts the Magic Trackpad 2 finger records after the `header`-byte prefix of a frame of `len`
+/// bytes, if the frame holds the prefix and only whole records.
+#[must_use]
+pub const fn mt2_record_count(header: usize, len: usize) -> Option<usize> {
+    match len.checked_sub(header) {
+        Some(payload) if payload.is_multiple_of(MT2_FINGER_LEN) => Some(payload / MT2_FINGER_LEN),
+        _ => None,
+    }
+}
+
+/// Decodes the first `count` (at most [`MAX_RAW_CONTACTS`]) Magic Trackpad 2 finger records after
+/// the `header`-byte prefix of `frame` (USB 12 bytes, Bluetooth 4). A record past the end of
+/// `frame` decodes as [`Contact::EMPTY`].
+#[must_use]
+pub fn decode_mt2_contacts(
+    frame: &[u8],
+    header: usize,
+    count: usize,
+) -> ([Contact; MAX_RAW_CONTACTS], usize) {
+    let count = count.min(MAX_RAW_CONTACTS);
+    let mut decoded = [Contact::EMPTY; MAX_RAW_CONTACTS];
+    for (slot, dst) in decoded.iter_mut().take(count).enumerate() {
+        let start = header + slot * MT2_FINGER_LEN;
+        *dst = frame
+            .get(start..)
+            .and_then(<[u8]>::first_chunk)
+            .map_or(Contact::EMPTY, mt2_contact);
     }
     (decoded, count)
 }
@@ -116,10 +147,12 @@ fn raw_i16(bytes: &[u8], offset: usize) -> i32 {
         .map_or(0, |pair| i32::from(i16::from_le_bytes(*pair)))
 }
 
-/// Decodes the signed 13-bit X and Y fields of a Magic Trackpad 2 finger.
-/// Invert Y after sign extension and keep both coordinates inside the HID logical range.
+/// Decodes one Magic Trackpad 2 finger record: the signed 13-bit X and Y fields, Y inverted after
+/// sign extension, both offset by the sensor minimums of [`MAGIC_TRACKPAD_2`] and kept inside the
+/// HID logical range.
 #[must_use]
-pub const fn mt2_contact(f: &[u8; MT2_FINGER_LEN], x_min: i32, y_min: i32) -> Contact {
+pub const fn mt2_contact(f: &[u8; MT2_FINGER_LEN]) -> Contact {
+    let (x_bounds, y_bounds) = (MAGIC_TRACKPAD_2.x, MAGIC_TRACKPAD_2.y);
     let [
         b0,
         b1,
@@ -142,8 +175,8 @@ pub const fn mt2_contact(f: &[u8; MT2_FINGER_LEN], x_min: i32, y_min: i32) -> Co
         // ((signed short)TouchMajor << 1) > 0.
         tip_switch: ((touch_major as i16 as i32) << 1) > 0,
         contact_id: (orientation_origin & 0x0F) as u32,
-        x: bounded_offset(x, x_min, MAGIC_TRACKPAD_2.x.max - MAGIC_TRACKPAD_2.x.min),
-        y: bounded_offset(y, y_min, MAGIC_TRACKPAD_2.y.max - MAGIC_TRACKPAD_2.y.min),
+        x: bounded_offset(x, x_bounds.min, x_bounds.max - x_bounds.min),
+        y: bounded_offset(y, y_bounds.min, y_bounds.max - y_bounds.min),
     }
 }
 
@@ -208,6 +241,42 @@ mod tests {
 
         let high = wellspring_contact(&TEST_CFG, &make_finger(9000, -9000, 120, 40), 0, None);
         assert_eq!((high.x, high.y), (x_max, y_max));
+    }
+
+    /// A USB and a Bluetooth frame with the same finger records decode to the same contacts.
+    #[test]
+    fn mt2_frames_differ_only_in_the_prefix() {
+        let records = [
+            [0x00, 0x00, 0x00, 0x00, 0x0a, 0x0a, 0x00, 0x00, 0x01],
+            [0x8c, 0x11, 0x89, 0x02, 0x0a, 0xad, 0x00, 0x00, 0x04],
+            [0x0a, 0x40, 0x01, 0x00, 0x00, 0x00, 0x5a, 0xa5, 0xaf],
+        ];
+        let mut usb = [MT2_USB_REPORT_ID; 12 + 27];
+        usb[12..].copy_from_slice(records.as_flattened());
+        let mut bluetooth = [0_u8; 4 + 27];
+        bluetooth[0] = 0x31;
+        bluetooth[4..].copy_from_slice(records.as_flattened());
+        assert_eq!(mt2_record_count(12, usb.len()), Some(3));
+        assert_eq!(mt2_record_count(4, bluetooth.len()), Some(3));
+        assert_eq!(mt2_record_count(4, bluetooth.len() - 1), None);
+        assert_eq!(mt2_record_count(4, 3), None);
+        // The USB frame check counts the same records.
+        for len in 0..64 {
+            assert_eq!(
+                usb_contact_count(TrackpadType::Type5, len),
+                mt2_record_count(12, len),
+                "{len}"
+            );
+        }
+        let decoded = decode_mt2_contacts(&usb, 12, 3);
+        assert_eq!(decode_mt2_contacts(&bluetooth, 4, 3), decoded);
+        assert_eq!(decoded.0[..3], records.map(|r| mt2_contact(&r)));
+        assert_eq!(
+            decode_usb_contacts(&MAGIC_TRACKPAD_2, &usb, 3, None),
+            decoded
+        );
+        // A record past the end of the frame is empty.
+        assert_eq!(decode_mt2_contacts(&bluetooth, 4, 4).0[3], Contact::EMPTY);
     }
 
     #[test]

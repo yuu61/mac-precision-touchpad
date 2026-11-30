@@ -28,7 +28,7 @@ fn d1_single_finger() {
     ];
     for (raw, x, y, id, tip, conf) in rows {
         let f: [u8; 9] = h(raw).try_into().unwrap();
-        let c = parse_finger(&f, -3678, -2479);
+        let c = parse_finger(&f);
         assert_eq!(
             (c.x, c.y, c.contact_id, c.tip_switch, c.confidence),
             (x, y, id, tip, conf),
@@ -39,7 +39,7 @@ fn d1_single_finger() {
         g[6] = 0x5A;
         g[7] = 0xA5;
         g[8] |= 0xB0;
-        assert_eq!(parse_finger(&g, -3678, -2479), c, "{raw} ignored bits");
+        assert_eq!(parse_finger(&g), c, "{raw} ignored bits");
     }
 }
 
