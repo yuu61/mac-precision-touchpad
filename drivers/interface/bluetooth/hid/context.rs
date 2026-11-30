@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 use amtptp_core::hid::pipeline::ReadPipeline;
 use amtptp_usb_bt::bluetooth::DeviceState;
+use amtptp_usb_bt::bluetooth::io::source::SourceLinks;
 
 use wdf_support::declare_context_type;
 use wdf_support::handle::WdfHandle;
@@ -65,21 +66,11 @@ impl SourceStrings {
     };
 }
 
-/// Longest device-interface symbolic link kept, in UTF-16 units.
-pub(crate) const MAX_LINK_UNITS: usize = 260;
-
-/// The symbolic link of a vendor collection that arrived: the PnP notification stores it, the source
-/// work item opens it.
-pub(crate) struct PendingLink {
-    pub(crate) units: [u16; MAX_LINK_UNITS],
-    pub(crate) len: usize,
-}
-
 /// Where the data source's target is in its open/close cycle (not in C).
 ///
 /// Only the source work item opens the target by name, and only from `Closed` (`Opening` keeps two
 /// runs of it apart). An arrival while the collection is closed for a query-remove does not open it:
-/// the removal callbacks reopen or close it.
+/// the removal callbacks reopen or close it, and a failed reopening is retried by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum SourceState {
@@ -129,13 +120,15 @@ pub(crate) struct DeviceContext {
     pub(crate) pipeline: SpinLocked<BtPipeline>,
     /// The data source's strings (not in C). The spin lock is created in `create_device`.
     pub(crate) strings: SpinLocked<SourceStrings>,
-    /// The link the interface notification found, for the source work item (not in C). The spin
-    /// lock is created in `create_device`.
-    pub(crate) pending_link: SpinLocked<PendingLink>,
+    /// The links the interface notification found, for the source work item, and the retry of one
+    /// that failed to open (not in C). The spin lock is created in `create_device`.
+    pub(crate) links: SpinLocked<SourceLinks>,
     /// `IoRegisterPlugPlayNotification`'s entry for HID interface arrivals; NULL when not registered.
     notification_entry: AtomicPtr<c_void>,
     /// The work item that opens the data source (created at the first start).
     source_work_item: AtomicPtr<WDFWORKITEM__>,
+    /// The timer that tries a link again after it failed to open (created at the first start).
+    source_retry_timer: AtomicPtr<WDFTIMER__>,
     /// Every other `DEVICE_CONTEXT` member.
     pub(crate) state: DeviceState,
 }
@@ -158,12 +151,10 @@ impl DeviceContext {
             hid_transport_recovery_work_item: AtomicPtr::new(null_mut()),
             pipeline: SpinLocked::new(ReadPipeline::new()),
             strings: SpinLocked::new(SourceStrings::UNKNOWN),
-            pending_link: SpinLocked::new(PendingLink {
-                units: [0; MAX_LINK_UNITS],
-                len: 0,
-            }),
+            links: SpinLocked::new(SourceLinks::new()),
             notification_entry: AtomicPtr::new(null_mut()),
             source_work_item: AtomicPtr::new(null_mut()),
+            source_retry_timer: AtomicPtr::new(null_mut()),
             state: DeviceState::new(),
         }
     }
@@ -216,6 +207,14 @@ impl DeviceContext {
 
     pub(crate) fn set_source_work_item(&self, work_item: WDFWORKITEM) {
         self.source_work_item.store(work_item, Ordering::Release);
+    }
+
+    pub(crate) fn source_retry_timer(&self) -> WDFTIMER {
+        self.source_retry_timer.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_source_retry_timer(&self, timer: WDFTIMER) {
+        self.source_retry_timer.store(timer, Ordering::Release);
     }
 
     pub(crate) fn set_hid_io_target(&self, target: WDFIOTARGET) {

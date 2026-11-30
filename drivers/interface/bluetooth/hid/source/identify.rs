@@ -16,7 +16,9 @@ use wdk_sys::{
     call_unsafe_wdf_function_binding,
 };
 
-use crate::context::{MAX_LINK_UNITS, MAX_STRING_UNITS, SourceStrings, Utf16};
+use amtptp_usb_bt::bluetooth::io::source::MAX_LINK_UNITS;
+
+use crate::context::{MAX_STRING_UNITS, SourceStrings, Utf16};
 use crate::{KW_DEVICE, PROVIDER};
 
 /// `DEVPKEY_Device_Parent` {4340a6c5-93fa-4706-972c-7b648008a5a7}, 8 (devpkey.h).

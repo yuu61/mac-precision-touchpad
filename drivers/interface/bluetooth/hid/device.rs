@@ -170,7 +170,7 @@ impl DeviceAdd for AddDevice {
             if NT_SUCCESS(status) {
                 let status = (*context).strings.create(device.cast());
                 if NT_SUCCESS(status) {
-                    (*context).pending_link.create(device.cast())
+                    (*context).links.create(device.cast())
                 } else {
                     status
                 }

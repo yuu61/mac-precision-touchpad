@@ -8,7 +8,7 @@
 //!
 //! The read path (`Input.c`) is here; the dispatcher (`Queue.c`, `Hid.c`) is in [`dispatch`], PnP,
 //! power, the data source's opening and closing and the recovery timer (`Device.c`) in [`power`],
-//! and `AddDevice` in [`add`].
+//! the search for the data source in [`source`], and `AddDevice` in [`add`].
 //!
 //! Lower reads are triggered by an upper `READ_REPORT` while the device is configured, and by
 //! [`issue_backlog_reads`] after the device became configured, from the recovery timer, and from the
@@ -24,6 +24,7 @@
 mod add;
 mod dispatch;
 mod power;
+pub mod source;
 
 pub use add::{DeviceAdd, add_device};
 pub use dispatch::{UpperRequests, dispatch_internal_ioctl};
