@@ -111,7 +111,7 @@ fn the_source_opening_out_of_d0_waits_for_the_restart() {
 /// A query-remove of the collection while a lower read is being formatted.
 fn source_closes(io: &mut Bt) {
     let state = io.ext.state.clone().expect("the test sets the state");
-    state.set_source_open(false);
+    state.power().close_source();
 }
 
 /// A query-remove of the source between the target read and the format of a lower read fails the

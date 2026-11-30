@@ -49,8 +49,12 @@ pub struct BtFramework {
     pub add_fault: Option<(&'static str, NtStatus)>,
     /// `AddDevice`: the device has no WDM device object.
     pub wdm_null: bool,
-    /// The device state, for a callback that runs inside another one (`Model::during_format`).
+    /// The device state, for a callback that runs inside another one (`Model::during_format`,
+    /// [`Self::during_mode_switch`]).
     pub state: Option<Rc<DeviceState>>,
+    /// Runs once, while the next mode switch is with the lower driver: what other callbacks do
+    /// meanwhile.
+    pub during_mode_switch: Option<fn(&mut Bt)>,
 }
 
 pub type Bt = Model<BtFramework>;
@@ -85,6 +89,9 @@ impl FilterIo for Bt {
 
     fn send_mode_switch(&mut self, (): (), report: ModeSwitch) -> NtStatus {
         assert!(!self.fw.locked, "the mode switch is sent outside the lock");
+        if let Some(during) = self.ext.during_mode_switch.take() {
+            during(self);
+        }
         let status = self.ext.mode_switch_status;
         self.ext.mode_switches.push(report);
         self.call(format!(

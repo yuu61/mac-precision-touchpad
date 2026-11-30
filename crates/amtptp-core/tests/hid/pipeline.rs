@@ -17,14 +17,19 @@ use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_DEVICE_DATA_ERROR,
     STATUS_INVALID_DEVICE_STATE, STATUS_NO_MORE_ENTRIES, STATUS_UNSUCCESSFUL,
 };
-use framework::{Memory, Model, Read};
+use framework::{Framework, Memory, Model, Read};
 
 type Io = Model<()>;
 
 const RESOURCES: NtStatus = 0xC000_009A_u32 as NtStatus;
 
 /// The tracker's own admission: a free slot.
-fn admit(reads: &mut ReadTracker<Read>, (): &mut (), read: Read) -> Result<ReadTicket, ()> {
+fn admit(
+    _: &mut Framework,
+    reads: &mut ReadTracker<Read>,
+    (): &mut (),
+    read: Read,
+) -> Result<ReadTicket, ()> {
     reads.prepare(read).ok_or(())
 }
 
@@ -134,7 +139,7 @@ fn every_failed_step_deletes_what_was_created() {
 #[test]
 fn a_refused_read_is_deleted_unsent() {
     let mut io = Io::new(());
-    let refused = issue_lower_read(&mut io, (), |_, (), _| {
+    let refused = issue_lower_read(&mut io, (), |_, _, (), _| {
         Err::<ReadTicket, _>("not configured")
     });
     assert_eq!(refused, Issued::Refused("not configured"));

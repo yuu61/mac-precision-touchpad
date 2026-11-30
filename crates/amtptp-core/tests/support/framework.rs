@@ -234,6 +234,13 @@ impl LockedReads for Framework {
         self.lower(read).references += 1;
         self.call(format!("WdfObjectReference(l{read})"));
     }
+
+    fn parked_read_count(&mut self) -> usize {
+        self.require_lock("the parked reads are counted under the lock");
+        let parked = self.parked.len();
+        self.call(format!("WdfIoQueueGetState={parked}"));
+        parked
+    }
 }
 
 /// Framework calls that fail when the driver makes them.
@@ -514,12 +521,6 @@ impl<X, S> LowerReads for Model<X, S> {
         });
         assert!(!pending, "m{memory} is deleted while its read is pending");
         self.call(format!("WdfObjectDelete(m{memory})"));
-    }
-
-    fn parked_read_count(&mut self) -> usize {
-        let parked = self.fw.parked.len();
-        self.call(format!("WdfIoQueueGetState={parked}"));
-        parked
     }
 
     fn with_pipeline<T, F>(&mut self, f: F) -> T

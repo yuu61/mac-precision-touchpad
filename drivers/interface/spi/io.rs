@@ -187,11 +187,6 @@ impl LowerReads for Io<'_> {
         unsafe { pipeline::delete(memory) };
     }
 
-    fn parked_read_count(&mut self) -> usize {
-        // SAFETY: the device's manual queue (`new`).
-        unsafe { pipeline::parked_read_count(self.ctx.hid_queue.get()) }
-    }
-
     fn with_pipeline<T, F>(&mut self, f: F) -> T
     where
         F: FnOnce(&mut LockedQueue, &mut SpiPipeline) -> T,
@@ -347,7 +342,8 @@ pub(crate) fn trace_read_report(issued: Issued<ClaimRefused>) {
             bool8(
                 "TooManyInFlight",
                 &(refused == ClaimRefused::TooManyInFlight)
-            )
+            ),
+            bool8("NotOwed", &(refused == ClaimRefused::NotOwed))
         );
     }
 }

@@ -22,6 +22,10 @@
 //! - HF-B30: `PrepareHardware` keeps the IDs, so a PnP restart behaves like a resume (`pnp-restart-*`),
 //!   except that it also turns both selective-reporting switches back on.
 //!
+//! Two `SelfManagedIoRestart` records (`restart-*-send_true_status_fail`) start configured. The
+//! port's `D0Exit` clears `DeviceConfigured` and a restart always follows one, so they run from the
+//! same state unconfigured and end unconfigured; C kept the flag it had (HF-B12).
+//!
 //! The start changed with the data source (the HIDCLASS detour is gone, `amtptp_usb_bt::bluetooth::bth`):
 //! `SelfManagedIoInit` sets the static Bluetooth identity, and the mode switch is sent when the source
 //! opens. A Bluetooth start record is replayed as init + `source_opened` and expects the C sequence
@@ -192,6 +196,7 @@ fn expected<'a>(r: &'a Rec, recs: &'a [Rec]) -> Expected<'a> {
             };
         }
         // SelfManagedIoInit/Restart: the failed switch arms the timer instead of configuring the device.
+        // A restart follows the port's D0Exit, which cleared `DeviceConfigured`.
         let mut events = c_events;
         let qpc = events
             .iter()
@@ -199,8 +204,13 @@ fn expected<'a>(r: &'a Rec, recs: &'a [Rec]) -> Expected<'a> {
             .expect("C configured the device");
         TIMER_START.clone_into(&mut events[qpc]);
         let st_in = r.get("st_in");
+        let cfg = if r.get("op") == "PtpFilterSelfManagedIoRestart" {
+            "0"
+        } else {
+            state_value(st_in, "cfg")
+        };
         let st_out = with_state(
-            &with_state(r.get("st_out"), "cfg", state_value(st_in, "cfg")),
+            &with_state(r.get("st_out"), "cfg", cfg),
             "last",
             state_value(st_in, "last"),
         );
@@ -255,7 +265,11 @@ fn replay_wire() {
                 send_record: r,
             };
         }
-        let snap_in = parse_state(r.get("st_in"));
+        let mut snap_in = parse_state(r.get("st_in"));
+        if op == "PtpFilterSelfManagedIoRestart" {
+            // A restart follows a D0Exit, which clears `DeviceConfigured` (see the module docs).
+            snap_in.device_configured = false;
+        }
         let state = DeviceState::with(&snap_in);
         let mut m = device();
         m.ext.mode_switch_status = mode_switch_status(fault);

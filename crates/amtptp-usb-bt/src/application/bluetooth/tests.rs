@@ -4,7 +4,7 @@ use crate::infrastructure::bcm5974::config::MAGIC_TRACKPAD_2;
 #[test]
 fn read_events_back_off_and_reset_after_success() {
     let state = DeviceState::new();
-    state.enter_d0();
+    state.power().enter_d0();
     let failed = LowerReadClass::Failed { status: -1 };
     for _ in 0..MAX_IMMEDIATE_READ_RETRIES {
         assert_eq!(state.on_read(failed), ReadAction::Retry);
@@ -14,7 +14,6 @@ fn read_events_back_off_and_reset_after_success() {
         state.on_read(LowerReadClass::OtherReport { report_id: 1 }),
         ReadAction::Retry
     );
-    assert!(state.take_mode_switch_request());
     assert_eq!(state.on_read(failed), ReadAction::Retry);
     assert_eq!(
         state.on_read(LowerReadClass::Report { length: 13 }),

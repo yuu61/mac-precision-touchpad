@@ -306,6 +306,10 @@ fn replay_lifecycle() {
                     "issue-read-send-fails" => m.faults.send = true,
                     other => panic!("unknown case {other}"),
                 }
+                // The port issues a lower read only for a parked upper read that none in flight
+                // serves (audit R8-6); C's function issued one unconditionally.
+                let q = upper(&mut m, 50, 0xEE);
+                m.fw.parked.push_back(q);
                 let _issued = issue_lower_read(&mut m, &state);
             }
             "PtpFilterWorkItemCallback" => {

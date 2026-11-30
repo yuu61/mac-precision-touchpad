@@ -7,6 +7,7 @@
 
 mod read;
 mod source;
+mod switch;
 
 use std::rc::Rc;
 

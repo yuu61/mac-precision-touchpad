@@ -14,6 +14,7 @@
 //! replayed; the tests in `recovery` run the same event scripts against the corrected
 //! behaviour.
 
+mod owed_reads;
 mod recovery;
 mod stale_timers;
 

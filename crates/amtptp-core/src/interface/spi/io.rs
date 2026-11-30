@@ -15,7 +15,8 @@ pub use power::{
 };
 
 use crate::hid::pipeline::{
-    self, Clock as _, CompletedRead, Delivered, DeliveryStep, Issued, LowerReads,
+    self, Clock as _, CompletedRead, Delivered, DeliveryStep, Issued, LockedReads as _, LowerReads,
+    owed_reads,
 };
 use crate::hid::read_tracker::LowerReadOrigin;
 use crate::spi::device::SpiTrackpadInfo;
@@ -82,11 +83,17 @@ pub fn read_report<Io: SpiIo>(io: &mut Io, upper: Io::Upper) -> ReadReport {
     }
 }
 
-/// Issues one lower read. A framework failure counts against the read-retry budget
+/// Issues one lower read, for a parked upper read that no read in flight serves: the dispatch path
+/// and the backlog both issue reads, and only the decision under the lock keeps them from issuing
+/// two for one upper read (audit R8-6). A framework failure counts against the read-retry budget
 /// ([`note_read_failure`]); the upper read stays parked either way.
 pub fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
-    let issued =
-        pipeline::issue_lower_read(io, (), |reads, session, read| session.admit(reads, read));
+    let issued = pipeline::issue_lower_read(io, (), |locked, reads, session, read| {
+        if session.is_configured() && owed_reads(locked, reads) == 0 {
+            return Err(ClaimRefused::NotOwed);
+        }
+        session.admit(reads, read)
+    });
     if matches!(issued, Issued::Failed(_)) {
         let action = io.with_pipeline(|_, pipeline| {
             pipeline
@@ -101,11 +108,14 @@ pub fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
 /// Issues one lower read for every parked upper read that none in flight serves, while the device
 /// is configured. Returns how many it issued.
 pub fn issue_backlog_reads<Io: SpiIo>(io: &mut Io) -> usize {
-    let parked = io.parked_read_count();
-    let missing =
-        io.with_pipeline(|_, pipeline| pipeline.session.backlog_reads(&pipeline.reads, parked));
+    let missing = io.with_pipeline(|locked, pipeline| {
+        let parked = locked.parked_read_count();
+        pipeline.session.backlog_reads(&pipeline.reads, parked)
+    });
     for _ in 0..missing {
-        let _issued = issue_lower_read(io);
+        if issue_lower_read(io) == Issued::Refused(ClaimRefused::NotOwed) {
+            break;
+        }
     }
     missing
 }

@@ -1,6 +1,8 @@
 //! Bluetooth device state, power transitions and lower-read recovery policy.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+mod power;
+
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicUsize, Ordering};
 
 use amtptp_core::hid::feature::{SelectiveReportBits, SelectiveReportState};
 use amtptp_core::hid::scan_time::ScanClock;
@@ -9,6 +11,7 @@ use amtptp_core::hid::status::NtStatus;
 use crate::infrastructure::magic_trackpad::{
     Bcm5974Param, InputLayout, ModeSwitch, Transport, TransportParams,
 };
+pub use power::{Power, PowerState, SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket};
 
 /// Failed lower reads in a row that are re-issued at once by the work item, as C did (not in C: C had
 /// no limit). Past this, a failed read waits for the 3 s recovery timer instead, so a lower driver that
@@ -154,20 +157,6 @@ impl AxisState {
     }
 }
 
-/// `DeviceConfigured` in `DeviceState::power`.
-const POWER_CONFIGURED: u32 = 1;
-/// The device is between `D0Entry` and `D0Exit` (not in C).
-const POWER_IN_D0: u32 = 2;
-/// One step of the epoch in the upper bits of `DeviceState::power`: every `D0Exit` advances it.
-const POWER_EPOCH_STEP: u32 = 4;
-
-/// Taken by the recovery timer before its mode switch (`bluetooth::io::recovery_timer`): the power word
-/// it saw, which must still hold when it marks the device configured.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RecoveryTicket {
-    power: u32,
-}
-
 /// The non-handle fields of the C `DEVICE_CONTEXT` (spec 3.1), shared by every callback.
 ///
 /// The C driver reads and writes these fields without any lock from the parallel default queue, the
@@ -176,9 +165,8 @@ pub struct RecoveryTicket {
 /// ordering, which is what the plain C loads and stores amount to. Put one `DeviceState` in the WDF
 /// device context (initialize it with [`DeviceState::new`], which equals KMDF's zero-filled context).
 ///
-/// `DeviceConfigured` shares one atomic word with whether the device is in D0 and an epoch that every
-/// `D0Exit` advances (not in C), so the recovery timer can tell whether the device was stopped while its
-/// mode switch ran.
+/// `DeviceConfigured` shares one atomic word with whether the device is in D0, whether its data
+/// source is open, the mode-switch claim and an epoch (not in C; see [`power`]).
 ///
 /// The glue keeps the WDF handles (queues, timer, work item, lookaside list, I/O target) itself, and the
 /// tracker of the lower reads in flight behind its own lock.
@@ -193,18 +181,10 @@ pub struct DeviceState {
     input_button_delta: AtomicUsize,
     x: AxisState,
     y: AxisState,
-    /// `DeviceConfigured` ([`POWER_CONFIGURED`]), in D0 ([`POWER_IN_D0`]) and the epoch.
-    power: AtomicU32,
-    /// See [`DeviceSnapshot::source_open`]. `Release` when the glue publishes the opened source,
-    /// `Acquire` before using it.
-    source_open: AtomicBool,
+    /// The power word ([`power`]).
+    power: PowerState,
     ptp_input_on: AtomicBool,
     reporting: SelectiveReportState,
-    /// Lower reads of the current epoch that failed in a row (not in C): any other completion resets it.
-    read_failures: AtomicU32,
-    /// A report other than the multitouch report arrived: the work item sends the mode switch again (not
-    /// in C).
-    mode_switch_wanted: AtomicBool,
     scan_clock: ScanClock,
 }
 
@@ -243,12 +223,12 @@ impl DeviceState {
     /// Applies a classified read event and returns the work for the driver.
     pub fn on_read(&self, class: LowerReadClass) -> ReadAction {
         if !matches!(class, LowerReadClass::Failed { .. }) {
-            self.note_read_completion();
+            self.power.note_read_completion();
         }
         match class {
             LowerReadClass::UnsupportedVendor => ReadAction::FailDevice,
             LowerReadClass::Failed { .. }
-                if self.note_read_failure() <= MAX_IMMEDIATE_READ_RETRIES =>
+                if self.power.note_read_failure() <= MAX_IMMEDIATE_READ_RETRIES =>
             {
                 ReadAction::Retry
             }
@@ -258,7 +238,7 @@ impl DeviceState {
             | LowerReadClass::Malformed => ReadAction::ArmTimer,
             LowerReadClass::Empty => ReadAction::Retry,
             LowerReadClass::OtherReport { .. } => {
-                self.request_mode_switch();
+                self.power.request_mode_switch();
                 ReadAction::Retry
             }
             LowerReadClass::Report { length } => ReadAction::Deliver(length),
@@ -309,53 +289,34 @@ impl DeviceState {
             input_button_delta: AtomicUsize::new(s.input_button_delta),
             x: AxisState::new(s.x),
             y: AxisState::new(s.y),
-            power: AtomicU32::new(if s.device_configured {
-                POWER_CONFIGURED
-            } else {
-                0
-            }),
-            source_open: AtomicBool::new(s.source_open),
+            power: PowerState::new(s.device_configured, s.source_open),
             ptp_input_on: AtomicBool::new(s.ptp_input_on),
             reporting: SelectiveReportState::new(SelectiveReportBits {
                 surface_report: s.ptp_report_touch,
                 button_report: s.ptp_report_button,
             }),
-            read_failures: AtomicU32::new(0),
-            mode_switch_wanted: AtomicBool::new(false),
             scan_clock: ScanClock::with_frequency(s.qpc_frequency),
         }
     }
 
-    /// A lower read failed: returns how many reads have now failed in a row (saturating).
-    pub fn note_read_failure(&self) -> u32 {
-        let mut current = self.read_failures.load(Ordering::Relaxed);
-        loop {
-            let next = current.saturating_add(1);
-            match self.read_failures.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return next,
-                Err(actual) => current = actual,
-            }
-        }
+    /// Where the device is in its power and source cycles, and the mode-switch claim ([`power`]).
+    pub const fn power(&self) -> &PowerState {
+        &self.power
     }
 
-    /// A lower read completed without failing: the run of failures ends.
-    pub fn note_read_completion(&self) {
-        self.read_failures.store(0, Ordering::Relaxed);
+    /// `DeviceConfigured`: the mode switch is done and upper reads may trigger lower reads.
+    pub fn device_configured(&self) -> bool {
+        self.power.load().configured()
     }
 
-    /// Asks the work item to send the mode switch again.
-    pub fn request_mode_switch(&self) {
-        self.mode_switch_wanted.store(true, Ordering::Relaxed);
+    /// Whether the device is in D0 (between `d0_entry` and `d0_exit`).
+    pub fn in_d0(&self) -> bool {
+        self.power.load().in_d0()
     }
 
-    /// Takes a pending mode-switch request (the work item).
-    pub fn take_mode_switch_request(&self) -> bool {
-        self.mode_switch_wanted.swap(false, Ordering::Relaxed)
+    /// Whether the data source is open.
+    pub fn source_open(&self) -> bool {
+        self.power.load().source_open()
     }
 
     /// Reads every field (each with its own relaxed load).
@@ -422,74 +383,6 @@ impl DeviceState {
             .store(p.button_delta, Ordering::Relaxed);
         self.x.store(p.x);
         self.y.store(p.y);
-    }
-
-    /// `DeviceConfigured`: the mode switch is done and upper reads may trigger lower reads.
-    pub fn device_configured(&self) -> bool {
-        self.power.load(Ordering::SeqCst) & POWER_CONFIGURED != 0
-    }
-
-    /// Sets `DeviceConfigured`.
-    pub fn set_device_configured(&self, configured: bool) {
-        if configured {
-            self.power.fetch_or(POWER_CONFIGURED, Ordering::SeqCst);
-        } else {
-            self.power.fetch_and(!POWER_CONFIGURED, Ordering::SeqCst);
-        }
-    }
-
-    /// Whether the device is in D0 (between `d0_entry` and `d0_exit`).
-    pub fn in_d0(&self) -> bool {
-        self.power.load(Ordering::SeqCst) & POWER_IN_D0 != 0
-    }
-
-    /// `D0Entry`: the device is in D0.
-    pub fn enter_d0(&self) {
-        self.power.fetch_or(POWER_IN_D0, Ordering::SeqCst);
-    }
-
-    /// `D0Exit`: not in D0, not configured, next epoch.
-    pub fn leave_d0(&self) {
-        let mut power = self.power.load(Ordering::SeqCst);
-        loop {
-            let next = (power & !(POWER_CONFIGURED | POWER_IN_D0)).wrapping_add(POWER_EPOCH_STEP);
-            match self
-                .power
-                .compare_exchange_weak(power, next, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return,
-                Err(actual) => power = actual,
-            }
-        }
-    }
-
-    /// The recovery timer may work on the device only while it is in D0.
-    pub fn begin_recovery(&self) -> Option<RecoveryTicket> {
-        let power = self.power.load(Ordering::SeqCst);
-        (power & POWER_IN_D0 != 0).then_some(RecoveryTicket { power })
-    }
-
-    /// Marks the device configured if nothing changed since `ticket` was taken (in particular, no
-    /// `D0Exit`). Returns whether it did.
-    pub fn finish_recovery(&self, ticket: RecoveryTicket) -> bool {
-        self.power
-            .compare_exchange(
-                ticket.power,
-                ticket.power | POWER_CONFIGURED,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_ok()
-    }
-
-    /// Whether the data source is open ([`DeviceSnapshot::source_open`]).
-    pub fn source_open(&self) -> bool {
-        self.source_open.load(Ordering::Acquire)
-    }
-
-    /// Records that the data source opened or closed.
-    pub fn set_source_open(&self, open: bool) {
-        self.source_open.store(open, Ordering::Release);
     }
 
     /// Cached QPC frequency in ticks per second.

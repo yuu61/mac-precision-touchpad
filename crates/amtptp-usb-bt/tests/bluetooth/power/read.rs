@@ -1,6 +1,8 @@
 //! Lower reads: failures and their retries, reports that are not multitouch reports, the padded
 //! reports of the data source, and per-request delivery failures.
 
+use std::rc::Rc;
+
 use super::{bluetooth, in_flight, read_report, start, timer_starts};
 use crate::common::INFO_IN;
 use crate::model::{
@@ -428,5 +430,33 @@ fn per_request_buffer_error_does_not_fail_device_or_consume_liftoff() {
         (report[1] & 0x02, report[48]),
         (0x00, 1),
         "liftoff frame delivered to the next upper read"
+    );
+}
+
+/// The work item issues the backlog while the dispatch path is between parking an upper read and
+/// registering its lower read.
+fn backlog_during_the_issue(io: &mut Bt) {
+    io.during_format = None;
+    let state = io.ext.state.clone().expect("the test sets the state");
+    assert_eq!(recovery_work_item(io, &state), None);
+}
+
+/// Audit R8-6: the dispatch path and the backlog both see the new upper read without a lower read.
+/// The decision under the lock lets only one of them issue it; the other's read is deleted unsent
+/// (before, both were sent, and the extra one later dropped a report).
+#[test]
+fn one_upper_read_gets_one_lower_read_when_the_backlog_runs_meanwhile() {
+    let state = Rc::new(DeviceState::new());
+    let mut m = crate::model::device();
+    m.ext.state = Some(Rc::clone(&state));
+    start(&state, &mut m);
+    m.during_format = Some(backlog_during_the_issue);
+    let _upper = read_report(&state, &mut m);
+    assert_eq!((in_flight(&m), pending_reads(&m).len()), (1, 1));
+    assert_eq!(count(&m.fw.calls, "WdfRequestSend"), 1);
+    assert_eq!(
+        count(&m.fw.calls, "WdfObjectDelete"),
+        2,
+        "the refused read and its memory"
     );
 }
