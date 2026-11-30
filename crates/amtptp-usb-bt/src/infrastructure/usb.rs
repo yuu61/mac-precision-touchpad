@@ -1,7 +1,8 @@
 //! USB model selection shared by enumeration, mode switching, input decoding and HID descriptors.
 
 pub use crate::bcm5974::config::{Bcm5974Config, Bcm5974Param, TrackpadType};
-use amtptp_core::hid::descriptor::{Axes, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
+use crate::bcm5974::config::{MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, MAGIC_TRACKPAD_2_PID};
+use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
 
 /// USB firmware behavior shared by each group of product IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,21 +38,27 @@ impl UsbModel {
         physical: (u16, u16),
         firmware: Firmware,
     ) -> Self {
+        let profile = Bcm5974Config {
+            tp_type: format,
+            x: Bcm5974Param { min: x.0, max: x.1 },
+            y: Bcm5974Param { min: y.0, max: y.1 },
+        };
+        Self::with_profile(id, aliases, profile, physical, firmware)
+    }
+
+    const fn with_profile(
+        id: u16,
+        aliases: &'static [u16],
+        profile: Bcm5974Config,
+        physical: (u16, u16),
+        firmware: Firmware,
+    ) -> Self {
         Self {
             identification: id,
             aliases,
-            profile: Bcm5974Config {
-                tp_type: format,
-                x: Bcm5974Param { min: x.0, max: x.1 },
-                y: Bcm5974Param { min: y.0, max: y.1 },
-            },
+            profile,
             firmware,
-            descriptor: report_descriptor_u32_id(Axes {
-                x_logical_max: (x.1 - x.0) as u16,
-                y_logical_max: (y.1 - y.0) as u16,
-                x_physical_max: physical.0,
-                y_physical_max: physical.1,
-            }),
+            descriptor: report_descriptor_u32_id(profile.axes(physical)),
         }
     }
 
@@ -61,7 +68,7 @@ impl UsbModel {
         self.identification == pid || self.aliases.contains(&pid)
     }
 }
-use TrackpadType::{Type2, Type3, Type4, Type5};
+use TrackpadType::{Type2, Type3, Type4};
 /// Generic geometry used for the explicitly listed fallback devices.
 pub const FALLBACK_CONFIG: UsbModel = UsbModel::new(
     0xffff,
@@ -96,7 +103,7 @@ pub static CONFIG_TABLE: &[UsbModel] = &[
     UsbModel::new(0x0252, &[0x0253, 0x0254, 0x0262, 0x0263, 0x0264, 0x0259, 0x025a, 0x025b], Type2, (-4750, 5280), (-150, 6730), (1064, 773), Firmware::Legacy),
     UsbModel::new(0x0290, &[0x0291, 0x0292], Type3, (-4620, 5140), (-150, 6600), (1045, 750), Firmware::Legacy),
     UsbModel::new(0x0272, &[0x0273, 0x0274], Type4, (-4828, 5345), (-203, 6803), (1045, 750), Firmware::Legacy),
-    UsbModel::new(0x0265, &[], Type5, (-3678, 3934), (-2479, 2586), (1600, 1149), Firmware::Legacy),
+    UsbModel::with_profile(MAGIC_TRACKPAD_2_PID, &[], MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, Firmware::Legacy),
 ];
 /// T2 PIDs using the generic geometry.
 pub const FALLBACK_PIDS: [u16; 5] = [0x0277, 0x027e, 0x027f, 0x0280, 0x0340];

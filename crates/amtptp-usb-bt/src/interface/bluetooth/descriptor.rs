@@ -4,26 +4,21 @@
 //! The filter has no string table: `IOCTL_HID_GET_STRING` is forwarded to the PDO (spec 5.4).
 
 use amtptp_core::hid::common::DEVICE_VID;
-use amtptp_core::hid::descriptor::{Axes, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
+use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
 use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_U32_ID, HidDeviceAttributes};
 
+use crate::infrastructure::bcm5974::config::MAGIC_TRACKPAD_2_AXES;
 use crate::infrastructure::magic_trackpad::HID_PID_MAGIC_TRACKPAD_2;
 
 /// `DEVICE_VERSION` (HidCommon.h:43): the version number reported upward in `HID_DEVICE_ATTRIBUTES`.
 pub const DEVICE_VERSION: u16 = 0x0100;
 
-/// The Magic Trackpad 2 axis values hard-coded in `MagicTrackpad2.h`: X 7612 / 1600, Y 1149 / 5065.
-pub const MT2_AXES: Axes = Axes {
-    x_logical_max: 7612,
-    x_physical_max: 1600,
-    y_physical_max: 1149,
-    y_logical_max: 5065,
-};
-
 /// `PtpReportDescriptorMagicTrackpad2`: the touchpad TLC plus the Windows configuration TLC, 511 bytes
-/// (no user-mode-app TLC).
+/// (no user-mode-app TLC). The axes are the Magic Trackpad 2's
+/// ([`crate::bcm5974::config::MAGIC_TRACKPAD_2_AXES`], the values `MagicTrackpad2.h` hard-coded:
+/// X 7612 / 1600, Y 5065 / 1149), as in the USB driver's descriptor for the same trackpad.
 pub static REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] =
-    report_descriptor_u32_id(MT2_AXES);
+    report_descriptor_u32_id(MAGIC_TRACKPAD_2_AXES);
 
 /// `PtpDefaultHidDescriptorMagicTrackpad2`: `09 21 00 01 00 01 22 FF 01`.
 pub static HID_DESCRIPTOR: [u8; HID_DESCRIPTOR_LEN] = HID_DESCRIPTOR_U32_ID;
@@ -88,5 +83,16 @@ mod tests {
             device_attributes(0x0265).header_bytes(),
             [0x20, 0, 0, 0, 0x10, 0x89, 0x65, 0x02, 0x00, 0x01]
         );
+    }
+
+    /// Both drivers of the Magic Trackpad 2 report the same descriptor for it.
+    #[test]
+    fn same_descriptor_as_the_usb_driver() {
+        use crate::usb::config::config_for_pid;
+        use crate::usb::hid::report_descriptor_for;
+
+        let usb = config_for_pid(HID_PID_MAGIC_TRACKPAD_2);
+        assert_eq!(usb.identification, HID_PID_MAGIC_TRACKPAD_2);
+        assert_eq!(report_descriptor_for(usb), &REPORT_DESCRIPTOR);
     }
 }

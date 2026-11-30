@@ -25,8 +25,8 @@ pub use amtptp_core::hid::read_tracker::{
     LowerReadOrigin, PostSendAction, ReadTicket, ReadTracker, SuspendedReads,
 };
 pub use descriptor::{
-    DEVICE_VERSION, HID_DESCRIPTOR, MT2_AXES, REPORT_DESCRIPTOR, device_attributes,
-    hid_descriptor_for, report_descriptor_for,
+    DEVICE_VERSION, HID_DESCRIPTOR, REPORT_DESCRIPTOR, device_attributes, hid_descriptor_for,
+    report_descriptor_for,
 };
 pub use feature::{check_xfer_length, decode_set_feature, get_feature_report};
 pub use input::{REPORT_BUFFER_SIZE, build_report, classify_lower_read, finish_tracked_report};

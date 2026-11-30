@@ -1,6 +1,7 @@
 //! Apple trackpad packet formats and USB device geometry.
 
 use amtptp_core::hid::common::MAX_FINGERS;
+use amtptp_core::hid::descriptor::Axes;
 
 /// Apple's USB vendor ID.
 pub const USB_VENDOR_ID_APPLE: u16 = 0x05AC;
@@ -114,8 +115,26 @@ impl Bcm5974Config {
             },
         }
     }
+
+    /// The descriptor axes of this geometry, with the physical size in 0.01 cm: each logical
+    /// maximum is the span of the sensor bounds.
+    #[must_use]
+    pub const fn axes(&self, (x_physical_max, y_physical_max): (u16, u16)) -> Axes {
+        Axes {
+            x_logical_max: (self.x.max - self.x.min) as u16,
+            x_physical_max,
+            y_physical_max,
+            y_logical_max: (self.y.max - self.y.min) as u16,
+        }
+    }
 }
 
-/// The geometry common to USB and Bluetooth Magic Trackpad 2.
+/// The Magic Trackpad 2 over USB and Bluetooth: its packet format and sensor bounds. The USB model
+/// row of product ID 0x0265 and the descriptor of the Bluetooth filter are built from it and
+/// [`MAGIC_TRACKPAD_2_PHYSICAL`].
 pub const MAGIC_TRACKPAD_2: Bcm5974Config =
     Bcm5974Config::new(TrackpadType::Type5, ((-3678, 3934), (-2479, 2586)));
+/// The physical size the Magic Trackpad 2 descriptor declares, in 0.01 cm: 16.00 x 11.49 cm.
+pub const MAGIC_TRACKPAD_2_PHYSICAL: (u16, u16) = (1600, 1149);
+/// The descriptor axes of the Magic Trackpad 2 (X 7612 / 1600, Y 5065 / 1149).
+pub const MAGIC_TRACKPAD_2_AXES: Axes = MAGIC_TRACKPAD_2.axes(MAGIC_TRACKPAD_2_PHYSICAL);
