@@ -1,6 +1,7 @@
 //! Magic Trackpad transport state, input decoding and HID report handling.
 pub use crate::application::bluetooth::{
-    DeviceSnapshot, DeviceState, FeatureChange, LowerReadClass, ReadAction, RecoveryTicket,
+    DeviceSnapshot, DeviceState, FeatureChange, LowerReadClass, Power, PowerState, ReadAction,
+    SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket,
 };
 pub use crate::infrastructure::bth;
 pub use crate::infrastructure::magic_trackpad::{

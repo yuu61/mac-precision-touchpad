@@ -7,8 +7,8 @@
 //! the driver runs.
 //!
 //! The read path (`Input.c`) is here; the dispatcher (`Queue.c`, `Hid.c`) is in [`dispatch`], PnP,
-//! power, the data source and the recovery timer (`Device.c`) in [`power`], and `AddDevice` in
-//! [`add`].
+//! power, the data source's opening and closing and the recovery timer (`Device.c`) in [`power`],
+//! and `AddDevice` in [`add`].
 //!
 //! Lower reads are triggered by an upper `READ_REPORT` while the device is configured, and by
 //! [`issue_backlog_reads`] after the device became configured, from the recovery timer, and from the
@@ -29,7 +29,7 @@ pub use add::{DeviceAdd, add_device};
 pub use dispatch::{UpperRequests, dispatch_internal_ioctl};
 pub use power::{
     D0Exited, configure_multitouch, d0_entry, d0_exit, prepare_hardware, recovery_timer,
-    self_managed_io_init, self_managed_io_restart, source_closed, source_opened,
+    self_managed_io_init, self_managed_io_restart, source_closed, source_opened, source_reopened,
 };
 
 use amtptp_core::hid::input::PTP_REPORT_LEN;
@@ -42,7 +42,7 @@ use amtptp_core::hid::status::{NtStatus, nt_success};
 
 use super::config::TRANSPORT_RETRY_DUE_TIME;
 use super::input::{classify_lower_read, finish_tracked_report};
-use crate::application::bluetooth::{DeviceState, LowerReadClass, ReadAction};
+use crate::application::bluetooth::{DeviceState, LowerReadClass, ReadAction, SwitchCaller};
 use crate::infrastructure::bth::{PADDED_REPORT_LEN, PaddedReport, unpad_report};
 use crate::infrastructure::magic_trackpad::{ModeSwitch, decode_raw_packet};
 
@@ -135,18 +135,21 @@ pub fn read_report<Io: FilterIo>(io: &mut Io, state: &DeviceState, upper: Io::Up
 /// serves. C issued it unconditionally; the dispatch path and the backlog both issue reads, and only
 /// the decision under the lock keeps them from issuing two for one upper read (audit R8-6).
 ///
-/// The source's target is read once and used for the create, the format and the send. The source
-/// can close in between (a query-remove of `Col03`); the target then stays valid but closed, and
-/// the format or the send fails.
+/// The power word and the source's target are read once. The source can close in between (a
+/// query-remove of `Col03`); the target then stays valid but closed, and the format or the send
+/// fails.
 ///
 /// What a failure leads to:
 /// - the create or the send: the device is no longer configured and the recovery timer is started
-///   (3 s), as in C ("this can fail for Bluetooth devices");
+///   (3 s), as in C ("this can fail for Bluetooth devices"), unless the device left D0, its source
+///   closed or another failed read unconfigured it meanwhile;
 /// - the memory: `WdfDeviceSetFailed(AttemptRestart)`, as in C;
-/// - the format: the same while the source is open. Once the source is closed the read is dropped
-///   quietly, like a refused registration, instead of restarting the device (not in C).
+/// - the format: the same, unless the power word changed meanwhile (the device left D0, its source
+///   closed, or another failed read unconfigured it); then the read is dropped quietly, like a
+///   refused registration, instead of restarting the device (not in C).
 pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> LowerRead {
-    if !state.source_open() {
+    let seen = state.power().load();
+    if !seen.source_open() {
         return LowerRead::SourceClosed;
     }
     let Some(target) = io.source_target() else {
@@ -163,12 +166,13 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
     });
     match issued {
         Issued::Failed(IssueFailure::Create(_) | IssueFailure::Send) => {
-            state.set_device_configured(false);
-            io.start_recovery_timer(TRANSPORT_RETRY_DUE_TIME);
+            if state.power().unconfigure(seen) {
+                io.start_recovery_timer(TRANSPORT_RETRY_DUE_TIME);
+            }
         }
         Issued::Failed(IssueFailure::Memory(_)) => io.fail_device(FailedAction::AttemptRestart),
         Issued::Failed(IssueFailure::Format(_)) => {
-            if state.source_open() {
+            if state.power().unchanged_since(seen) {
                 io.fail_device(FailedAction::AttemptRestart);
             }
         }
@@ -198,26 +202,23 @@ pub fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> us
     tried
 }
 
-/// `PtpFilterWorkItemCallback` (Input.c:30-37), queued after an empty, failed or other report
-/// (`PASSIVE_LEVEL`):
+/// `PtpFilterWorkItemCallback` (Input.c:30-37), queued after an empty, failed or other report, and
+/// by a mode-switch sender for the requests other callers left meanwhile (`PASSIVE_LEVEL`):
 ///
-/// 1. if a report other than the multitouch report asked for it, and the device is configured, in
-///    D0 and its source is open, sends the mode switch again ([`configure_multitouch`]). Not in C:
-///    when the trackpad restarts (its power switch) while the HID device stays, it comes back in
-///    mouse mode, and nothing else would switch it back. A failure is not retried here; the next
-///    such report asks again;
+/// 1. the mode switch, unless another caller is sending one ([`crate::bluetooth::SwitchStart`]):
+///    - to a configured device, if a report other than the multitouch report asked for it. Not in
+///      C: when the trackpad restarts (its power switch) while the HID device stays, it comes back
+///      in mouse mode, and nothing else would switch it back. A failure is not retried here; the
+///      next such report asks again;
+///    - to a device that is not configured, if a caller found the claim taken or could not send
+///      the switch itself (the source reopened after a cancelled removal). It configures the device
+///      as the recovery timer would ([`recovery_timer`]);
 /// 2. [`issue_backlog_reads`]. C issued one lower read without checking `DeviceConfigured`, so the
 ///    work item also sent reads to a stopped or unconfigured device (P3 fix).
 ///
 /// Returns the status of the mode switch, if one was sent.
 pub fn recovery_work_item<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Option<NtStatus> {
-    let mode_switch = (state.take_mode_switch_request()
-        && state.device_configured()
-        && state.in_d0()
-        && state.source_open())
-    .then(|| configure_multitouch(io, state));
-    let _tried = issue_backlog_reads(io, state);
-    mode_switch
+    power::switch_mode(io, state, SwitchCaller::WorkItem)
 }
 
 /// What became of the report of a lower read.

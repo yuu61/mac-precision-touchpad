@@ -490,7 +490,8 @@ unsafe extern "C" fn evt_device_self_managed_io_restart(device: WDFDEVICE) -> NT
 
 /// `PtpFilterRecoveryTimerCallback` (Device.c:424-443): passive-level one-shot timer (its
 /// `ExecutionLevel` is `WdfExecutionLevelPassive`), so the synchronous mode switch it triggers runs
-/// at `PASSIVE_LEVEL` as in C. It does nothing unless the device is in D0 (see the core).
+/// at `PASSIVE_LEVEL` as in C. It does nothing unless the device is in D0 with its source open, and
+/// sends no switch while another callback is sending one (see the core).
 unsafe extern "C" fn evt_recovery_timer(timer: WDFTIMER) {
     // SAFETY: live timer of this driver, parented to the device.
     let device = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) };
@@ -505,8 +506,10 @@ unsafe extern "C" fn evt_recovery_timer(timer: WDFTIMER) {
     recovery_timer(&mut Filter::new(ctx), &ctx.state);
 }
 
-/// `PtpFilterWorkItemCallback` (Input.c:30-37), `PASSIVE_LEVEL`: while the device is configured, issues
-/// the lower reads parked upper reads are missing (C issued one read without checking).
+/// `PtpFilterWorkItemCallback` (Input.c:30-37), `PASSIVE_LEVEL`: sends the mode switch again after a
+/// report other than the multitouch report, or configures the device for a caller that could not
+/// send the switch itself; then, while the device is configured, issues the lower reads parked
+/// upper reads are missing (C issued one read without checking). See the core.
 unsafe extern "C" fn evt_recovery_work_item(work_item: WDFWORKITEM) {
     // SAFETY: live work item of this driver, parented to the device.
     let device =

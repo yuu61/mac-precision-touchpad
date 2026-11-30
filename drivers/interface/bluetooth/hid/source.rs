@@ -15,7 +15,9 @@
 //!   trackpad (same parent device node), reads its strings, publishes the target and calls the core's
 //!   [`source_opened`].
 //! - Query-remove closes the target (the core's [`source_closed`] first), so the Bluetooth device can
-//!   be disabled or updated; a cancelled removal reopens it; a completed one closes it.
+//!   be disabled or updated; a cancelled removal reopens it and leaves the mode switch to the
+//!   recovery work item ([`source_reopened`]: the callback must not wait for a request to the
+//!   target); a completed one closes it.
 //! - [`stop`] (`EvtDeviceSelfManagedIoCleanup`): unregisters, flushes the work item, closes the
 //!   target and waits for the recovery timer and work item.
 //!
@@ -30,7 +32,7 @@ mod identify;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
-use amtptp_usb_bt::bluetooth::io::{source_closed, source_opened};
+use amtptp_usb_bt::bluetooth::io::{source_closed, source_opened, source_reopened};
 
 use identify::{is_vendor_collection, read_strings, same_trackpad};
 use tracelogging as tlg;
@@ -396,7 +398,8 @@ unsafe extern "C" fn evt_query_remove(target: WDFIOTARGET) -> NTSTATUS {
     STATUS_SUCCESS
 }
 
-/// The removal was cancelled: reopen the collection.
+/// The removal was cancelled: reopen the collection. The mode switch is left to the recovery work
+/// item ([`source_reopened`]).
 unsafe extern "C" fn evt_remove_canceled(target: WDFIOTARGET) {
     // SAFETY: our live target.
     let ctx = unsafe { target_context(target) };
@@ -417,7 +420,7 @@ unsafe extern "C" fn evt_remove_canceled(target: WDFIOTARGET) {
             level(Informational),
             keyword(KW_DEVICE)
         );
-        source_opened(&mut Filter::new(ctx), &ctx.state);
+        source_reopened(&mut Filter::new(ctx), &ctx.state);
     } else {
         // The target stays closed, not deleted: a sender may still hold it.
         trace_failure("WdfIoTargetOpen(reopen)", status);
