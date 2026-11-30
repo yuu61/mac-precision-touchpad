@@ -14,7 +14,7 @@ use amtptp_core::hid::ioctl::IOCTL_HID_SET_FEATURE;
 use amtptp_core::hid::pipeline::{Clock, Delivery, LowerReads, ReadPipeline, UpperReads};
 use amtptp_core::hid::read_tracker::ReadTicket;
 use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
-use amtptp_usb_bt::bluetooth::io::{FailedAction, FilterIo};
+use amtptp_usb_bt::bluetooth::io::FilterIo;
 use amtptp_usb_bt::bluetooth::{ModeSwitch, NtStatus};
 use tracelogging as tlg;
 use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
@@ -329,13 +329,8 @@ impl FilterIo for Filter<'_> {
         status
     }
 
-    fn fail_device(&mut self, action: FailedAction) {
-        let failed_action = match action {
-            FailedAction::AttemptRestart => {
-                _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
-            }
-            FailedAction::NoRestart => _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedNoRestart,
-        };
+    fn fail_device(&mut self) {
+        let failed_action = _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart;
         tlg::write_event!(
             PROVIDER,
             "DeviceSetFailed",

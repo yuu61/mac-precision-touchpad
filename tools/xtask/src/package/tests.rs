@@ -1,5 +1,5 @@
 use amtptp_core::spi::device::{family_for_product, lookup_trackpad};
-use amtptp_usb_bt::bluetooth::Transport;
+use amtptp_usb_bt::bluetooth::HID_PID_MAGIC_TRACKPAD_2;
 use amtptp_usb_bt::usb::config::{FALLBACK_PIDS, config_for_pid, uses_listed_fallback};
 
 use super::*;
@@ -143,6 +143,9 @@ fn model_install_sections_register_their_lower_filters() {
 /// `(VID, PID)` of a hardware ID: `USB\Vid_05ac&Pid_0273&MI_02`, `SPI\VID_05ac&PID_0272&MI_02`,
 /// `HID\VID_05AC&PID_0265&...` or the Bluetooth form `HID\{...}_VID&0001004c_PID&0265&Col01`, whose
 /// 8-digit VID carries the vendor-ID source in its upper half.
+/// The Bluetooth Magic Trackpad 2: Apple's Bluetooth vendor ID and the trackpad's product ID.
+const BLUETOOTH_TRACKPAD: (u16, u16) = (0x004C, HID_PID_MAGIC_TRACKPAD_2);
+
 fn vid_pid(id: &str) -> (u16, u16) {
     let id = id.to_ascii_lowercase();
     let field = |key: &str| {
@@ -197,7 +200,8 @@ fn model_bindings() -> Vec<(String, String, String)> {
 
 /// Every binding of the INF template resolves to a model definition of the driver it installs:
 /// SPI to a table entry that also selects a report descriptor, the USB KMDF driver to a table
-/// row or a listed fallback PID, and the filter to a supported Magic Trackpad 2 transport.
+/// row or a listed fallback PID, and the filters to the Bluetooth Magic Trackpad 2, the only device
+/// their static identity describes.
 #[test]
 fn model_bindings_resolve_to_model_definitions() {
     let mut kmdf_fallbacks = std::collections::BTreeSet::new();
@@ -227,21 +231,13 @@ fn model_bindings_resolve_to_model_definitions() {
                 }
             }
             "amtptphidfilter_miniportdevice" => {
-                let (vid, pid) = vid_pid(&id);
-                assert!(
-                    Transport::from_ids(vid, pid).is_ok(),
-                    "{ctx}: no Magic Trackpad 2 transport"
-                );
+                assert_eq!(vid_pid(&id), BLUETOOTH_TRACKPAD, "{ctx}");
             }
             // The Bluetooth HID node itself (HidBth with the SDP/padding filter below it).
             "amtptpbthfilter_device" => {
                 let id = id.to_ascii_lowercase();
                 assert!(id.starts_with("bthenum\\{00001124-"), "{ctx}");
-                let (vid, pid) = vid_pid(&id);
-                assert!(
-                    Transport::from_ids(vid, pid).is_ok(),
-                    "{ctx}: no Magic Trackpad 2 transport"
-                );
+                assert_eq!(vid_pid(&id), BLUETOOTH_TRACKPAD, "{ctx}");
             }
             // The collections the filter disables or reads (Col03).
             "amtptphidfilter_nulldevice" => {}

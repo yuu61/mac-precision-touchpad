@@ -27,7 +27,7 @@ fn replay_ioctl_routing() {
         let code = r.num("code") as u32;
         let outlen = r.num("outlen") as usize;
         let inlen = r.num("inlen") as usize;
-        let state = DeviceState::with(&started(0x004C, 4));
+        let state = DeviceState::with(&started());
         let mut m = device();
         // The output buffer is `outlen` bytes prefilled with 0xCC.
         let req = upper(&mut m, outlen, 0xCC);

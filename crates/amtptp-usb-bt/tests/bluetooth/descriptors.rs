@@ -1,5 +1,9 @@
 //! Replays `fixtures/descriptors.txt`: static facts, struct layouts, the HQA reference blob, and the
 //! descriptor / attribute IOCTLs for 8 device configurations x 4 buffer sizes.
+//!
+//! The device's identity is static, the Bluetooth Magic Trackpad 2: the configurations of another
+//! identity are counted as removed, and the port answers a device C had no product ID for (not yet
+//! started, or after `PrepareHardware` zeroed it: HF-B30) as C answered the started trackpad.
 
 use super::common;
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_WRITTEN_LEN;
@@ -21,6 +25,10 @@ use amtptp_core::hid::input::{PTP_CONTACT_LEN, PTP_REPORT_LEN, PtpContact, PtpRe
 use amtptp_core::hid::ioctl;
 
 const TOTAL: usize = 99;
+const REMOVED_IDENTITY: &str =
+    "removed: a device other than the Bluetooth Magic Trackpad 2 (the identity is static now)";
+const STATIC_IDENTITY: &str =
+    "static identity: answered as the started trackpad (C had no product ID yet, or HF-B30)";
 const C_REPORT_DESCRIPTOR_LEN: usize = 493;
 const REPORT_DESCRIPTOR_DELTA: usize = core_::REPORT_DESCRIPTOR.len() - C_REPORT_DESCRIPTOR_LEN;
 
@@ -205,8 +213,25 @@ fn replay_descriptors() {
                 assert_eq!(r.bytes("bytes"), HQA_BLOB);
                 tally.add("static facts/layout");
             }
+            case if !is_bluetooth_trackpad(r) => {
+                assert!(!case.starts_with("desc-bt-"), "{case}");
+                tally.add(REMOVED_IDENTITY);
+            }
+            case if state_identity(r.get("st_in")) == (0, 0) => {
+                // `desc-<configuration>-<request>`: C's record of the started trackpad.
+                let (_, request) = case
+                    .strip_prefix("desc-")
+                    .and_then(|rest| rest.split_once('-'))
+                    .expect("desc-<configuration>-<request>");
+                let started = recs
+                    .iter()
+                    .find(|x| x.case() == format!("desc-bt-{request}"))
+                    .expect("the started trackpad's record");
+                replay_ioctl(r, started);
+                tally.add(STATIC_IDENTITY);
+            }
             _ => {
-                replay_ioctl(r);
+                replay_ioctl(r, r);
                 let s = status(r.get("status"));
                 tally.add(if s == 0xC000_0023_u32 as i32 {
                     "framework status (stub model, README 5)"
@@ -230,13 +255,21 @@ fn replay_descriptors() {
     );
     let total = tally.assert(&[
         ("static facts/layout", 3),
-        ("driver-decided", 58),
-        ("framework status (stub model, README 5)", 38),
+        ("driver-decided", 6),
+        ("framework status (stub model, README 5)", 6),
+        (REMOVED_IDENTITY, 60),
+        (STATIC_IDENTITY, 24),
     ]);
     assert_eq!(total, TOTAL);
 }
 
-fn replay_ioctl(r: &Rec) {
+/// Replays the IOCTL of `r` on its state, and checks the outcome against `want`, a record of
+/// the same IOCTL and output length.
+fn replay_ioctl(r: &Rec, want: &Rec) {
+    assert_eq!(
+        (r.get("ioctl"), r.get("outlen")),
+        (want.get("ioctl"), want.get("outlen"))
+    );
     let state = core_::DeviceState::with(&parse_state(r.get("st_in")));
     let code = r.num("ioctl") as u32;
     let c_outlen = r.num("outlen") as usize;
@@ -252,14 +285,14 @@ fn replay_ioctl(r: &Rec) {
     dispatch_internal_ioctl(&mut m, &state, req, outlen, 0, code);
     let (s, info) = completed(&m, req).expect("completed");
     let output = &m.fw.uppers[&req].output;
-    assert_eq!(st(s), r.get("status"), "{}", r.case());
+    assert_eq!(st(s), want.get("status"), "{}", r.case());
     let expected_info = if s == 0 && code == ioctl::IOCTL_HID_GET_REPORT_DESCRIPTOR {
-        r.num("info") + REPORT_DESCRIPTOR_DELTA as i128
+        want.num("info") + REPORT_DESCRIPTOR_DELTA as i128
     } else {
-        r.num("info")
+        want.num("info")
     };
     assert_eq!(info as i128, expected_info, "{}", r.case());
-    let mut expected = r.bytes("out");
+    let mut expected = want.bytes("out");
     match (s, code) {
         (0, ioctl::IOCTL_HID_GET_DEVICE_ATTRIBUTES) => {
             expected[10..32].fill(0);
@@ -295,7 +328,7 @@ fn replay_ioctl(r: &Rec) {
             assert_eq!(*output, expected, "{}", r.case());
         }
     }
-    let expected_ev: Vec<String> = events(r)
+    let expected_ev: Vec<String> = events(want)
         .into_iter()
         .map(|ev| {
             if code == ioctl::IOCTL_HID_GET_REPORT_DESCRIPTOR {

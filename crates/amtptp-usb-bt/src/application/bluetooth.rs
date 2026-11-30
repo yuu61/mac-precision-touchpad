@@ -2,15 +2,12 @@
 
 mod power;
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use amtptp_core::hid::feature::{SelectiveReportBits, SelectiveReportState};
 use amtptp_core::hid::scan_time::ScanClock;
 use amtptp_core::hid::status::NtStatus;
 
-use crate::infrastructure::magic_trackpad::{
-    Bcm5974Param, InputLayout, ModeSwitch, Transport, TransportParams,
-};
 pub use power::{Power, PowerState, SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket};
 
 /// Failed lower reads in a row that are re-issued at once by the work item, as C did (not in C: C had
@@ -29,9 +26,6 @@ pub const MAX_IMMEDIATE_READ_RETRIES: u32 = 8;
 /// touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LowerReadClass {
-    /// `VendorID` is not Apple: `WdfDeviceSetFailed(WdfDeviceFailedNoRestart)`. Checked first, as in C,
-    /// so it also wins over a zero length (fixture `vid-1234-len0`).
-    UnsupportedVendor,
     /// The read failed (P3 fix of HF-B7). C ignored the status, so a failed read with `Information == 0`
     /// took the [`Self::Empty`] path, whose work item issued the next read at once: a lower driver that
     /// fails every read (a Bluetooth link going down, a cancelled read) made a zero-delay loop between
@@ -49,8 +43,8 @@ pub enum LowerReadClass {
     /// length: start the 3 s recovery timer, as for [`Self::Malformed`] (P3 fix of HF-B29: C took the low
     /// 32 bits sign-extended, which made some of these values small valid lengths and others huge ones).
     Oversize,
-    /// The first byte is not the transport's multitouch report ID ([`crate::bluetooth::multitouch_report_id`]): another
-    /// report of the trackpad, e.g. a mouse-mode report after the trackpad restarted, or its battery
+    /// The first byte is not the multitouch report ID ([`crate::bluetooth::bth::MULTITOUCH_REPORT_ID`]):
+    /// another report of the trackpad, e.g. a mouse-mode report after the trackpad restarted, or its battery
     /// status (P3 fix of HF-B8: C parsed such a packet as finger data when its length happened to fit,
     /// and otherwise stalled input for 3 s as a malformed packet). The packet is dropped; the recovery
     /// work item sends the mode switch again and issues the next read.
@@ -58,11 +52,10 @@ pub enum LowerReadClass {
         /// The packet's first byte (0 for an empty buffer).
         report_id: u8,
     },
-    /// `len < InputHeaderSize` or `(len - InputHeaderSize) % InputFingerSize != 0`: start the 3 s
-    /// recovery timer. With `InputFingerSize == 0` C divides by zero; this port classifies it as
-    /// malformed instead (HF-B18, port policy P2).
+    /// `len < InputHeaderSize` or `(len - InputHeaderSize) % InputFingerSize != 0` (the header has 4
+    /// bytes and a finger record 9): start the 3 s recovery timer.
     Malformed,
-    /// A parseable multitouch packet of `length` bytes (`hdr + 9n`, n >= 0, at most
+    /// A parseable multitouch packet of `length` bytes (`4 + 9n`, n >= 0, at most
     /// [`crate::bluetooth::REPORT_BUFFER_SIZE`]).
     Report {
         /// `Information`: the packet length.
@@ -94,24 +87,6 @@ pub enum FeatureChange {
 /// A plain copy of every [`DeviceState`] field, for tracing and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeviceSnapshot {
-    /// `VendorID` (the real VID of the lower device).
-    pub vendor_id: u16,
-    /// `ProductID`.
-    pub product_id: u16,
-    /// `VersionNumber`.
-    pub version_number: u16,
-    /// `InputHeaderSize`.
-    pub input_header_size: usize,
-    /// `InputFingerSize`.
-    pub input_finger_size: usize,
-    /// `InputFingerDelta`.
-    pub input_finger_delta: usize,
-    /// `InputButtonDelta`.
-    pub input_button_delta: usize,
-    /// `X`.
-    pub x: Bcm5974Param,
-    /// `Y`.
-    pub y: Bcm5974Param,
     /// `DeviceConfigured`.
     pub device_configured: bool,
     /// The data source is open: the glue has opened the vendor collection (`Col03`) that HIDCLASS
@@ -130,34 +105,12 @@ pub struct DeviceSnapshot {
     pub qpc_frequency: i64,
 }
 
-#[derive(Debug)]
-struct AxisState {
-    min: AtomicI32,
-    max: AtomicI32,
-}
-
-impl AxisState {
-    const fn new(p: Bcm5974Param) -> Self {
-        Self {
-            min: AtomicI32::new(p.min),
-            max: AtomicI32::new(p.max),
-        }
-    }
-
-    fn load(&self) -> Bcm5974Param {
-        Bcm5974Param {
-            min: self.min.load(Ordering::Relaxed),
-            max: self.max.load(Ordering::Relaxed),
-        }
-    }
-
-    fn store(&self, p: Bcm5974Param) {
-        self.min.store(p.min, Ordering::Relaxed);
-        self.max.store(p.max, Ordering::Relaxed);
-    }
-}
-
-/// The non-handle fields of the C `DEVICE_CONTEXT` (spec 3.1), shared by every callback.
+/// The non-handle fields of the C `DEVICE_CONTEXT` (spec 3.1) that are not constants, shared by
+/// every callback.
+///
+/// The filter is installed only on the Bluetooth Magic Trackpad 2, so its `VendorID`, `ProductID`,
+/// `VersionNumber` and the input layout (`InputHeaderSize` .. `Y`) are constants
+/// ([`crate::infrastructure::magic_trackpad`]); C kept them here and wrote them at start.
 ///
 /// The C driver reads and writes these fields without any lock from the parallel default queue, the
 /// lower-read completion routine, the passive timer, the work item and the PnP/power callbacks. To keep
@@ -172,15 +125,6 @@ impl AxisState {
 /// tracker of the lower reads in flight behind its own lock.
 #[derive(Debug)]
 pub struct DeviceState {
-    vendor_id: AtomicU16,
-    product_id: AtomicU16,
-    version_number: AtomicU16,
-    input_header_size: AtomicUsize,
-    input_finger_size: AtomicUsize,
-    input_finger_delta: AtomicUsize,
-    input_button_delta: AtomicUsize,
-    x: AxisState,
-    y: AxisState,
     /// The power word ([`power`]).
     power: PowerState,
     ptp_input_on: AtomicBool,
@@ -199,8 +143,6 @@ impl Default for DeviceState {
 pub enum ReadAction {
     /// Drop the completion while stopped.
     Drop,
-    /// Reject an incompatible lower device.
-    FailDevice,
     /// Reissue from the passive work item.
     Retry,
     /// Back off after repeated failures or malformed input.
@@ -210,23 +152,12 @@ pub enum ReadAction {
 }
 
 impl DeviceState {
-    /// Selects the transport layout and the report sent to enter multitouch mode.
-    ///
-    /// # Errors
-    /// Returns the transport-selection status for an unsupported device.
-    pub fn mode_switch_report(&self) -> Result<ModeSwitch, NtStatus> {
-        let transport = Transport::from_ids(self.vendor_id(), self.product_id())?;
-        self.apply_transport_params(&transport.params());
-        Ok(transport.mode_switch())
-    }
-
     /// Applies a classified read event and returns the work for the driver.
     pub fn on_read(&self, class: LowerReadClass) -> ReadAction {
         if !matches!(class, LowerReadClass::Failed { .. }) {
             self.power.note_read_completion();
         }
         match class {
-            LowerReadClass::UnsupportedVendor => ReadAction::FailDevice,
             LowerReadClass::Failed { .. }
                 if self.power.note_read_failure() <= MAX_IMMEDIATE_READ_RETRIES =>
             {
@@ -257,15 +188,6 @@ impl DeviceState {
     #[must_use]
     pub const fn new() -> Self {
         Self::with(&DeviceSnapshot {
-            vendor_id: 0,
-            product_id: 0,
-            version_number: 0,
-            input_header_size: 0,
-            input_finger_size: 0,
-            input_finger_delta: 0,
-            input_button_delta: 0,
-            x: Bcm5974Param { min: 0, max: 0 },
-            y: Bcm5974Param { min: 0, max: 0 },
             device_configured: false,
             source_open: false,
             ptp_input_on: true,
@@ -280,15 +202,6 @@ impl DeviceState {
     #[must_use]
     pub const fn with(s: &DeviceSnapshot) -> Self {
         Self {
-            vendor_id: AtomicU16::new(s.vendor_id),
-            product_id: AtomicU16::new(s.product_id),
-            version_number: AtomicU16::new(s.version_number),
-            input_header_size: AtomicUsize::new(s.input_header_size),
-            input_finger_size: AtomicUsize::new(s.input_finger_size),
-            input_finger_delta: AtomicUsize::new(s.input_finger_delta),
-            input_button_delta: AtomicUsize::new(s.input_button_delta),
-            x: AxisState::new(s.x),
-            y: AxisState::new(s.y),
             power: PowerState::new(s.device_configured, s.source_open),
             ptp_input_on: AtomicBool::new(s.ptp_input_on),
             reporting: SelectiveReportState::new(SelectiveReportBits {
@@ -323,15 +236,6 @@ impl DeviceState {
     pub fn snapshot(&self) -> DeviceSnapshot {
         let reporting = self.reporting.load();
         DeviceSnapshot {
-            vendor_id: self.vendor_id(),
-            product_id: self.product_id(),
-            version_number: self.version_number.load(Ordering::Relaxed),
-            input_header_size: self.input_header_size.load(Ordering::Relaxed),
-            input_finger_size: self.input_finger_size.load(Ordering::Relaxed),
-            input_finger_delta: self.input_finger_delta.load(Ordering::Relaxed),
-            input_button_delta: self.input_button_delta.load(Ordering::Relaxed),
-            x: self.x.load(),
-            y: self.y.load(),
             device_configured: self.device_configured(),
             source_open: self.source_open(),
             ptp_input_on: self.ptp_input_on.load(Ordering::Relaxed),
@@ -339,50 +243,6 @@ impl DeviceState {
             ptp_report_button: reporting.button_report,
             qpc_frequency: self.qpc_frequency(),
         }
-    }
-
-    /// `VendorID`.
-    pub fn vendor_id(&self) -> u16 {
-        self.vendor_id.load(Ordering::Relaxed)
-    }
-
-    /// `ProductID`.
-    pub fn product_id(&self) -> u16 {
-        self.product_id.load(Ordering::Relaxed)
-    }
-
-    /// Stores `VendorID`, `ProductID` and `VersionNumber` (`SelfManagedIoInit` after the attributes query,
-    /// Device.c:221-223; `PrepareHardware` with zeros).
-    pub fn set_ids(&self, vendor_id: u16, product_id: u16, version_number: u16) {
-        self.vendor_id.store(vendor_id, Ordering::Relaxed);
-        self.product_id.store(product_id, Ordering::Relaxed);
-        self.version_number.store(version_number, Ordering::Relaxed);
-    }
-
-    /// The fields the lower-read completion reads to parse a packet.
-    pub fn input_layout(&self) -> InputLayout {
-        InputLayout {
-            header_size: self.input_header_size.load(Ordering::Relaxed),
-            finger_size: self.input_finger_size.load(Ordering::Relaxed),
-            finger_delta: self.input_finger_delta.load(Ordering::Relaxed),
-            button_delta: self.input_button_delta.load(Ordering::Relaxed),
-            x_min: self.x.min.load(Ordering::Relaxed),
-            y_min: self.y.min.load(Ordering::Relaxed),
-        }
-    }
-
-    /// Writes the transport parameters (`ConfigureMultiTouch`, before the send).
-    pub fn apply_transport_params(&self, p: &TransportParams) {
-        self.input_finger_size
-            .store(p.finger_size, Ordering::Relaxed);
-        self.input_header_size
-            .store(p.header_size, Ordering::Relaxed);
-        self.input_finger_delta
-            .store(p.finger_delta, Ordering::Relaxed);
-        self.input_button_delta
-            .store(p.button_delta, Ordering::Relaxed);
-        self.x.store(p.x);
-        self.y.store(p.y);
     }
 
     /// Cached QPC frequency in ticks per second.

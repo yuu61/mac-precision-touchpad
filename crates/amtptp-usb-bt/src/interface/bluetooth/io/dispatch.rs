@@ -11,8 +11,8 @@ use amtptp_core::hid::status::{
 use super::{FilterIo, read_report};
 use crate::application::bluetooth::DeviceState;
 use crate::bluetooth::{
-    check_xfer_length, decode_set_feature, device_attributes, get_feature_report,
-    hid_descriptor_for, report_descriptor_for,
+    DEVICE_ATTRIBUTES, HID_DESCRIPTOR, REPORT_DESCRIPTOR, check_xfer_length, decode_set_feature,
+    get_feature_report,
 };
 
 /// The framework calls on a request from HIDCLASS that the dispatcher answers itself. The request is
@@ -71,7 +71,8 @@ pub trait UpperRequests: UpperReads {
 /// (the values the C handlers read with `WdfRequestGetParameters`).
 ///
 /// - `GET_DEVICE_DESCRIPTOR`, `GET_REPORT_DESCRIPTOR`, `GET_DEVICE_ATTRIBUTES`: answered from the
-///   device's static identity;
+///   device's static identity, from the first request on (C answered the descriptors only after
+///   `SelfManagedIoInit` had read the product ID);
 /// - `GET_STRING`: answered from the data source's strings (C forwarded it to the PDO);
 /// - `READ_REPORT`: [`read_report`];
 /// - `GET_FEATURE`, `SET_FEATURE`: handled in software, `Information` untouched (HF-B21);
@@ -85,13 +86,9 @@ pub fn dispatch_internal_ioctl<Io: FilterIo + UpperRequests>(
     io_control_code: u32,
 ) {
     let status = match InternalIoctl::from_code(io_control_code) {
-        InternalIoctl::GetDeviceDescriptor => {
-            copy_descriptor(io, request, hid_descriptor_for(state.product_id()))
-        }
-        InternalIoctl::GetReportDescriptor => {
-            copy_descriptor(io, request, report_descriptor_for(state.product_id()))
-        }
-        InternalIoctl::GetDeviceAttributes => get_device_attributes(io, state, request),
+        InternalIoctl::GetDeviceDescriptor => copy_descriptor(io, request, &HID_DESCRIPTOR),
+        InternalIoctl::GetReportDescriptor => copy_descriptor(io, request, &REPORT_DESCRIPTOR),
+        InternalIoctl::GetDeviceAttributes => get_device_attributes(io, request),
         InternalIoctl::GetString => get_string(io, request),
         InternalIoctl::ReadReport => {
             let _parked = read_report(io, state, request);
@@ -105,19 +102,15 @@ pub fn dispatch_internal_ioctl<Io: FilterIo + UpperRequests>(
 }
 
 /// `PtpFilterGetHidDescriptor` / `PtpFilterGetReportDescriptor` (Hid.c:6-56, 91-140): retrieve the
-/// output memory first (its failure wins), then select by product ID, then copy and set
-/// `Information` to the descriptor length.
+/// output memory, then copy and set `Information` to the descriptor length.
 fn copy_descriptor<Io: UpperRequests>(
     io: &mut Io,
     request: Io::Upper,
-    descriptor: Option<&'static [u8]>,
+    bytes: &'static [u8],
 ) -> NtStatus {
     let memory = match io.retrieve_output_memory(request) {
         Ok(memory) => memory,
         Err(status) => return status,
-    };
-    let Some(bytes) = descriptor else {
-        return STATUS_NOT_SUPPORTED;
     };
     let status = io.copy_to_memory(memory, bytes);
     if !nt_success(status) {
@@ -129,15 +122,10 @@ fn copy_descriptor<Io: UpperRequests>(
 
 /// `PtpFilterGetDeviceAttribs` (Hid.c:58-89): `Size`, VID 0x8910, the real PID and version 0x0100;
 /// `Reserved` zeroed; `Information = 32`.
-fn get_device_attributes<Io: UpperRequests>(
-    io: &mut Io,
-    state: &DeviceState,
-    request: Io::Upper,
-) -> NtStatus {
-    let attributes = device_attributes(state.product_id());
+fn get_device_attributes<Io: UpperRequests>(io: &mut Io, request: Io::Upper) -> NtStatus {
     match io.retrieve_output_buffer(request, HID_DEVICE_ATTRIBUTES_LEN) {
         Ok(buffer) => {
-            if attributes.write_to(buffer).is_err() {
+            if DEVICE_ATTRIBUTES.write_to(buffer).is_err() {
                 // Unreachable: the framework guarantees the minimum length.
                 return STATUS_BUFFER_TOO_SMALL;
             }

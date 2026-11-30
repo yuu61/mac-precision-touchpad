@@ -6,19 +6,6 @@ use amtptp_core::hid::feature::HQA_REPORT;
 use amtptp_core::hid::feature::SelectiveReportBits;
 use amtptp_usb_bt::bluetooth::*;
 
-const BT: InputLayout = InputLayout {
-    header_size: 4,
-    finger_size: 9,
-    finger_delta: 0,
-    button_delta: 1,
-    x_min: -3678,
-    y_min: -2479,
-};
-const USB: InputLayout = InputLayout {
-    header_size: 12,
-    ..BT
-};
-
 fn h(s: &str) -> Vec<u8> {
     s.split_whitespace()
         .map(|b| u8::from_str_radix(b, 16).unwrap())
@@ -76,12 +63,11 @@ fn d2_whole_bt_packet() {
     let mut buffer = vec![0_u8; REPORT_BUFFER_SIZE];
     buffer[..58].copy_from_slice(&packet);
     assert_eq!(
-        classify_lower_read(0x004C, &BT, STATUS_SUCCESS, 58, buffer.first().copied()),
+        classify_lower_read(STATUS_SUCCESS, 58, buffer.first().copied()),
         LowerReadClass::Report { length: 58 }
     );
     assert_eq!(
         build_report(
-            &BT,
             58,
             &buffer,
             0,
@@ -103,7 +89,6 @@ fn selective_reporting_shapes_the_input_report() {
     for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
         state.apply_feature_change(decode_set_feature(0x06, &[0x06, bits]).unwrap());
         let r = build_report(
-            &BT,
             packet.len(),
             &buffer,
             0,
@@ -129,7 +114,6 @@ fn input_mode_0x04_gates_hidfilter_delivery() {
 
     // Fresh DeviceState starts in PTP mode (ptp_input_on = true).
     let r_on = build_report(
-        &BT,
         packet.len(),
         &buffer,
         0,
@@ -142,7 +126,6 @@ fn input_mode_0x04_gates_hidfilter_delivery() {
     // SET_FEATURE 0x04 mode 0 (mouse collection) suppresses both surface and button and resets contacts.
     state.apply_feature_change(decode_set_feature(0x04, &[0x04, 0x00]).unwrap());
     let r_off = build_report(
-        &BT,
         packet.len(),
         &buffer,
         0,
@@ -164,7 +147,6 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
     // Pre-touch hover (touch_major = 0) produces ContactCount = 0.
     let hover = h("31 00 00 00 00 00 00 00 00 14 00 00 07");
     let r0 = build_report(
-        &BT,
         hover.len(),
         &hover,
         0,
@@ -178,7 +160,6 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
         00 00 00 00 14 14 00 00 07
         64 00 19 00 14 ad 00 00 0c");
     let r1 = build_report(
-        &BT,
         down.len(),
         &down,
         10,
@@ -194,7 +175,6 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
     // coordinates (3778, 2279).
     let lift = h("31 00 00 00 00 00 00 00 00 14 00 00 0c");
     let r2 = build_report(
-        &BT,
         lift.len(),
         &lift,
         20,
@@ -224,7 +204,6 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
     // Subsequent empty header emits ContactCount = 0.
     let empty = h("31 00 00 00");
     let r3 = build_report(
-        &BT,
         empty.len(),
         &empty,
         30,
@@ -237,34 +216,21 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
 #[test]
 fn d3_length_classification() {
     let report = |n: usize| LowerReadClass::Report { length: n };
-    for (layout, info, class) in [
-        (BT, 0, LowerReadClass::Empty),
-        (USB, 0, LowerReadClass::Empty),
-        (BT, 3, LowerReadClass::Malformed),
-        (BT, 4, report(4)),
-        (BT, 12, LowerReadClass::Malformed),
-        (BT, 13, report(13)),
-        (BT, 58, report(58)),
-        (USB, 12, report(12)),
-        (USB, 21, report(21)),
-        (USB, 11, LowerReadClass::Malformed),
+    for (info, class) in [
+        (0, LowerReadClass::Empty),
+        (3, LowerReadClass::Malformed),
+        (4, report(4)),
+        (12, LowerReadClass::Malformed),
+        (13, report(13)),
+        (58, report(58)),
     ] {
-        let (vendor, report_id) = if layout == USB {
-            (0x05AC, 0x02)
-        } else {
-            (0x004C, 0x31)
-        };
         assert_eq!(
-            classify_lower_read(vendor, &layout, STATUS_SUCCESS, info, Some(report_id)),
+            classify_lower_read(STATUS_SUCCESS, info, Some(0x31)),
             class,
             "{info}"
         );
     }
-    assert_eq!(contact_count(&BT, 4), 0);
-    assert_eq!(contact_count(&BT, 13), 1);
-    assert_eq!(contact_count(&BT, 58), 5);
     let r = build_report(
-        &BT,
         4,
         &[0x31, 0x01, 0, 0],
         0,
@@ -318,24 +284,17 @@ fn d5_feature_requests() {
 
 #[test]
 fn d6_identity_and_mode_switch() {
-    assert_eq!(
-        hid_descriptor_for(0x0265).unwrap(),
-        h("09 21 00 01 00 01 22 FF 01")
-    );
-    assert_eq!(report_descriptor_for(0x0265).unwrap().len(), 511);
-    assert!(hid_descriptor_for(0x0266).is_none() && report_descriptor_for(0x0266).is_none());
+    assert_eq!(HID_DESCRIPTOR[..], h("09 21 00 01 00 01 22 FF 01")[..]);
+    assert_eq!(REPORT_DESCRIPTOR.len(), 511);
     let mut attrs = [0xCC_u8; 32];
-    device_attributes(0x0265).write_to(&mut attrs).unwrap();
+    DEVICE_ATTRIBUTES.write_to(&mut attrs).unwrap();
     assert_eq!(attrs[..10], h("20 00 00 00 10 89 65 02 00 01")[..]);
     assert!(attrs[10..].iter().all(|&x| x == 0));
 
-    for (transport, id, payload) in [
-        (Transport::Usb, 0x02_u8, h("02 01 00 00")),
-        (Transport::Bluetooth, 0xF1, h("F1 02 01")),
-    ] {
-        let ms = transport.mode_switch();
-        assert_eq!((ms.report_id, ms.payload), (id, (&*payload)));
-    }
+    assert_eq!(
+        (MODE_SWITCH.report_id, MODE_SWITCH.payload),
+        (0xF1, &*h("F1 02 01"))
+    );
 }
 
 #[test]

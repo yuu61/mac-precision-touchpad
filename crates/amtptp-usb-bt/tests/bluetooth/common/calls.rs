@@ -118,7 +118,6 @@ fn translate(event: &str, upper: &mut String) -> String {
         ),
         "WdfTimerStart" => format!("{name}(recovery,{})", arg(&args, "due", event)),
         "WdfDeviceSetFailed" => match arg(&args, "action", event) {
-            "no_restart" => format!("{name}(NoRestart)"),
             "attempt_restart" => format!("{name}(AttemptRestart)"),
             other => panic!("{event}: unknown action {other}"),
         },

@@ -27,7 +27,7 @@ fn replay_feature_reports() {
     assert_eq!(recs.len(), TOTAL);
     let mut tally = Tally::default();
     for r in &recs {
-        let mut snap = started(0x004C, 4);
+        let mut snap = started();
         snap.ptp_input_on = r.get("inp_on_in") == "1";
         snap.ptp_report_touch = r.get("touch_in") == "1";
         snap.ptp_report_button = r.get("btn_in") == "1";

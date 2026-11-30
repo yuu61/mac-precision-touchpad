@@ -1,7 +1,12 @@
 //! The synthetic HID identity the filter reports upward: report descriptor, HID descriptor and device
 //! attributes (Hid.c:6-140, `StaticHidRegistry.h`).
 //!
-//! The filter has no string table: `IOCTL_HID_GET_STRING` is forwarded to the PDO (spec 5.4).
+//! The filter is installed only on the Bluetooth Magic Trackpad 2, so all three are constants. C
+//! chose the descriptors by the product ID it read at start and failed both queries with
+//! `STATUS_NOT_SUPPORTED` for any other ID, or before it had read one (Hid.c:28-36, 113-120).
+//!
+//! The filter has no string table: `IOCTL_HID_GET_STRING` is answered from the data source's
+//! strings.
 
 use amtptp_core::hid::common::DEVICE_VID;
 use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
@@ -30,37 +35,14 @@ const _: () = assert!(
         == REPORT_DESCRIPTOR_U32_ID_LEN
 );
 
-/// The HID descriptor for `IOCTL_HID_GET_DEVICE_DESCRIPTOR`: only product ID 0x0265 has one
-/// (Hid.c:28-36). `None` means `STATUS_NOT_SUPPORTED`. The vendor ID is not checked.
-#[must_use]
-pub fn hid_descriptor_for(product_id: u16) -> Option<&'static [u8]> {
-    match product_id {
-        HID_PID_MAGIC_TRACKPAD_2 => Some(&HID_DESCRIPTOR),
-        _ => None,
-    }
-}
-
-/// The report descriptor for `IOCTL_HID_GET_REPORT_DESCRIPTOR`: only product ID 0x0265 has one
-/// (Hid.c:113-120). `None` means `STATUS_NOT_SUPPORTED`.
-#[must_use]
-pub fn report_descriptor_for(product_id: u16) -> Option<&'static [u8]> {
-    match product_id {
-        HID_PID_MAGIC_TRACKPAD_2 => Some(&REPORT_DESCRIPTOR),
-        _ => None,
-    }
-}
-
 /// `IOCTL_HID_GET_DEVICE_ATTRIBUTES` (Hid.c:78-83): the fake vendor ID 0x8910, the **real** product
-/// ID and version 0x0100, for any product ID. Write it with [`HidDeviceAttributes::write_to`], which
-/// zeroes the reserved fields.
-#[must_use]
-pub const fn device_attributes(product_id: u16) -> HidDeviceAttributes {
-    HidDeviceAttributes {
-        vendor_id: DEVICE_VID,
-        product_id,
-        version_number: DEVICE_VERSION,
-    }
-}
+/// ID 0x0265 and version 0x0100. Write it with [`HidDeviceAttributes::write_to`], which zeroes the
+/// reserved fields.
+pub const DEVICE_ATTRIBUTES: HidDeviceAttributes = HidDeviceAttributes {
+    vendor_id: DEVICE_VID,
+    product_id: HID_PID_MAGIC_TRACKPAD_2,
+    version_number: DEVICE_VERSION,
+};
 
 #[cfg(test)]
 mod tests {
@@ -77,10 +59,8 @@ mod tests {
             REPORT_DESCRIPTOR[505..],
             [0x95, 0x06, 0xB1, 0x03, 0xC0, 0xC0]
         );
-        assert!(hid_descriptor_for(0x0266).is_none());
-        assert!(report_descriptor_for(0).is_none());
         assert_eq!(
-            device_attributes(0x0265).header_bytes(),
+            DEVICE_ATTRIBUTES.header_bytes(),
             [0x20, 0, 0, 0, 0x10, 0x89, 0x65, 0x02, 0x00, 0x01]
         );
     }
