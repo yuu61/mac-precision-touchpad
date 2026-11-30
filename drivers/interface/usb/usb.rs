@@ -20,14 +20,16 @@
 //! I/O path call it from non-paged code (as in C).
 
 use core::ptr;
+use core::sync::atomic::Ordering;
 
 use amtptp_usb_bt::usb::lifecycle::{
     ContinuousReaderConfig, UsbHardware, UsbPipeInfo, UsbPipeType,
 };
+use amtptp_usb_bt::usb::mode::MODE_RETRY_DUE_TIME;
 use amtptp_usb_bt::usb::state::UsbDeviceIds;
 use amtptp_usb_bt::usb::status::NtStatus;
 use amtptp_usb_bt::usb::wellspring::{
-    ControlTransfer, ModeSwitch, UsbSetupPacket, WELLSPRING_DATA_LEN,
+    ControlTransfer, ModeRetry, ModeSwitch, UsbSetupPacket, WELLSPRING_DATA_LEN,
 };
 use tracelogging as tlg;
 use wdf_support::init::{
@@ -83,6 +85,25 @@ impl<'a> UsbIo<'a> {
         } else {
             ptr::null_mut()
         }
+    }
+}
+
+impl ModeRetry for UsbIo<'_> {
+    fn start_mode_retry_timer(&mut self) {
+        let timer = self.context.mode_retry_timer.load(Ordering::Acquire);
+        if timer.is_null() {
+            // Unreachable: a device without its timer fails `AddDevice`.
+            return;
+        }
+        tlg::write_event!(
+            PROVIDER,
+            "ModeRetryTimerStarted",
+            level(Informational),
+            keyword(KW_DEVICE)
+        );
+        // SAFETY: the device's timer (created in DeviceAdd); callable at <= DISPATCH_LEVEL.
+        let _was_queued =
+            unsafe { call_unsafe_wdf_function_binding!(WdfTimerStart, timer, MODE_RETRY_DUE_TIME) };
     }
 }
 

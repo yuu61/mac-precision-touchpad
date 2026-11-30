@@ -1,5 +1,5 @@
 use super::*;
-use crate::application::usb::wellspring::ModeSwitch;
+use crate::application::usb::wellspring::{ModeRetry, ModeSwitch};
 
 const fn pipe(pipe_type: UsbPipeType, endpoint_address: u8) -> UsbPipeInfo {
     UsbPipeInfo {
@@ -46,6 +46,12 @@ impl PipeHw {
 impl ControlTransfer for PipeHw {
     fn serialized<R, F: FnOnce(&mut ModeSwitch<'_>) -> R>(&mut self, f: F) -> R {
         f(&mut |_, _| STATUS_SUCCESS)
+    }
+}
+
+impl ModeRetry for PipeHw {
+    fn start_mode_retry_timer(&mut self) {
+        self.push("start_mode_retry_timer", None);
     }
 }
 

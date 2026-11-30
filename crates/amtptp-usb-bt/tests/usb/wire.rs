@@ -24,9 +24,12 @@ use common::{Record, Tally, hex, load, num, status, status_str};
 /// P3 fix of B10: the `D0Exit` wellspring-OFF transfer failed, which C returned from the callback; the port
 /// returns `STATUS_SUCCESS` (the transfer status itself still matches the C return value).
 const P3_D0_EXIT_BEST_EFFORT: &str = "p3_fixed/d0_exit_best_effort_B10";
-/// Stage 2 §5: `D0Entry` returns the failed Wellspring mode-switch status instead of starting the
-/// continuous reader in mouse mode.
-const P3_D0_ENTRY_MODE_REQUIRED: &str = "p3_fixed/d0_entry_mode_required";
+/// KM-B11 / KM-X9: the `D0Entry` mode switch failed. As in C, `D0Entry` still samples QPC, starts the
+/// reader and succeeds; the port then also starts its mode-retry timer (`timer_start:mode_retry`, a call
+/// only the port makes).
+const PORT_D0_ENTRY_MODE_RETRY: &str = "port_only/d0_entry_mode_retry_X9";
+/// The call only the port makes after a failed `D0Entry` mode switch.
+const MODE_RETRY_TIMER_START: &str = "timer_start:mode_retry";
 /// The scenarios that fail the transfer-buffer allocation the port does not have, with their record
 /// counts.
 const RETIRED_ALLOCATION: [(&str, usize); 2] =
@@ -260,23 +263,20 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
                 let failed = outcome.mode_switch_status != 0;
                 (outcome.mode_switch_status, failed)
             };
-            let (ops, wire) = s.hw.take_logs();
+            let (mut ops, wire) = s.hw.take_logs();
             assert_eq!(wire, r.req("wire"), "{id}: wire");
-            if call == "d0_entry" && st != 0 && expected_status == "0x00000000" {
-                // Stage 2 §5: C ignored `set_wellspring_mode` failure in D0Entry, sampled QPC, and
-                // started the interrupt reader anyway; the port fails D0Entry immediately.
-                let port_ops: Vec<String> = expected_ops
-                    .into_iter()
-                    .filter(|o| o != "qpc" && !o.starts_with("iotarget_start:"))
-                    .collect();
-                assert_eq!(ops, port_ops, "{id}: ops");
-                let expected = r.req("ctx_out").replace("lrt:10000000", "lrt:0");
-                assert_eq!(ctx_string(s), expected, "{id}: ctx_out");
-                return P3_D0_ENTRY_MODE_REQUIRED;
+            // KM-X9: after a failed mode switch the port also starts the mode-retry timer, its own
+            // call, last.
+            let retried =
+                call == "d0_entry" && ops.last().is_some_and(|op| op == MODE_RETRY_TIMER_START);
+            if retried {
+                ops.pop();
             }
             assert_eq!(status_str(st), expected_status, "{id}");
             assert_eq!(ops, expected_ops, "{id}: ops");
-            if d0_exit_failed_in_c {
+            if retried {
+                PORT_D0_ENTRY_MODE_RETRY
+            } else if d0_exit_failed_in_c {
                 P3_D0_EXIT_BEST_EFFORT
             } else if call == "d0_entry" {
                 "driver/d0_entry"
@@ -300,6 +300,11 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
             "cfg:0xffff",
             &format!("cfg:0x{:04x}", state.config().identification),
         );
+    }
+    if bucket == P3_D0_EXIT_BEST_EFFORT {
+        // Audit R4: C kept `IsWellspringModeOn` after the failed OFF transfer; the port records the
+        // mode as unknown, which the context shows as off.
+        expected = expected.replace(",wsm:1,", ",wsm:0,");
     }
     assert_eq!(ctx_string(s), expected, "{id}: ctx_out");
     bucket
@@ -366,7 +371,7 @@ fn wire_fixture() {
             ("harness_directive", 29),
             ("harness_note", 3),
             ("p2_fixed/c_stale_handle_B20", 1),
-            (P3_D0_ENTRY_MODE_REQUIRED, 2),
+            (PORT_D0_ENTRY_MODE_RETRY, 2),
             (P3_D0_EXIT_BEST_EFFORT, 2),
             ("p3_fixed/interrupt_in_pipe", 1),
             ("p3_fixed/reader_error_returned", 1),

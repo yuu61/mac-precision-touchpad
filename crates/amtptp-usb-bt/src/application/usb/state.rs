@@ -2,8 +2,11 @@
 //!
 //! The C context has no locking: `AmtPtpEvtUsbInterruptPipeReadComplete` (≤ `DISPATCH_LEVEL`), the I/O
 //! dispatcher and the PnP/power callbacks read and write plain fields concurrently. In Rust that is a data
-//! race, so every field here is an atomic with `Relaxed` ordering (port policy P2: "atomics with the same
-//! semantics"; on x64/ARM64 byte and aligned-qword accesses are what the C compiler emits anyway).
+//! race, so every field here is an atomic (port policy P2: "atomics with the same semantics"; on x64/ARM64
+//! byte and aligned-qword accesses are what the C compiler emits anyway). The fields of the C context use
+//! `Relaxed` ordering. The mode word ([`ModeState`], not in C) and the mode-recovery claim use
+//! acquire/release, and every change of the mode word is a compare-and-swap, because the reader
+//! completion changes it too ([`DeviceState::note_raw_frame`]).
 //!
 //! WDF handles (`UsbDevice`, `UsbInterface`, `InterruptPipe`, `InputQueue`) stay in the driver's own
 //! context. This struct records only whether the USB target exists and *which* pipe index is the interrupt
@@ -16,12 +19,14 @@
 //! | `UsbDeviceTraits` | [`DeviceState::usb_device_traits`] (dead in C: stored, never read) |
 //! | `DeviceInfo` | [`DeviceState::config_index`] / [`DeviceState::config`] |
 //! | `InterruptPipe` | [`DeviceState::interrupt_pipe`] (pipe index) |
-//! | `IsWellspringModeOn` | [`DeviceState::wellspring_mode_on`] |
+//! | `IsWellspringModeOn` | [`DeviceState::wellspring_mode_on`], part of [`DeviceState::mode`] |
 //! | `PtpReportTouch`, `PtpReportButton` | [`DeviceState::input_gates`] (always TRUE in the real driver) |
 //! | Reporting clock | [`DeviceState::qpc_frequency`] plus the reporting-session origin |
 //! | `PtpInputOn` | dropped: never read or written |
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+
+use super::mode::{AppliedMode, MAX_MODE_RECOVERIES, ModeState, RecoveryClaim};
 
 use amtptp_core::hid::feature::{SelectiveReportBits, SelectiveReportState};
 use amtptp_core::hid::scan_time::ScanClock;
@@ -102,12 +107,14 @@ pub struct DeviceState {
     usb_device_traits: AtomicU32,
     /// 0 = `InterruptPipe == NULL`, otherwise pipe index + 1.
     interrupt_pipe_slot: AtomicU16,
-    wellspring_mode_on: AtomicBool,
-    raw_requested: AtomicBool,
+    /// [`ModeState`], written only under the mode lock ([`crate::usb::wellspring::ControlTransfer`]).
+    mode: AtomicU8,
     reporting: SelectiveReportState,
     reader_failures: AtomicU32,
-    /// The mode-recovery work item is queued or running (not in C).
+    /// The mode-recovery work item is queued or running, or the recovery budget is spent (not in C).
     mode_recovery_pending: AtomicBool,
+    /// Mode recoveries since `D0Entry` or the last valid frame (not in C).
+    mode_recoveries: AtomicU32,
     pub(crate) scan_clock: ScanClock,
 }
 
@@ -125,11 +132,11 @@ impl DeviceState {
             config_slot: AtomicU8::new(0),
             usb_device_traits: AtomicU32::new(0),
             interrupt_pipe_slot: AtomicU16::new(0),
-            wellspring_mode_on: AtomicBool::new(false),
-            raw_requested: AtomicBool::new(false),
+            mode: AtomicU8::new(ModeState::INITIAL.to_bits()),
             reporting: SelectiveReportState::new(SelectiveReportBits::from_byte(0)),
             reader_failures: AtomicU32::new(0),
             mode_recovery_pending: AtomicBool::new(false),
+            mode_recoveries: AtomicU32::new(0),
             scan_clock: ScanClock::new(),
         }
     }
@@ -143,7 +150,8 @@ impl DeviceState {
         state
     }
 
-    /// Overwrites every field with the values of `s`.
+    /// Overwrites every field with the values of `s`. Whether the device is in D0 is not part of the
+    /// C context, and stays as it is.
     pub fn restore(&self, s: DeviceStateSnapshot) {
         self.usb_device_created.store(s.usb_device_created, RELAXED);
         self.set_usb_device_ids(s.ids);
@@ -156,8 +164,14 @@ impl DeviceState {
         );
         self.usb_device_traits.store(s.usb_device_traits, RELAXED);
         self.set_interrupt_pipe(s.interrupt_pipe);
-        self.wellspring_mode_on.store(s.wellspring_mode_on, RELAXED);
-        self.request_raw(s.wellspring_mode_on);
+        self.update_mode(|mode| {
+            mode.raw_requested = s.wellspring_mode_on;
+            mode.applied = if s.wellspring_mode_on {
+                AppliedMode::Raw
+            } else {
+                AppliedMode::Mouse
+            };
+        });
         self.reporting.store(SelectiveReportBits {
             surface_report: s.report_touch,
             button_report: s.report_button,
@@ -276,31 +290,97 @@ impl DeviceState {
             .store(pipe.map_or(0, |p| u16::from(p) + 1), RELAXED);
     }
 
-    /// `IsWellspringModeOn`: the last mode successfully applied by
-    /// [`crate::usb::wellspring::set_wellspring_mode`].
-    pub fn wellspring_mode_on(&self) -> bool {
-        self.wellspring_mode_on.load(RELAXED)
+    /// The requested and the applied mode, and whether the device is in D0. Readable at any IRQL.
+    pub fn mode(&self) -> ModeState {
+        ModeState::from_bits(self.mode.load(Ordering::Acquire))
     }
 
-    pub(crate) fn request_raw(&self, requested: bool) {
-        self.raw_requested.store(requested, RELAXED);
+    /// Changes the [`ModeState`]. Only under the mode lock, so that no two such changes interleave;
+    /// a compare-and-swap, so that a concurrent [`Self::note_raw_frame`] is not lost.
+    pub(crate) fn update_mode<F: Fn(&mut ModeState)>(&self, f: F) {
+        self.swap_mode(|mut mode| {
+            f(&mut mode);
+            Some(mode)
+        });
+    }
+
+    /// The reader saw a valid frame: a trackpad in an unknown mode is in raw mode, and the switch to
+    /// raw frames is no longer owed (no mode-retry timer runs a recovery for it). Any IRQL, without
+    /// the mode lock.
+    pub fn note_raw_frame(&self) {
+        self.swap_mode(|mode| {
+            (mode.applied == AppliedMode::Unknown).then_some(ModeState {
+                applied: AppliedMode::Raw,
+                ..mode
+            })
+        });
+    }
+
+    /// Replaces the mode word with `f` of it by compare-and-swap, unless `f` gives `None`.
+    fn swap_mode<F: Fn(ModeState) -> Option<ModeState>>(&self, f: F) {
+        let mut current = self.mode.load(Ordering::Acquire);
+        while let Some(next) = f(ModeState::from_bits(current)) {
+            match self.mode.compare_exchange_weak(
+                current,
+                next.to_bits(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    /// `IsWellspringModeOn`: the last mode switch to raw frames succeeded.
+    pub fn wellspring_mode_on(&self) -> bool {
+        self.mode().applied == AppliedMode::Raw
     }
 
     /// Devices with a mode register (both Legacy and T2) can recover raw mode if mouse packets
-    /// arrive while raw mode is requested.
+    /// arrive while raw mode is requested, in D0.
     pub fn can_recover_mode(&self) -> bool {
-        self.raw_requested.load(RELAXED) && self.config().profile.tp_type != TrackpadType::Type3
+        let mode = self.mode();
+        mode.in_d0 && mode.raw_requested && self.config().profile.tp_type != TrackpadType::Type3
     }
 
-    /// Claims the mode recovery: `true` if none is queued or running, which makes the caller the one
-    /// that queues the work item.
-    pub fn begin_mode_recovery(&self) -> bool {
-        !self.mode_recovery_pending.swap(true, Ordering::AcqRel)
+    /// Claims a mode recovery ([`RecoveryClaim`]). Each claim spends one of
+    /// [`MAX_MODE_RECOVERIES`]; a valid frame and `D0Entry` give the budget back.
+    pub fn claim_mode_recovery(&self) -> RecoveryClaim {
+        if self.mode_recovery_pending.swap(true, Ordering::AcqRel) {
+            return RecoveryClaim::Pending;
+        }
+        let claims = self
+            .mode_recoveries
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        if claims > MAX_MODE_RECOVERIES {
+            // The claim stays taken: nothing queues a recovery again until `D0Entry`.
+            RecoveryClaim::Exhausted
+        } else {
+            RecoveryClaim::Queue
+        }
     }
 
     /// The mode-recovery work item is done: the next packet in another format may queue it again.
     pub fn end_mode_recovery(&self) {
         self.mode_recovery_pending.store(false, Ordering::Release);
+    }
+
+    /// A valid frame arrived: the mode-recovery budget is full again.
+    pub fn reset_mode_recoveries(&self) {
+        self.mode_recoveries.store(0, Ordering::Release);
+    }
+
+    /// The mode recoveries claimed since `D0Entry` or the last valid frame.
+    pub fn mode_recoveries(&self) -> u32 {
+        self.mode_recoveries.load(Ordering::Acquire)
+    }
+
+    /// `D0Entry`: no recovery is pending (`D0Exit` flushed the work item) and the budget is full.
+    pub(crate) fn reset_mode_recovery(&self) {
+        self.reset_mode_recoveries();
+        self.end_mode_recovery();
     }
 
     /// Resets the consecutive continuous-reader failure counter (`D0Entry` and valid packets).
@@ -326,10 +406,6 @@ impl DeviceState {
                 Err(actual) => current = actual,
             }
         }
-    }
-
-    pub(crate) fn set_wellspring_mode_on(&self, on: bool) {
-        self.wellspring_mode_on.store(on, RELAXED);
     }
 
     /// `PtpReportTouch` / `PtpReportButton`.

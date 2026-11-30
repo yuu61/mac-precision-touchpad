@@ -26,8 +26,8 @@ use wdf_support::declare_context_type;
 use wdf_support::pipeline::RequestHandle;
 use wdf_support::sync::{SpinLocked, WaitLock};
 use wdk_sys::{
-    WDFQUEUE, WDFQUEUE__, WDFUSBDEVICE, WDFUSBDEVICE__, WDFUSBINTERFACE, WDFUSBINTERFACE__,
-    WDFUSBPIPE, WDFUSBPIPE__,
+    WDFDEVICE, WDFQUEUE, WDFQUEUE__, WDFUSBDEVICE, WDFUSBDEVICE__, WDFUSBINTERFACE,
+    WDFUSBINTERFACE__, WDFUSBPIPE, WDFUSBPIPE__, call_unsafe_wdf_function_binding,
 };
 
 const RELAXED: Ordering = Ordering::Relaxed;
@@ -54,6 +54,9 @@ pub(crate) struct DeviceContext {
     /// The reader watchdog (not in C): started when the continuous reader is restarted after a
     /// failure, stopped in `D0Exit` (`lifecycle::reader_watchdog_due`).
     pub(crate) reader_watchdog: AtomicPtr<wdk_sys::WDFTIMER__>,
+    /// The mode-retry timer (not in C): started when a switch to raw frames fails, stopped in
+    /// `D0Exit` (`reader::mode_retry_timer`, KM-X9).
+    pub(crate) mode_retry_timer: AtomicPtr<wdk_sys::WDFTIMER__>,
     /// Serializes the wellspring mode switches (not in C): created in `create_device`, held by
     /// `UsbIo::serialized` around each outermost `GET_REPORT`/`SET_REPORT` sequence.
     pub(crate) mode_switch_lock: WaitLock<[u8; WELLSPRING_DATA_LEN]>,
@@ -78,6 +81,7 @@ impl DeviceContext {
             passive_queue: AtomicPtr::new(ptr::null_mut()),
             mode_recovery: AtomicPtr::new(ptr::null_mut()),
             reader_watchdog: AtomicPtr::new(ptr::null_mut()),
+            mode_retry_timer: AtomicPtr::new(ptr::null_mut()),
             mode_switch_lock: WaitLock::new([0; WELLSPRING_DATA_LEN]),
             pipeline: SpinLocked::new(Delivery::new()),
             state: DeviceState::new(),
@@ -98,6 +102,19 @@ impl DeviceContext {
         // after WdfDeviceCreate (caller contract) and is only accessed through shared references (all
         // fields are atomics); it lives as long as the device.
         unsafe { context.as_ref() }
+    }
+
+    /// The device this is the context of (`WdfObjectContextGetObject`).
+    pub(crate) fn device(&self) -> WDFDEVICE {
+        // SAFETY: every `DeviceContext` lives in the context memory of its device (see `of`), so
+        // the framework maps the pointer back to that device; callable at any IRQL.
+        unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfObjectContextGetObject,
+                ptr::from_ref(self).cast_mut().cast()
+            )
+        }
+        .cast()
     }
 
     pub(crate) fn usb_device(&self) -> WDFUSBDEVICE {

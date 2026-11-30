@@ -20,7 +20,7 @@ use amtptp_usb_bt::usb::lifecycle::{
 use amtptp_usb_bt::usb::state::UsbDeviceIds;
 use amtptp_usb_bt::usb::status::NtStatus;
 use amtptp_usb_bt::usb::wellspring::{
-    ControlTransfer, ModeSwitch, UsbSetupPacket, WELLSPRING_DATA_LEN,
+    ControlTransfer, ModeRetry, ModeSwitch, UsbSetupPacket, WELLSPRING_DATA_LEN,
 };
 
 use super::common::{status_str, to_hex};
@@ -311,6 +311,14 @@ pub fn normalize_ops(ops: &str) -> Vec<String> {
         out.push(s);
     }
     out
+}
+
+/// The mode-retry timer is the port's own (KM-X9): its start is logged as `timer_start:mode_retry`,
+/// a call the C records never contain.
+impl ModeRetry for FakeHw {
+    fn start_mode_retry_timer(&mut self) {
+        self.log("timer_start:mode_retry".to_owned());
+    }
 }
 
 impl ControlTransfer for FakeHw {

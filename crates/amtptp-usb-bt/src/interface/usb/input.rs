@@ -106,17 +106,17 @@ pub fn frame_report<F: FnOnce() -> u16>(
     )
 }
 
-/// Parses a packet using the device's selected config, wellspring mode gate, input gates,
-/// reporting clock and [`ContactTracker`]. When Wellspring mode is off (`SET_FEATURE` 0x04 mouse
-/// mode or after `D0Exit`), `contacts` is reset and the packet is discarded without dequeuing a
-/// pending `READ_REPORT`.
+/// Parses a packet using the device's selected config, mode gate, input gates, reporting clock and
+/// [`ContactTracker`]. When the host gets no frames (`SET_FEATURE` 0x04 mouse mode, after `D0Exit`;
+/// [`crate::usb::mode::ModeState::delivers_frames`]), `contacts` is reset and the packet is discarded
+/// without dequeuing a pending `READ_REPORT`.
 pub fn process_packet(
     state: &DeviceState,
     contacts: &mut ContactTracker,
     packet: &[u8],
     counter: i64,
 ) -> PacketAction {
-    if !state.wellspring_mode_on() {
+    if !state.mode().delivers_frames() {
         contacts.reset();
         return PacketAction::Discard;
     }

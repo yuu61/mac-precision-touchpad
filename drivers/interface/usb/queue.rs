@@ -504,7 +504,8 @@ unsafe extern "C" fn evt_io_passive_device_control(
                 &context.state,
                 &mut io,
             );
-            if !context.state.wellspring_mode_on() || !context.state.input_gates().report_touch {
+            if !context.state.mode().delivers_frames() || !context.state.input_gates().report_touch
+            {
                 // SAFETY: live device context; spinlock created in `create_device`; no WDF calls.
                 unsafe { context.reset_contacts() };
             }
