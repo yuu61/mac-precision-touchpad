@@ -35,7 +35,7 @@ pub use power::{
 use amtptp_core::hid::input::PTP_REPORT_LEN;
 use amtptp_core::hid::pipeline::{
     self, Clock as _, CompletedRead, Delivered, DeliveryStep, IssueFailure, Issued, LowerReads,
-    deliver_to_parked_read,
+    deliver_to_parked_read, owed_reads,
 };
 use amtptp_core::hid::read_tracker::LowerReadOrigin;
 use amtptp_core::hid::status::{NtStatus, nt_success};
@@ -86,6 +86,9 @@ pub enum Refused {
     /// The device is not configured (stopped, or its data source closed, since the read was
     /// created).
     NotConfigured,
+    /// Every parked upper read already has a lower read in flight ([`owed_reads`]): another path
+    /// issued the read this one was for (audit R8-6).
+    NotOwed,
     /// The read tracker is full.
     TooManyInFlight,
 }
@@ -128,7 +131,9 @@ pub fn read_report<Io: FilterIo>(io: &mut Io, state: &DeviceState, upper: Io::Up
 }
 
 /// `PtpFilterInputIssueTransportRequest` (Input.c:39-117): creates, formats, registers and sends
-/// one lower read ([`pipeline::issue_lower_read`]).
+/// one lower read ([`pipeline::issue_lower_read`]), for a parked upper read that no read in flight
+/// serves. C issued it unconditionally; the dispatch path and the backlog both issue reads, and only
+/// the decision under the lock keeps them from issuing two for one upper read (audit R8-6).
 ///
 /// The source's target is read once and used for the create, the format and the send. The source
 /// can close in between (a query-remove of `Col03`); the target then stays valid but closed, and
@@ -147,11 +152,13 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
     let Some(target) = io.source_target() else {
         return LowerRead::NoTarget;
     };
-    let issued = pipeline::issue_lower_read(io, target, |reads, _, read| {
-        if state.device_configured() {
-            reads.prepare(read).ok_or(Refused::TooManyInFlight)
-        } else {
+    let issued = pipeline::issue_lower_read(io, target, |locked, reads, _, read| {
+        if !state.device_configured() {
             Err(Refused::NotConfigured)
+        } else if owed_reads(locked, reads) == 0 {
+            Err(Refused::NotOwed)
+        } else {
+            reads.prepare(read).ok_or(Refused::TooManyInFlight)
         }
     });
     match issued {
@@ -172,7 +179,7 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
 
 /// While the device is configured, issues one lower read for every parked upper read that no read
 /// in flight serves ([`pipeline::unserved_parked_reads`]). Stops when a read unconfigures the
-/// device. Returns how many reads it tried to issue.
+/// device, or when another path has issued the rest. Returns how many reads it tried to issue.
 pub fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> usize {
     if !state.device_configured() {
         return 0;
@@ -180,9 +187,11 @@ pub fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> us
     let missing = pipeline::unserved_parked_reads(io);
     let mut tried = 0_usize;
     for _ in 0..missing {
-        let _issued = issue_lower_read(io, state);
+        let issued = issue_lower_read(io, state);
         tried += 1;
-        if !state.device_configured() {
+        if issued == LowerRead::Issued(Issued::Refused(Refused::NotOwed))
+            || !state.device_configured()
+        {
             break;
         }
     }

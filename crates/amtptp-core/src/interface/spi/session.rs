@@ -110,6 +110,10 @@ pub enum ReplenishAction {
 pub enum ClaimRefused {
     /// The device is not configured.
     NotConfigured,
+    /// Every parked upper read already has a lower read in flight
+    /// ([`crate::hid::pipeline::owed_reads`]): another path issued the read this one was for (audit
+    /// R8-6).
+    NotOwed,
     /// All the tracker's slots are taken.
     TooManyInFlight,
 }

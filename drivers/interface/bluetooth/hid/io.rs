@@ -217,11 +217,6 @@ impl LowerReads for Filter<'_> {
         unsafe { pipeline::delete(memory) };
     }
 
-    fn parked_read_count(&mut self) -> usize {
-        // SAFETY: the device's manual queue (created in AddDevice).
-        unsafe { pipeline::parked_read_count(self.ctx.hid_read_queue()) }
-    }
-
     fn with_pipeline<T, F>(&mut self, f: F) -> T
     where
         F: FnOnce(&mut LockedQueue, &mut ReadPipeline<RequestHandle, RequestHandle>) -> T,

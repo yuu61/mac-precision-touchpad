@@ -116,12 +116,22 @@ fn run(r: &Rec, snap: &DeviceSnapshot, tail: u8) -> Outcome {
         m.fw.parked.push_back(request);
         request
     });
+    // A lower read is issued only for a parked upper read (audit R8-6). Without one, the read is
+    // issued for an upper read that HIDCLASS then cancels while it is parked.
+    let cancelled = request.is_none().then(|| {
+        let request = upper(&mut m, 50, 0xEE);
+        m.fw.parked.push_back(request);
+        request
+    });
     assert_eq!(
         issue_lower_read(&mut m, &state),
         LowerRead::Issued(Issued::Sent),
         "{}",
         r.case()
     );
+    if cancelled.is_some() {
+        assert_eq!(m.framework_cancels_parked(), cancelled);
+    }
     let _issue = m.take_calls();
     let information = usize::try_from(r.num("rinfo")).expect("64-bit ULONG_PTR");
     assert_ne!(information, PADDED_REPORT_LEN, "{}", r.case());

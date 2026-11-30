@@ -139,6 +139,12 @@ impl LockedReads for LockedQueue {
             );
         }
     }
+
+    fn parked_read_count(&mut self) -> usize {
+        // SAFETY: a live manual queue at IRQL <= DISPATCH_LEVEL (`new`); the call runs no callback
+        // of the driver.
+        unsafe { parked_read_count(self.queue.get()) }
+    }
 }
 
 /// Runs `f` with `lock` held, with the calls that are allowed meanwhile.
@@ -184,7 +190,7 @@ pub unsafe fn complete_upper(request: RequestHandle, status: NTSTATUS) {
 /// # Safety
 /// `queue` is a live `WDFQUEUE`; IRQL <= `DISPATCH_LEVEL`.
 #[must_use]
-pub unsafe fn parked_read_count(queue: WDFQUEUE) -> usize {
+unsafe fn parked_read_count(queue: WDFQUEUE) -> usize {
     let mut queued: ULONG = 0;
     // SAFETY: caller contract; the count of driver-owned requests is optional (NULL).
     let _state = unsafe {

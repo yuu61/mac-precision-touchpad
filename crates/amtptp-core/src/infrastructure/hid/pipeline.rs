@@ -129,6 +129,11 @@ pub trait LockedReads: LockedIo {
     /// `WdfObjectReference`: keeps the handle valid until [`LowerReads::cancel_read`], which runs once
     /// the lock is released and the read's completion may already have deleted it.
     fn reference_read(&mut self, read: Self::Read);
+
+    /// `WdfIoQueueGetState`: the number of parked upper reads. Read under the lock, so that it agrees
+    /// with the reads in flight: a completion takes a parked read and unregisters its lower read in
+    /// one hold of the lock.
+    fn parked_read_count(&mut self) -> usize;
 }
 
 /// The framework calls on upper reads, made while the pipeline lock is not held.
@@ -200,9 +205,6 @@ pub trait LowerReads: UpperReads {
     /// `WdfObjectDelete` of the memory of a read that is not pending.
     fn delete_read_memory(&mut self, memory: Self::Memory);
 
-    /// `WdfIoQueueGetState`: the number of parked upper reads.
-    fn parked_read_count(&mut self) -> usize;
-
     /// Runs `f` while holding the pipeline lock: the lock of [`UpperReads::with_delivery`], which
     /// here also guards the lower reads.
     fn with_pipeline<T, F>(&mut self, f: F) -> T
@@ -268,18 +270,23 @@ pub fn park_upper_read<Io: UpperReads>(io: &mut Io, upper: Io::Upper) -> bool {
 
 /// Creates, formats, registers and sends one lower read.
 ///
-/// `admit` runs under the lock, before the send, with the driver's state of the same hold
-/// ([`ReadPipeline::session`]). It registers the read ([`ReadTracker::prepare`]) unless the device
-/// may not read now. The result of the send is recorded under the lock again
-/// ([`ReadTracker::complete_send`]). So a suspend that runs during the send cancels the read only
-/// once the send has succeeded.
+/// `admit` runs under the lock, before the send, with the calls allowed there and the driver's state
+/// of the same hold ([`ReadPipeline::session`]). It registers the read ([`ReadTracker::prepare`])
+/// unless the device may not read now, or no parked read is owed one ([`owed_reads`]). The result of
+/// the send is recorded under the lock again ([`ReadTracker::complete_send`]). So a suspend that runs
+/// during the send cancels the read only once the send has succeeded.
 ///
 /// Whatever was created is deleted on every path that does not send it: the memory first, then the
 /// read.
 pub fn issue_lower_read<Io, E, A>(io: &mut Io, target: Io::Target, admit: A) -> Issued<E>
 where
     Io: LowerReads,
-    A: FnOnce(&mut ReadTracker<Io::Read>, &mut Io::Session, Io::Read) -> Result<ReadTicket, E>,
+    A: FnOnce(
+        &mut Io::LockedReads,
+        &mut ReadTracker<Io::Read>,
+        &mut Io::Session,
+        Io::Read,
+    ) -> Result<ReadTicket, E>,
 {
     let read = match io.create_read(target) {
         Ok(read) => read,
@@ -299,9 +306,9 @@ where
         return Issued::Failed(IssueFailure::Format(status));
     }
     io.set_read_completion(read, memory);
-    let ticket = match io
-        .with_pipeline(|_, pipeline| admit(&mut pipeline.reads, &mut pipeline.session, read))
-    {
+    let ticket = match io.with_pipeline(|locked, pipeline| {
+        admit(locked, &mut pipeline.reads, &mut pipeline.session, read)
+    }) {
         Ok(ticket) => ticket,
         Err(refused) => {
             io.delete_read_memory(memory);
@@ -334,10 +341,21 @@ where
     }
 }
 
-/// The number of parked upper reads that no lower read in flight serves.
+/// The number of parked upper reads that no lower read in flight serves, under the lock.
+///
+/// Both counts come from the same hold of the lock. Counted apart, a read parked by the dispatch
+/// path, or served by a completion, between the two counts is owed a lower read twice; the extra
+/// read later finds no parked read and its report is dropped (audit R8-6).
+pub fn owed_reads<L: LockedReads, const N: usize>(
+    locked: &mut L,
+    reads: &ReadTracker<L::Read, N>,
+) -> usize {
+    locked.parked_read_count().saturating_sub(reads.in_flight())
+}
+
+/// [`owed_reads`], taking the lock.
 pub fn unserved_parked_reads<Io: LowerReads>(io: &mut Io) -> usize {
-    let parked = io.parked_read_count();
-    io.with_pipeline(|_, pipeline| parked.saturating_sub(pipeline.reads.in_flight()))
+    io.with_pipeline(|locked, pipeline| owed_reads(locked, &pipeline.reads))
 }
 
 /// Suspends the pipeline with `suspend` (under the lock), then cancels every sent read it handed
