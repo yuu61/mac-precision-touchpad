@@ -254,7 +254,7 @@ impl DeviceConfig {
 ///
 /// The identity (vendor ID, product ID, version) and the matched model are one 64-bit word, so a
 /// reader never sees the product ID of one start with the coordinate range of another. The range is
-/// not stored: it is the model's row of [`SPI_MODELS`], found again by its index. The report type is
+/// not stored: it is the model's row of `SPI_MODELS`, found again by its index. The report type is
 /// a second atomic: it comes from the registry, independently of the device's identity. Readers take
 /// one [`load`](Self::load) snapshot per request.
 ///
@@ -263,7 +263,7 @@ impl DeviceConfig {
 #[derive(Debug, Default)]
 pub struct SharedDeviceConfig {
     /// `VID | PID << 16 | version << 32 | model << 48`, the model being the index into
-    /// [`SPI_MODELS`] or [`NO_MODEL`].
+    /// `SPI_MODELS` or [`NO_MODEL`].
     identity: AtomicU64,
     report_type: AtomicU32,
 }
@@ -299,7 +299,7 @@ impl SharedDeviceConfig {
     }
 
     /// Stores `config`. Only `PrepareHardware` calls this. A `trackpad_info` that is not a row of
-    /// [`SPI_MODELS`] (which only a test can build: [`DeviceConfig::identify`] copies rows) is stored
+    /// `SPI_MODELS` (which only a test can build: [`DeviceConfig::identify`] copies rows) is stored
     /// as no model, all zero.
     pub fn store(&self, config: &DeviceConfig) {
         let model = SPI_MODELS
