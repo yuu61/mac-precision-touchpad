@@ -36,12 +36,9 @@ mod trace;
 mod usb;
 
 use tracelogging as tlg;
-use wdf_support::init::{driver_config_init, object_attributes_init};
+use wdf_support::driver::create_driver;
 use wdf_support::ntstatus::NT_SUCCESS;
-use wdk_sys::{
-    NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT, WDF_NO_HANDLE, WDFDRIVER, WDFOBJECT,
-    call_unsafe_wdf_function_binding,
-};
+use wdk_sys::{NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT, WDFOBJECT};
 
 use crate::trace::KW_DRIVER;
 
@@ -81,21 +78,13 @@ pub unsafe extern "system" fn driver_entry(
         keyword(KW_DRIVER)
     );
 
-    let mut attributes = object_attributes_init();
-    attributes.EvtCleanupCallback = Some(evt_driver_context_cleanup);
-    let mut config = driver_config_init(Some(device::evt_device_add));
-
-    // SAFETY: `driver_object` and `registry_path` are the I/O manager's
-    // arguments; `attributes` and `config` are initialized by the WDF INIT
-    // helpers; WDF_NO_HANDLE = do not return the WDFDRIVER handle.
+    // SAFETY: the I/O manager's arguments, once, at PASSIVE_LEVEL.
     let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfDriverCreate,
+        create_driver(
             driver_object,
             registry_path,
-            &raw mut attributes,
-            &raw mut config,
-            WDF_NO_HANDLE.cast::<WDFDRIVER>()
+            Some(device::evt_device_add),
+            Some(evt_driver_context_cleanup),
         )
     };
     if !NT_SUCCESS(status) {

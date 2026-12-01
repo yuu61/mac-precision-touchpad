@@ -6,14 +6,14 @@
 //!    unique [`ReadTicket`] written into the request context before `WdfRequestSend`.
 //! 2. `WdfRequestSend` (outside lock): may fail synchronously, succeed asynchronously, or invoke
 //!    the completion routine synchronously before returning.
-//! 3. [`ReadTracker::complete_send`] (under lock): transitions a `Preparing` slot to `Sent`, drops
+//! 3. `ReadTracker::complete_send` (under lock): transitions a `Preparing` slot to `Sent`, drops
 //!    an unsent slot (`DeleteUnsent`), does nothing if synchronous completion already unregistered
-//!    the slot, or returns [`PostSendAction::CancelSent`] if [`ReadTracker::suspend`] ran while
+//!    the slot, or returns `PostSendAction::CancelSent` if [`ReadTracker::suspend`] ran while
 //!    `WdfRequestSend` was in progress—guaranteeing `WdfRequestCancelSentRequest` is never called
 //!    before `WdfRequestSend` has succeeded.
 
 /// Maximum number of lower reads tracked per device by default.
-pub const MAX_IN_FLIGHT_READS: usize = 32;
+pub(crate) const MAX_IN_FLIGHT_READS: usize = 32;
 
 /// Epoch and unique sequence number assigned when a lower read is prepared.
 ///
@@ -37,7 +37,7 @@ pub enum LowerReadOrigin {
 
 /// Action the caller must take after `WdfRequestSend` returns and [`ReadTracker::complete_send`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PostSendAction {
+pub(crate) enum PostSendAction {
     /// Either the read is now `Sent`, or its completion routine already ran and unregistered it.
     None,
     /// `WdfRequestSend` returned `false`: delete the unsent request and its memory.
@@ -87,7 +87,7 @@ impl<H, const N: usize> ReadTracker<H, N> {
 
     /// Current epoch (incremented by every [`Self::suspend`]).
     #[must_use]
-    pub const fn epoch(&self) -> u32 {
+    pub(crate) const fn epoch(&self) -> u32 {
         self.epoch
     }
 }
@@ -122,7 +122,12 @@ impl<H: Copy, const N: usize> ReadTracker<H, N> {
 
     /// Records the result of `WdfRequestSend` for a previously prepared read.
     #[must_use]
-    pub fn complete_send(&mut self, read: H, ticket: ReadTicket, sent: bool) -> PostSendAction
+    pub(crate) fn complete_send(
+        &mut self,
+        read: H,
+        ticket: ReadTicket,
+        sent: bool,
+    ) -> PostSendAction
     where
         H: PartialEq,
     {
@@ -210,7 +215,7 @@ pub struct SuspendedReads<H, const N: usize = MAX_IN_FLIGHT_READS> {
 
 impl<H: Copy, const N: usize> SuspendedReads<H, N> {
     /// Iterates over the sent reads that should be cancelled with `WdfRequestCancelSentRequest`.
-    pub fn iter(&self) -> impl Iterator<Item = H> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = H> + '_ {
         self.reads.iter().filter_map(|slot| *slot)
     }
 }

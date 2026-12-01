@@ -14,10 +14,13 @@ use common::*;
 
 use amtptp_core::hid::common::REPORTID_PTPHQA;
 use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN};
+use amtptp_core::hid::status::STATUS_INVALID_BUFFER_SIZE;
 
 const TOTAL: usize = 1588;
 const P3_SWAPPED: &str = "P3: SET 0x06 Surface = bit 0, Button = bit 1 (C swapped)";
 const P3_NO_BYTE: &str = "P3: SET 0x06 without byte 1 changes nothing (oob)";
+const SHORT_04: &str =
+    "D-2: SET 0x04 without byte 1 fails with STATUS_INVALID_BUFFER_SIZE (oob, HF-B23)";
 /// Successful SET 0x06 records that carry byte 1.
 const SWAPPED_06: usize = 516;
 
@@ -73,7 +76,14 @@ fn replay_feature_reports() {
         // The only framework call is the completion; Information is never set (HF-B21).
         let (s, info) = completed(&m, req).expect("completed");
         assert_eq!(m.fw.calls.len(), 1, "{}", r.case());
-        assert_eq!(st(s), r.get("status"), "{}", r.case());
+        // D-2: a SET 0x04 without byte 1 fails, where C read past the report.
+        let short_04 = oob && r.get("op") == "set" && r.num("rid") == 0x04;
+        if short_04 {
+            assert_eq!(r.get("status"), "0x00000000", "{}: C record", r.case());
+            assert_eq!(s, STATUS_INVALID_BUFFER_SIZE, "{}", r.case());
+        } else {
+            assert_eq!(st(s), r.get("status"), "{}", r.case());
+        }
         assert_eq!(info as i128, r.num("info"), "{}", r.case());
         assert_eq!(info, INFO_IN);
         let mut buf_out = r.bytes("buf_out");
@@ -116,23 +126,17 @@ fn replay_feature_reports() {
                 r.case()
             );
             tally.add(P3_NO_BYTE);
-        } else if oob {
-            // HF-B23, port policy P2: C read reportBuffer[1] past reportBufferLen (it held 03 here). The
-            // port reads the missing byte as 0: mode 0 = mouse (PtpInputOn FALSE) for 0x04, both
-            // switches off for 0x06. The status is SUCCESS either way.
+        } else if short_04 {
+            // HF-B23: C read reportBuffer[1] past reportBufferLen (it held 03 here) and turned PTP
+            // input on. D-2: the request fails with STATUS_INVALID_BUFFER_SIZE and changes nothing.
             assert_eq!(buf_in.get(1), Some(&0x03), "{}", r.case());
-            match r.num("rid") {
-                0x04 => {
-                    assert!(c_inp, "C read 03");
-                    assert!(!out.ptp_input_on, "{}", r.case());
-                    assert_eq!(
-                        (out.ptp_report_touch, out.ptp_report_button),
-                        (c_touch, c_btn)
-                    );
-                }
-                other => panic!("unexpected oob rid {other}"),
-            }
-            tally.add("P2-fixed: SET reads missing byte 1 as 0 (oob, HF-B23)");
+            assert!(c_inp, "C read 03");
+            assert_eq!(out.ptp_input_on, snap.ptp_input_on, "{}", r.case());
+            assert_eq!(
+                (out.ptp_report_touch, out.ptp_report_button),
+                (c_touch, c_btn)
+            );
+            tally.add(SHORT_04);
         } else {
             assert_eq!(
                 (
@@ -153,9 +157,9 @@ fn replay_feature_reports() {
         rest.ptp_report_button = snap.ptp_report_button;
         assert_eq!(rest, snap);
     }
-    let total = tally.assert(&[
+    let total = tally.assert_counts(&[
         ("exact", 1584 - SWAPPED_06),
-        ("P2-fixed: SET reads missing byte 1 as 0 (oob, HF-B23)", 2),
+        (SHORT_04, 2),
         (P3_SWAPPED, SWAPPED_06),
         (P3_NO_BYTE, 2),
     ]);

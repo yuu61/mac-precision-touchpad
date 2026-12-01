@@ -1,6 +1,7 @@
 //! The framework calls on requests from HIDCLASS that the dispatcher answers itself.
 
 use amtptp_core::domain::FeatureChange;
+use amtptp_core::hid::feature::decode_set_feature;
 use amtptp_core::hid::hidport::{
     HID_STRING_ID_IMANUFACTURER, HID_STRING_ID_IPRODUCT, HID_STRING_ID_ISERIALNUMBER,
 };
@@ -8,7 +9,6 @@ use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
 use amtptp_core::hid::status::{
     NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
 };
-use amtptp_usb_bt::bluetooth::decode_set_feature;
 use amtptp_usb_bt::bluetooth::io::UpperRequests;
 use tracelogging as tlg;
 use wdf_support::hid as wdf_hid;
@@ -85,16 +85,11 @@ impl UpperRequests for Filter<'_> {
     fn get_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacketMut<'_>> {
         // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
         let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
-        let (buffer, length, report_id) =
-            (packet.reportBuffer, packet.reportBufferLen, packet.reportId);
-        let report_buffer: &mut [u8] = if buffer.is_null() {
-            &mut []
-        } else {
-            // SAFETY: `reportBuffer`/`reportBufferLen` describe the caller's report buffer, which
-            // the C code trusts the same way (kernel caller, HIDCLASS). It stays valid until the
-            // request is completed, after the slice's last use.
-            unsafe { core::slice::from_raw_parts_mut(buffer, length as usize) }
-        };
+        let report_id = packet.reportId;
+        // SAFETY: `reportBuffer`/`reportBufferLen` describe the caller's report buffer, which the C
+        // code trusts the same way (kernel caller, HIDCLASS). It stays valid until the request is
+        // completed, after the slice's last use.
+        let report_buffer = unsafe { wdf_hid::report_buffer_mut(&packet) };
         // Hid.c:217, 240, 253: with the status of `RequestCompleted` this tells "buffer too small"
         // from "unsupported ID".
         let report_buffer_len = report_buffer.len();
@@ -115,14 +110,9 @@ impl UpperRequests for Filter<'_> {
     fn set_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacket<'_>> {
         // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
         let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
-        let (buffer, length, report_id) =
-            (packet.reportBuffer, packet.reportBufferLen, packet.reportId);
-        let report_buffer: &[u8] = if buffer.is_null() {
-            &[]
-        } else {
-            // SAFETY: as in `get_feature_packet` (read-only view).
-            unsafe { core::slice::from_raw_parts(buffer, length as usize) }
-        };
+        let report_id = packet.reportId;
+        // SAFETY: as in `get_feature_packet` (read-only view).
+        let report_buffer = unsafe { wdf_hid::report_buffer(&packet) };
         trace_set_feature(report_id, report_buffer);
         Some(XferPacket {
             report_id,

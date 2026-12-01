@@ -9,10 +9,12 @@
 
 use super::common;
 
-use amtptp_core::hid::common::{MAX_FINGERS, PTP_COLLECTION_WINDOWS};
+#[path = "../support/legacy_descriptor.rs"]
+mod legacy_descriptor;
+use legacy_descriptor::{undo_shared_fixes, undo_spi_contact_id_fix};
+
 use amtptp_core::hid::descriptor::{
-    FINGER_COLLECTION_SPI_LEN, FINGER_HEAD_SPI_LEN, FINGER_SEPARATOR_LEN, GLOBAL_RESET,
-    SPI_CONTACT_ID_LOGICAL_MAX, SPI_CONTACT_ID_MAX_OFFSETS, TOUCHPAD_TLC_HEADER_LEN,
+    FINGER_COLLECTION_SPI_LEN, FINGER_HEAD_SPI_LEN, FINGER_SEPARATOR_LEN, TOUCHPAD_TLC_HEADER_LEN,
 };
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_SUCCESS};
@@ -57,10 +59,7 @@ fn config_for(pid: u16, rt: u32, ver: u16, inj: &str) -> DeviceConfig {
 /// non-fix byte is cross-checked against the C fixture.
 fn to_legacy_c_spi(bytes: &[u8], family: Option<Family>) -> Vec<u8> {
     let mut patched = bytes.to_vec();
-    for offset in SPI_CONTACT_ID_MAX_OFFSETS {
-        assert_eq!(patched[offset], SPI_CONTACT_ID_LOGICAL_MAX);
-        patched[offset] = 3;
-    }
+    undo_spi_contact_id_fix(&mut patched);
     if family == Some(Family::F1) {
         // Step 2 (A-2.4): Series 1 Y logical maximum is 6217 (0x1849); C copied Series 3's 7855 (0x1eaf).
         let step = FINGER_COLLECTION_SPI_LEN + FINGER_SEPARATOR_LEN;
@@ -70,33 +69,7 @@ fn to_legacy_c_spi(bytes: &[u8], family: Option<Family>) -> Vec<u8> {
             patched[y_max_off..y_max_off + 2].copy_from_slice(&7855_u16.to_le_bytes());
         }
     }
-    let step = FINGER_COLLECTION_SPI_LEN + FINGER_SEPARATOR_LEN;
-    let f3_reset =
-        TOUCHPAD_TLC_HEADER_LEN + 2 * step + (FINGER_COLLECTION_SPI_LEN - 1 - GLOBAL_RESET.len());
-    let f5_reset =
-        TOUCHPAD_TLC_HEADER_LEN + 4 * step + (FINGER_COLLECTION_SPI_LEN - 1 - GLOBAL_RESET.len());
-    let tail_start =
-        TOUCHPAD_TLC_HEADER_LEN + 5 * FINGER_COLLECTION_SPI_LEN + 4 * FINGER_SEPARATOR_LEN;
-    let scan_time_reset = tail_start + 21;
-    let cfg_tlc_start = tail_start + 88;
-    let input_mode_max_offset = cfg_tlc_start + 17;
-
-    assert_eq!(&patched[f3_reset..f3_reset + 6], &GLOBAL_RESET);
-    assert_eq!(&patched[f5_reset..f5_reset + 6], &GLOBAL_RESET);
-    assert_eq!(
-        &patched[scan_time_reset..scan_time_reset + 6],
-        &GLOBAL_RESET
-    );
-    assert_eq!(patched[input_mode_max_offset], PTP_COLLECTION_WINDOWS);
-
-    let mut out = Vec::with_capacity(C_REPORT_DESCRIPTOR_LEN);
-    out.extend_from_slice(&patched[..f3_reset]);
-    out.extend_from_slice(&patched[f3_reset + 6..f5_reset]);
-    out.extend_from_slice(&patched[f5_reset + 6..scan_time_reset]);
-    out.extend_from_slice(&patched[scan_time_reset + 6..input_mode_max_offset]);
-    out.push(MAX_FINGERS);
-    out.extend_from_slice(&patched[input_mode_max_offset + 1..]);
-    out
+    undo_shared_fixes(&patched, FINGER_COLLECTION_SPI_LEN)
 }
 
 #[test]

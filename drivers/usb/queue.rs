@@ -287,18 +287,10 @@ fn usb_string(request: &mut Request, context: &DeviceContext) -> Completion {
 unsafe fn get_feature_packet(request: &mut Request) -> Option<GetFeaturePacket<'_>> {
     // SAFETY: forwarded caller contract.
     let packet = unsafe { wdf_hid::read_xfer_packet(request.as_raw()) }?;
-    let (buffer, length, report_id) = (
-        packet.reportBuffer,
-        packet.reportBufferLen as usize,
-        packet.reportId,
-    );
-    let report_buffer: &mut [u8] = if buffer.is_null() {
-        &mut []
-    } else {
-        // SAFETY: hidclass's report buffer of `length` bytes (caller contract), used only until the
-        // request completes (the slice exclusively borrows `request`).
-        unsafe { slice::from_raw_parts_mut(buffer, length) }
-    };
+    let (length, report_id) = (packet.reportBufferLen as usize, packet.reportId);
+    // SAFETY: hidclass's report buffer of `length` bytes (caller contract), used only until the
+    // request completes (the result exclusively borrows `request`).
+    let report_buffer = unsafe { wdf_hid::report_buffer_mut(&packet) };
     tlg::write_event!(
         PROVIDER,
         "GetFeature",
@@ -320,18 +312,10 @@ unsafe fn get_feature_packet(request: &mut Request) -> Option<GetFeaturePacket<'
 unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> {
     // SAFETY: forwarded caller contract.
     let packet = unsafe { wdf_hid::read_xfer_packet(request.as_raw()) }?;
-    let (buffer, length, report_id) = (
-        packet.reportBuffer,
-        packet.reportBufferLen as usize,
-        packet.reportId,
-    );
-    let report_buffer: &[u8] = if buffer.is_null() {
-        &[]
-    } else {
-        // SAFETY: hidclass's report buffer of `length` bytes (caller contract), used only until the
-        // request completes (the slice borrows `request`).
-        unsafe { slice::from_raw_parts(buffer.cast_const(), length) }
-    };
+    let (length, report_id) = (packet.reportBufferLen as usize, packet.reportId);
+    // SAFETY: hidclass's report buffer of `length` bytes (caller contract), used only until the
+    // request completes (the result borrows `request`).
+    let report_buffer = unsafe { wdf_hid::report_buffer(&packet) };
     tlg::write_event!(
         PROVIDER,
         "SetFeature",

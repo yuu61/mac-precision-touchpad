@@ -16,28 +16,28 @@ const _: () = assert!(REPORT_DESCRIPTOR_LEN == 496);
 
 /// Series 1 axis items (SpiTrackpadSeries1.h), with `y_logical_max` aligned to the Series 1 sensor Y span
 /// (`6089 - (-128) = 6217`).
-pub const AXES_F1: Axes = Axes {
+pub(crate) const AXES_F1: Axes = Axes {
     x_logical_max: 10666,
     x_physical_max: 1118,
     y_physical_max: 711,
     y_logical_max: 6217,
 };
 /// Series 2 axis items (SpiTrackpadSeries2.h).
-pub const AXES_F2: Axes = Axes {
+pub(crate) const AXES_F2: Axes = Axes {
     x_logical_max: 10030,
     x_physical_max: 1064,
     y_physical_max: 773,
     y_logical_max: 6880,
 };
 /// Series 3, 13-inch axis items (SpiTrackpadSeries3.h, `SERIES3_13`).
-pub const AXES_F3A: Axes = Axes {
+pub(crate) const AXES_F3A: Axes = Axes {
     x_logical_max: 12992,
     x_physical_max: 1352,
     y_physical_max: 836,
     y_logical_max: 7855,
 };
 /// Series 3, 15-inch axis items (SpiTrackpadSeries3.h, `SERIES3_15`).
-pub const AXES_F3B: Axes = Axes {
+pub(crate) const AXES_F3B: Axes = Axes {
     x_logical_max: 15432,
     x_physical_max: 1584,
     y_physical_max: 992,
@@ -77,19 +77,14 @@ pub static HID_DESCRIPTOR: [u8; HID_DESCRIPTOR_LEN] = HID_DESCRIPTOR_SPI;
 impl Family {
     /// The family's `Axes`.
     #[must_use]
-    pub const fn axes(self) -> Axes {
+    #[cfg(test)]
+    pub(crate) const fn axes(self) -> Axes {
         match self {
             Self::F1 => AXES_F1,
             Self::F2 => AXES_F2,
             Self::F3a => AXES_F3A,
             Self::F3b => AXES_F3B,
         }
-    }
-
-    /// The family's HID descriptor (the same 9 bytes for every family).
-    #[must_use]
-    pub fn hid_descriptor(self) -> &'static [u8; HID_DESCRIPTOR_LEN] {
-        &HID_DESCRIPTOR
     }
 
     /// The family's report descriptor for `report_type`: `PrecisionTouchpad` (0) gives the Touch Pad
@@ -119,13 +114,13 @@ impl Family {
 ///
 /// The glue copies them with `WdfMemoryCopyFromBuffer` (a buffer shorter than 9 bytes fails there with
 /// `STATUS_BUFFER_TOO_SMALL`, which is returned as is) and then sets Information to `bytes.len()` (9).
-/// `ReportType` is not consulted.
+/// `ReportType` is not consulted, and every family has the same 9 bytes.
 ///
 /// # Errors
 /// Returns `STATUS_NOT_FOUND` if the product has no HID descriptor.
 pub fn hid_descriptor_for(config: &DeviceConfig) -> Result<&'static [u8], NtStatus> {
     match family_for_product(config.hid_product_id) {
-        Some(family) => Ok(family.hid_descriptor()),
+        Some(_) => Ok(&HID_DESCRIPTOR),
         None => Err(STATUS_NOT_FOUND),
     }
 }

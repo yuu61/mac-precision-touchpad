@@ -34,7 +34,7 @@ pub struct ModeState {
 
 impl ModeState {
     /// A device just created: out of D0, nothing requested, in mouse mode.
-    pub const INITIAL: Self = Self {
+    pub(crate) const INITIAL: Self = Self {
         in_d0: false,
         raw_requested: false,
         applied: AppliedMode::Mouse,
@@ -46,7 +46,7 @@ impl ModeState {
 
     /// The state as one byte.
     #[must_use]
-    pub const fn to_bits(self) -> u8 {
+    pub(crate) const fn to_bits(self) -> u8 {
         let applied = match self.applied {
             AppliedMode::Mouse => 0,
             AppliedMode::Raw => 1,
@@ -63,7 +63,7 @@ impl ModeState {
 
     /// The state of a byte made by [`Self::to_bits`].
     #[must_use]
-    pub const fn from_bits(bits: u8) -> Self {
+    pub(crate) const fn from_bits(bits: u8) -> Self {
         Self {
             in_d0: bits & Self::IN_D0 != 0,
             raw_requested: bits & Self::RAW_REQUESTED != 0,
@@ -78,7 +78,7 @@ impl ModeState {
     /// Whether the reader hands frames to the host: raw frames are requested, and the trackpad is
     /// not known to be in mouse mode.
     #[must_use]
-    pub const fn delivers_frames(self) -> bool {
+    pub(crate) const fn delivers_frames(self) -> bool {
         self.raw_requested && !matches!(self.applied, AppliedMode::Mouse)
     }
 
@@ -101,7 +101,7 @@ pub const MAX_MODE_RECOVERIES: u32 = 5;
 /// switch to raw frames of `D0Entry` or of a mode recovery fails.
 pub const MODE_RETRY_DUE_TIME: i64 = -10_000_000;
 
-/// The answer to [`crate::usb::state::DeviceState::claim_mode_recovery`].
+/// The answer to `crate::usb::state::DeviceState::claim_mode_recovery`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryClaim {
     /// The caller queues the mode-recovery work item.

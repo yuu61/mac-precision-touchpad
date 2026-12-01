@@ -7,14 +7,14 @@
 
 use crate::hid::BufferTooSmall;
 use crate::hid::bytes::{put, take, write_prefix};
-use crate::hid::descriptor::{REPORT_DESCRIPTOR_SPI_LEN, REPORT_DESCRIPTOR_U32_ID_LEN};
+use crate::hid::descriptor::REPORT_DESCRIPTOR_SPI_LEN;
 use crate::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL};
 
 /// `HID_HID_DESCRIPTOR_TYPE` (0x21): `bDescriptorType` of the HID descriptor.
-pub const HID_HID_DESCRIPTOR_TYPE: u8 = 0x21;
+pub(crate) const HID_HID_DESCRIPTOR_TYPE: u8 = 0x21;
 /// `HID_REPORT_DESCRIPTOR_TYPE` (0x22): `bReportType` of the descriptor-list entry for the report
 /// descriptor.
-pub const HID_REPORT_DESCRIPTOR_TYPE: u8 = 0x22;
+pub(crate) const HID_REPORT_DESCRIPTOR_TYPE: u8 = 0x22;
 
 /// `HID_STRING_ID_IMANUFACTURER` (14): string ID of `IOCTL_HID_GET_STRING`. The ID is the low 16 bits of
 /// the IOCTL's 32-bit input value; the high 16 bits are the language ID.
@@ -32,35 +32,35 @@ pub const HID_STRING_ID_ISERIALNUMBER: u16 = 16;
 /// the unaligned offset 7).
 pub const HID_DESCRIPTOR_LEN: usize = 9;
 /// `bcdHID` of every driver's HID descriptor: HID 1.00, encoded `00 01`.
-pub const HID_DESCRIPTOR_BCD_HID: u16 = 0x0100;
+pub(crate) const HID_DESCRIPTOR_BCD_HID: u16 = 0x0100;
 
 /// `HID_DESCRIPTOR` with exactly one `DescriptorList` entry, as all four drivers define it.
 ///
 /// Wire layout: `bLength, bDescriptorType, bcdHID (u16 LE), bCountry, bNumDescriptors, bReportType,
 /// wReportLength (u16 LE)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HidDescriptor {
+pub(crate) struct HidDescriptor {
     /// `bLength` (byte 0). 9 in every driver.
-    pub b_length: u8,
+    pub(crate) b_length: u8,
     /// `bDescriptorType` (byte 1). [`HID_HID_DESCRIPTOR_TYPE`] in every driver.
-    pub b_descriptor_type: u8,
+    pub(crate) b_descriptor_type: u8,
     /// `bcdHID` (bytes 2-3). [`HID_DESCRIPTOR_BCD_HID`] in every driver.
-    pub bcd_hid: u16,
+    pub(crate) bcd_hid: u16,
     /// `bCountry` (byte 4). 0 in every driver.
-    pub b_country: u8,
+    pub(crate) b_country: u8,
     /// `bNumDescriptors` (byte 5). 1 in every driver.
-    pub b_num_descriptors: u8,
+    pub(crate) b_num_descriptors: u8,
     /// `DescriptorList[0].bReportType` (byte 6). [`HID_REPORT_DESCRIPTOR_TYPE`] in every driver.
-    pub b_report_type: u8,
+    pub(crate) b_report_type: u8,
     /// `DescriptorList[0].wReportLength` (bytes 7-8): the report descriptor length.
-    pub w_report_length: u16,
+    pub(crate) w_report_length: u16,
 }
 
 impl HidDescriptor {
     /// The HID descriptor all four C drivers use, `{0x09, 0x21, 0x0100, 0x00, 0x01, {0x22, len}}`, for a
     /// report descriptor of `report_length` bytes.
     #[must_use]
-    pub const fn new(report_length: u16) -> Self {
+    pub(crate) const fn new(report_length: u16) -> Self {
         Self {
             b_length: HID_DESCRIPTOR_LEN as u8, // 9, fits
             b_descriptor_type: HID_HID_DESCRIPTOR_TYPE,
@@ -74,7 +74,7 @@ impl HidDescriptor {
 
     /// Encodes the 9 wire bytes.
     #[must_use]
-    pub const fn to_bytes(self) -> [u8; HID_DESCRIPTOR_LEN] {
+    pub(crate) const fn to_bytes(self) -> [u8; HID_DESCRIPTOR_LEN] {
         let [bcd0, bcd1] = self.bcd_hid.to_le_bytes();
         let [len0, len1] = self.w_report_length.to_le_bytes();
         [
@@ -93,7 +93,8 @@ impl HidDescriptor {
     /// Decodes the first 9 bytes of `buf`. Returns `None` if `buf` is shorter than 9 bytes. No field is
     /// validated.
     #[must_use]
-    pub const fn from_bytes(buf: &[u8]) -> Option<Self> {
+    #[cfg(test)]
+    pub(crate) const fn from_bytes(buf: &[u8]) -> Option<Self> {
         match buf.first_chunk::<HID_DESCRIPTOR_LEN>() {
             Some(
                 &[
@@ -128,12 +129,8 @@ pub const fn hid_descriptor(report_length: u16) -> [u8; HID_DESCRIPTOR_LEN] {
     HidDescriptor::new(report_length).to_bytes()
 }
 
-const _: () = assert!(REPORT_DESCRIPTOR_U32_ID_LEN <= u16::MAX as usize);
 const _: () = assert!(REPORT_DESCRIPTOR_SPI_LEN <= u16::MAX as usize);
 
-/// The HID descriptor of `UsbKm` and `HidFilter` (511-byte report descriptor): `09 21 00 01 00 01 22 ff 01`.
-pub const HID_DESCRIPTOR_U32_ID: [u8; HID_DESCRIPTOR_LEN] =
-    hid_descriptor(REPORT_DESCRIPTOR_U32_ID_LEN as u16); // 511 fits, asserted above
 /// `SpiKm`'s HID descriptor (all 4 families, both variants, 496-byte report descriptor):
 /// `09 21 00 01 00 01 22 f0 01`.
 pub const HID_DESCRIPTOR_SPI: [u8; HID_DESCRIPTOR_LEN] =
@@ -196,7 +193,7 @@ impl HidDeviceAttributes {
     /// Returns `None` if `buf` is shorter than 32 bytes. `Size` and `Reserved` are not checked (the C
     /// drivers do not check them either).
     #[must_use]
-    pub const fn from_bytes(buf: &[u8]) -> Option<Self> {
+    pub(crate) const fn from_bytes(buf: &[u8]) -> Option<Self> {
         if buf.len() < HID_DEVICE_ATTRIBUTES_LEN {
             return None;
         }
@@ -231,10 +228,6 @@ mod tests {
 
     #[test]
     fn hid_descriptors_of_all_drivers() {
-        assert_eq!(
-            HID_DESCRIPTOR_U32_ID,
-            [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0xff, 0x01]
-        );
         assert_eq!(
             HID_DESCRIPTOR_SPI,
             [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0xf0, 0x01]
@@ -369,7 +362,7 @@ pub const fn check_xfer_length(length: usize) -> Result<(), NtStatus> {
 /// Borrows an aligned transfer packet for a synchronous minidriver request.
 /// The embedded pointer addresses the report immediately following the header.
 /// Returns None if the requested buffer cannot hold the header and payload.
-pub fn with_xfer_packet<const N: usize, R, F: FnOnce(&[u8; N]) -> R>(
+pub(crate) fn with_xfer_packet<const N: usize, R, F: FnOnce(&[u8; N]) -> R>(
     id: u8,
     report: &[u8],
     send: F,

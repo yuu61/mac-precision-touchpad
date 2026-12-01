@@ -177,12 +177,12 @@ fn the_queue_keeps_the_newest_links_once() {
 fn nothing_is_queued_or_retried_once_stopped() {
     let mut links = SourceLinks::new();
     assert!(links.arrived(&units("ours")));
-    assert_eq!(links.failed(link("ours")), Some(SOURCE_RETRY_DUE_TIME));
+    assert_eq!(links.failed(&link("ours")), Some(SOURCE_RETRY_DUE_TIME));
     links.stop();
     assert!(links.is_empty() && links.take().is_none());
     assert!(!links.retry_due());
     assert!(!links.arrived(&units("ours")));
-    assert_eq!(links.failed(link("ours")), None);
+    assert_eq!(links.failed(&link("ours")), None);
 }
 
 /// Two links fail to open in one run: each is retried, with its own count (one retry slot kept only

@@ -1,6 +1,6 @@
 //! `FilterEvtIoIntDeviceControl` (Queue.c:56-117) and the synchronous IOCTL handlers (Hid.c).
 
-use amtptp_core::hid::feature::get_feature_report;
+use amtptp_core::hid::feature::{decode_set_feature, get_feature_report};
 use amtptp_core::hid::hidport::{
     HID_DEVICE_ATTRIBUTES_LEN, XferPacket, XferPacketMut, check_xfer_length,
 };
@@ -13,7 +13,7 @@ use amtptp_core::io::pipeline::UpperReads;
 
 use super::{FilterIo, read_report};
 use crate::bluetooth::state::DeviceState;
-use crate::bluetooth::{DEVICE_ATTRIBUTES, HID_DESCRIPTOR, REPORT_DESCRIPTOR, decode_set_feature};
+use crate::bluetooth::{DEVICE_ATTRIBUTES, HID_DESCRIPTOR, REPORT_DESCRIPTOR};
 
 /// The framework calls on a request from HIDCLASS that the dispatcher answers itself. The request is
 /// the dispatcher's until it completes it ([`UpperReads::complete_upper`]).
@@ -74,7 +74,7 @@ pub trait UpperRequests: UpperReads {
 ///   device's static identity, from the first request on (C answered the descriptors only after
 ///   `SelfManagedIoInit` had read the product ID);
 /// - `GET_STRING`: answered from the data source's strings (C forwarded it to the PDO);
-/// - `READ_REPORT`: [`read_report`];
+/// - `READ_REPORT`: `read_report`;
 /// - `GET_FEATURE`, `SET_FEATURE`: handled in software, `Information` untouched (HF-B21);
 /// - every other code: `STATUS_NOT_SUPPORTED`, never passed down.
 pub fn dispatch_internal_ioctl<Io: FilterIo + UpperRequests>(

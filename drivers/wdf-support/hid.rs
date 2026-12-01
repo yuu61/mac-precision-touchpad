@@ -122,6 +122,49 @@ pub unsafe fn read_xfer_packet(request: WDFREQUEST) -> Option<HID_XFER_PACKET> {
     Some(unsafe { packet.read_unaligned() })
 }
 
+/// The report buffer of a `GET_FEATURE` packet (`reportBuffer`, `reportBufferLen` bytes), which the
+/// driver writes. A NULL `reportBuffer` is an empty buffer, where the C drivers would write through
+/// the NULL pointer.
+///
+/// # Safety
+/// `packet` was read with [`read_xfer_packet`] from a request the caller owns. Its report buffer is
+/// writable for `reportBufferLen` bytes and nothing else uses it for `'a`, which must end before the
+/// request is completed.
+#[must_use]
+pub const unsafe fn report_buffer_mut<'a>(packet: &HID_XFER_PACKET) -> &'a mut [u8] {
+    if packet.reportBuffer.is_null() {
+        &mut []
+    } else {
+        // SAFETY: HIDCLASS's report buffer of `reportBufferLen` bytes, exclusively the driver's for
+        // `'a` (caller's contract).
+        unsafe {
+            core::slice::from_raw_parts_mut(packet.reportBuffer, packet.reportBufferLen as usize)
+        }
+    }
+}
+
+/// The report of a `SET_FEATURE` packet (`reportBuffer`, `reportBufferLen` bytes). A NULL
+/// `reportBuffer` is an empty report.
+///
+/// # Safety
+/// `packet` was read with [`read_xfer_packet`] from a request the caller owns. Its report buffer is
+/// readable for `reportBufferLen` bytes for `'a`, which must end before the request is completed.
+#[must_use]
+pub const unsafe fn report_buffer<'a>(packet: &HID_XFER_PACKET) -> &'a [u8] {
+    if packet.reportBuffer.is_null() {
+        &[]
+    } else {
+        // SAFETY: HIDCLASS's report buffer of `reportBufferLen` bytes, readable for `'a` (caller's
+        // contract).
+        unsafe {
+            core::slice::from_raw_parts(
+                packet.reportBuffer.cast_const(),
+                packet.reportBufferLen as usize,
+            )
+        }
+    }
+}
+
 /// Configures the parallel default queue for a HID minidriver.
 #[must_use]
 pub fn default_queue_config(

@@ -1,7 +1,7 @@
 //! HID IOCTL codes.
 //!
 //! bindgen in wdk-sys 0.5.2 cannot evaluate the function-like `CTL_CODE` / `HID_CTL_CODE` macros, so no
-//! `IOCTL_HID_*` constants are generated. They are computed here with [`ctl_code`]. Every value is checked
+//! `IOCTL_HID_*` constants are generated. They are computed here with `ctl_code`. Every value is checked
 //! at compile time against the table verified with a C program against the 10.0.28000.0 WDK headers.
 //!
 //! Sources: `km/hidport.h` (`HID_CTL_CODE` = `METHOD_NEITHER`, the minidriver IOCTLs and the
@@ -16,40 +16,32 @@
 //!   `IOCTL_HID_READ_REPORT` down their stacks.
 
 /// `FILE_DEVICE_KEYBOARD`: the device type of every HID IOCTL.
-pub const FILE_DEVICE_KEYBOARD: u32 = 0x0000_000B;
-/// `METHOD_BUFFERED`.
-pub const METHOD_BUFFERED: u32 = 0;
+pub(crate) const FILE_DEVICE_KEYBOARD: u32 = 0x0000_000B;
 /// `METHOD_IN_DIRECT`.
-pub const METHOD_IN_DIRECT: u32 = 1;
+pub(crate) const METHOD_IN_DIRECT: u32 = 1;
 /// `METHOD_OUT_DIRECT`.
-pub const METHOD_OUT_DIRECT: u32 = 2;
+pub(crate) const METHOD_OUT_DIRECT: u32 = 2;
 /// `METHOD_NEITHER`.
-pub const METHOD_NEITHER: u32 = 3;
+pub(crate) const METHOD_NEITHER: u32 = 3;
 /// `FILE_ANY_ACCESS`.
-pub const FILE_ANY_ACCESS: u32 = 0;
+pub(crate) const FILE_ANY_ACCESS: u32 = 0;
 
 /// `CTL_CODE(DeviceType, Function, Method, Access)` from `devioctl.h`:
 /// `(DeviceType << 16) | (Access << 14) | (Function << 2) | Method`.
 #[must_use]
-pub const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> u32 {
+pub(crate) const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> u32 {
     (device_type << 16) | (access << 14) | (function << 2) | method
 }
 
 /// `HID_CTL_CODE(id)` (hidport.h): `CTL_CODE(FILE_DEVICE_KEYBOARD, id, METHOD_NEITHER, FILE_ANY_ACCESS)`.
 #[must_use]
-pub const fn hid_ctl_code(id: u32) -> u32 {
+pub(crate) const fn hid_ctl_code(id: u32) -> u32 {
     ctl_code(FILE_DEVICE_KEYBOARD, id, METHOD_NEITHER, FILE_ANY_ACCESS)
-}
-
-/// `HID_BUFFER_CTL_CODE(id)` (hidclass.h): `CTL_CODE(FILE_DEVICE_KEYBOARD, id, METHOD_BUFFERED, FILE_ANY_ACCESS)`.
-#[must_use]
-pub const fn hid_buffer_ctl_code(id: u32) -> u32 {
-    ctl_code(FILE_DEVICE_KEYBOARD, id, METHOD_BUFFERED, FILE_ANY_ACCESS)
 }
 
 /// `HID_IN_CTL_CODE(id)` (hidclass.h): `CTL_CODE(FILE_DEVICE_KEYBOARD, id, METHOD_IN_DIRECT, FILE_ANY_ACCESS)`.
 #[must_use]
-pub const fn hid_in_ctl_code(id: u32) -> u32 {
+pub(crate) const fn hid_in_ctl_code(id: u32) -> u32 {
     ctl_code(FILE_DEVICE_KEYBOARD, id, METHOD_IN_DIRECT, FILE_ANY_ACCESS)
 }
 
@@ -93,7 +85,7 @@ pub const IOCTL_UMDF_HID_SET_OUTPUT_REPORT: u32 = hid_ctl_code(22);
 pub const IOCTL_UMDF_HID_GET_INPUT_REPORT: u32 = hid_ctl_code(23);
 /// `IOCTL_UMDF_GET_PHYSICAL_DESCRIPTOR` (0x000B0063). No driver handles it; it falls into the default
 /// `STATUS_NOT_SUPPORTED` branch.
-pub const IOCTL_UMDF_GET_PHYSICAL_DESCRIPTOR: u32 = hid_ctl_code(24);
+pub(crate) const IOCTL_UMDF_GET_PHYSICAL_DESCRIPTOR: u32 = hid_ctl_code(24);
 
 // ---- shared/hidclass.h ----
 
@@ -215,16 +207,13 @@ mod tests {
 
     #[test]
     fn ctl_code_matches_devioctl_formula() {
-        assert_eq!(
-            ctl_code(0x22, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS),
-            0x0022_2000
-        );
+        // Method 0 is METHOD_BUFFERED.
+        assert_eq!(ctl_code(0x22, 0x800, 0, FILE_ANY_ACCESS), 0x0022_2000);
         // FILE_READ_ACCESS = 1 lands in bits 14-15.
         assert_eq!(
             ctl_code(FILE_DEVICE_KEYBOARD, 0, METHOD_NEITHER, 1),
             0x000B_4003
         );
-        assert_eq!(hid_buffer_ctl_code(104), 0x000B_01A0);
     }
 
     #[test]

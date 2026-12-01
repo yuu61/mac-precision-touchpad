@@ -1,9 +1,11 @@
 //! Parsing and accounting for Bluetooth C-oracle fixture records.
 
-use core::fmt::Write as _;
-
 use amtptp_core::hid::status::NtStatus;
 use amtptp_usb_bt::bluetooth::DeviceSnapshot;
+
+#[path = "../../../../amtptp-core/tests/support/fixture.rs"]
+mod format;
+pub use format::{Tally, hex, to_hex};
 
 /// One fixture record: the `key=value` tokens in file order.
 #[derive(Debug, Clone)]
@@ -39,24 +41,9 @@ impl Rec {
 
 /// Loads all records of `tests/bluetooth/fixtures/<name>` (comment lines skipped).
 pub fn load(name: &str) -> Vec<Rec> {
-    let path = format!(
-        "{}/tests/bluetooth/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|line| Rec {
-            fields: line
-                .split(' ')
-                .map(|tok| {
-                    let (k, v) = tok
-                        .split_once('=')
-                        .unwrap_or_else(|| panic!("bad token {tok}"));
-                    (k.to_owned(), v.to_owned())
-                })
-                .collect(),
-        })
+    format::records(env!("CARGO_MANIFEST_DIR"), "bluetooth", name)
+        .into_iter()
+        .map(|(_, fields)| Rec { fields })
         .collect()
 }
 
@@ -67,29 +54,6 @@ pub fn num(s: &str) -> i128 {
     } else {
         s.parse().unwrap_or_else(|_| panic!("bad number {s}"))
     }
-}
-
-/// Lowercase hex bytes, `-` = empty.
-pub fn hex(s: &str) -> Vec<u8> {
-    if s == "-" {
-        return Vec::new();
-    }
-    assert!(s.len().is_multiple_of(2), "odd hex {s}");
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2).expect("ASCII hex bytes"), 16).unwrap())
-        .collect()
-}
-
-pub fn to_hex(b: &[u8]) -> String {
-    if b.is_empty() {
-        return "-".into();
-    }
-    let mut s = String::with_capacity(b.len() * 2);
-    for x in b {
-        write!(s, "{x:02x}").unwrap();
-    }
-    s
 }
 
 pub fn st(status: NtStatus) -> String {
@@ -227,41 +191,5 @@ pub fn started() -> DeviceSnapshot {
         ptp_report_touch: true,
         ptp_report_button: true,
         qpc_frequency: 10_000_000,
-    }
-}
-
-/// Counts records per named category and checks the totals at the end.
-#[derive(Debug, Default)]
-pub struct Tally {
-    pub counts: Vec<(String, usize)>,
-}
-
-impl Tally {
-    pub fn add(&mut self, category: &str) {
-        match self.counts.iter_mut().find(|(c, _)| c == category) {
-            Some((_, n)) => *n += 1,
-            None => self.counts.push((category.to_owned(), 1)),
-        }
-    }
-
-    pub fn get(&self, category: &str) -> usize {
-        self.counts
-            .iter()
-            .find(|(c, _)| c == category)
-            .map_or(0, |(_, n)| *n)
-    }
-
-    /// Asserts the exact per-category counts (order-insensitive) and returns the total.
-    pub fn assert(&self, expected: &[(&str, usize)]) -> usize {
-        let mut got: Vec<(String, usize)> = self.counts.clone();
-        got.sort();
-        let mut want: Vec<(String, usize)> = expected
-            .iter()
-            .filter(|(_, n)| *n > 0)
-            .map(|(c, n)| ((*c).to_owned(), *n))
-            .collect();
-        want.sort();
-        assert_eq!(got, want, "per-category record counts");
-        got.iter().map(|(_, n)| n).sum()
     }
 }

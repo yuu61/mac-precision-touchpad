@@ -11,8 +11,9 @@
 //! - [`hidport`]: `HID_DESCRIPTOR` (9 bytes) and `HID_DEVICE_ATTRIBUTES` (32 bytes) byte codecs.
 //! - [`feature`]: feature reports: device caps 0x07, HQA 0x08, input mode 0x04, selective reporting 0x06,
 //!   and the `GET_FEATURE`/`SET_FEATURE` rules the drivers share.
-//! - [`input`]: input report 0x05 in its two wire shapes: 9-byte contacts (50 bytes) and SPI 5-byte
-//!   contacts (30 bytes).
+//! - [`input`]: input report 0x05 with SPI 5-byte contacts (30 bytes). The 50-byte report with 9-byte
+//!   contacts is `amtptp_usb_bt::ptp::report`.
+//! - [`bytes`]: the `const fn` byte writers and readers the encoders use.
 //! - [`status`]: the `NTSTATUS` values the drivers return, and the request completion values.
 //!
 //! The I/O runtime the drivers share (reads in flight, completion order, the read pipeline) is in
@@ -23,31 +24,28 @@
 //!
 //! # Example
 //!
-//! A core crate owns its per-family axis values and builds its descriptors at compile time:
+//! A driver crate owns its per-family axis values and builds its descriptors at compile time:
 //!
 //! ```
-//! use amtptp_core::hid::descriptor::{Axes, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
-//! use amtptp_core::hid::hidport::HID_DESCRIPTOR_U32_ID;
-//! use amtptp_core::hid::input::{PtpContact, PtpReport};
-//!
-//! const MT2: Axes = Axes {
-//!     x_logical_max: 7612,
-//!     x_physical_max: 1600,
-//!     y_physical_max: 1149,
-//!     y_logical_max: 5065,
+//! use amtptp_core::hid::descriptor::{
+//!     Axes, REPORT_DESCRIPTOR_SPI_LEN, TlcUsage, report_descriptor_spi,
 //! };
-//! pub static REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] =
-//!     report_descriptor_u32_id(MT2);
+//! use amtptp_core::hid::hidport::HID_DESCRIPTOR_SPI;
 //!
-//! assert_eq!(REPORT_DESCRIPTOR.len(), 511);
-//! assert_eq!(HID_DESCRIPTOR_U32_ID, [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0xff, 0x01]);
+//! const SERIES_1: Axes = Axes {
+//!     x_logical_max: 10666,
+//!     x_physical_max: 1118,
+//!     y_physical_max: 711,
+//!     y_logical_max: 6217,
+//! };
+//! pub static REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_SPI_LEN] =
+//!     report_descriptor_spi(TlcUsage::TouchPad, SERIES_1);
 //!
-//! let mut report = PtpReport { contact_count: 1, ..PtpReport::EMPTY };
-//! report.contacts[0] = PtpContact { confidence: true, tip_switch: true, contact_id: 0, x: 100, y: 200 };
-//! assert_eq!(report.to_bytes()[..10], [0x05, 0x03, 0, 0, 0, 0, 100, 0, 200, 0]);
+//! assert_eq!(REPORT_DESCRIPTOR.len(), 496);
+//! assert_eq!(HID_DESCRIPTOR_SPI, [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0xf0, 0x01]);
 //! ```
 
-mod bytes;
+pub mod bytes;
 pub mod common;
 pub mod descriptor;
 pub mod feature;

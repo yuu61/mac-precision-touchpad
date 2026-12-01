@@ -18,9 +18,10 @@ use amtptp_usb_bt::usb::reader::{mode_recovery_work_item, reader_stopped};
 use amtptp_usb_bt::usb::wellspring::Recovered;
 use core::sync::atomic::Ordering;
 use tracelogging as tlg;
+use wdf_support::device::{TimerLevel, create_one_shot_timer};
 use wdf_support::init::{
     object_attributes_init, object_attributes_init_context_type, pnppower_event_callbacks_init,
-    timer_config_init, workitem_config_init,
+    workitem_config_init,
 };
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 use wdk_sys::{
@@ -195,32 +196,16 @@ unsafe fn create_device(mut device_init: PWDFDEVICE_INIT) -> NTSTATUS {
 /// # Safety
 /// `device` is live; `PASSIVE_LEVEL`.
 unsafe fn create_timer(device: WDFDEVICE, callback: PFN_WDF_TIMER) -> Result<WDFTIMER, NTSTATUS> {
-    let mut config = timer_config_init(callback);
-    config.AutomaticSerialization = 0;
-    let mut attributes = object_attributes_init();
-    attributes.ParentObject = device.cast();
-    let mut timer = core::ptr::null_mut();
-    // SAFETY: parent device is live (caller contract), callback and output storage are initialized.
-    let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfTimerCreate,
-            &raw mut config,
-            &raw mut attributes,
-            &raw mut timer
-        )
-    };
-    if NT_SUCCESS(status) {
-        Ok(timer)
-    } else {
+    // SAFETY: live device at PASSIVE_LEVEL (caller contract).
+    unsafe { create_one_shot_timer(device, callback, TimerLevel::Device) }.inspect_err(|status| {
         tlg::write_event!(
             PROVIDER,
             "WdfTimerCreateFailed",
             level(Error),
             keyword(KW_DRIVER),
-            win_ntstatus("Status", &status)
+            win_ntstatus("Status", status)
         );
-        Err(status)
-    }
+    })
 }
 
 /// Restore the device's raw packet format after the interrupt reader saw a mouse packet.

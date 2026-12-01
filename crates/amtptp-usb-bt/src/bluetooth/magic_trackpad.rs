@@ -10,7 +10,9 @@ use amtptp_core::domain::Contact;
 
 use crate::bluetooth::bth::{MODE_SWITCH_REPORT_ID, MODE_SWITCH_REPORT_LEN};
 use crate::wellspring::config::MAGIC_TRACKPAD_2;
-use crate::wellspring::input::{MAX_RAW_CONTACTS, decode_mt2_contacts, mt2_record_count};
+use crate::wellspring::input::{
+    MAX_RAW_CONTACTS, decode_mt2_contacts, mt2_button_pressed, mt2_record_count,
+};
 
 /// Bytes of the Bluetooth multitouch report before finger 0 (`HOFFSET_TYPE_BTH_5` = 2 * 2): the
 /// report ID, the button byte and two more. (The USB report has 12.)
@@ -67,7 +69,9 @@ pub fn decode_raw_packet(
     let report = buffer.get(..length).unwrap_or(buffer);
     let records = length.saturating_sub(HEADER_LEN) / FINGER_RECORD_LEN;
     let (contacts, count) = decode_mt2_contacts(report, HEADER_LEN, records);
-    let button_pressed = report.get(BUTTON_OFFSET).is_some_and(|&byte| byte & 1 != 0);
+    let button_pressed = report
+        .get(BUTTON_OFFSET)
+        .is_some_and(|&byte| mt2_button_pressed(byte));
     (contacts, count, button_pressed)
 }
 

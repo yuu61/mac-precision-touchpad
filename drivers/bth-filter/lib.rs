@@ -30,17 +30,18 @@ use core::ptr::null_mut;
 use amtptp_usb_bt::bluetooth::bth::InterruptChannels;
 use tracelogging as tlg;
 use wdf_support::declare_context_type;
+use wdf_support::driver::create_driver;
 use wdf_support::init::{
-    driver_config_init, io_queue_config_init_default_queue, object_attributes_init,
-    object_attributes_init_context_type, request_parameters_init,
+    io_queue_config_init_default_queue, object_attributes_init_context_type,
+    request_parameters_init,
 };
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_SUCCESS};
 use wdf_support::request::Request;
 use wdk_sys::{
     _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT,
-    PWDF_REQUEST_COMPLETION_PARAMS, PWDFDEVICE_INIT, ULONG, WDF_NO_HANDLE,
-    WDF_NO_OBJECT_ATTRIBUTES, WDFCONTEXT, WDFDEVICE, WDFDRIVER, WDFIOTARGET, WDFOBJECT, WDFQUEUE,
-    WDFREQUEST, call_unsafe_wdf_function_binding,
+    PWDF_REQUEST_COMPLETION_PARAMS, PWDFDEVICE_INIT, ULONG, WDF_NO_OBJECT_ATTRIBUTES, WDFCONTEXT,
+    WDFDEVICE, WDFDRIVER, WDFIOTARGET, WDFOBJECT, WDFQUEUE, WDFREQUEST,
+    call_unsafe_wdf_function_binding,
 };
 
 use crate::brb::{Brb, IOCTL_SUBMIT_BRB};
@@ -78,18 +79,13 @@ pub unsafe extern "system" fn driver_entry(
     // SAFETY: DriverEntry runs once per image load; the provider is unregistered on the failure
     // path below or by the driver-object cleanup callback.
     unsafe { PROVIDER.register() };
-    let mut attributes = object_attributes_init();
-    attributes.EvtCleanupCallback = Some(evt_driver_cleanup);
-    let mut config = driver_config_init(Some(evt_device_add));
-    // SAFETY: the I/O manager's arguments; initialized attributes and config; no handle returned.
+    // SAFETY: the I/O manager's arguments, once, at PASSIVE_LEVEL.
     let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfDriverCreate,
+        create_driver(
             driver_object,
             registry_path,
-            &raw mut attributes,
-            &raw mut config,
-            WDF_NO_HANDLE.cast::<WDFDRIVER>()
+            Some(evt_device_add),
+            Some(evt_driver_cleanup),
         )
     };
     if !NT_SUCCESS(status) {
@@ -284,26 +280,23 @@ unsafe fn send_and_forget(device: WDFDEVICE, request: WDFREQUEST) {
 /// # Safety
 /// As [`send_and_forget`].
 unsafe fn forward_with_completion(device: WDFDEVICE, request: WDFREQUEST, tag: usize) {
-    // SAFETY: owned request; our device's default local target; `tag` is a plain integer that the
-    // completion routine never dereferences.
+    // SAFETY: our device's default local target.
+    let target = unsafe { call_unsafe_wdf_function_binding!(WdfDeviceGetIoTarget, device) };
+    // SAFETY: the request is owned (caller's contract); the fallback status is only used if the
+    // guard were dropped without a terminal operation, which does not happen here.
+    let request = unsafe { Request::from_raw(request, wdf_support::ntstatus::STATUS_UNSUCCESSFUL) };
+    // SAFETY: `target` is live (the device's own target); `evt_completion` completes the request;
+    // `tag` is a plain integer that the completion routine never dereferences.
     let sent = unsafe {
-        let target = call_unsafe_wdf_function_binding!(WdfDeviceGetIoTarget, device);
-        call_unsafe_wdf_function_binding!(WdfRequestFormatRequestUsingCurrentType, request);
-        call_unsafe_wdf_function_binding!(
-            WdfRequestSetCompletionRoutine,
-            request,
+        request.send_with_completion(
+            target,
             Some(evt_completion),
-            tag as *mut c_void as WDFCONTEXT
-        );
-        call_unsafe_wdf_function_binding!(WdfRequestSend, request, target, null_mut())
+            tag as *mut c_void as WDFCONTEXT,
+        )
     };
-    if sent == 0 {
-        // SAFETY: the send failed, so the request is still ours; completed exactly once here.
-        unsafe {
-            let status = call_unsafe_wdf_function_binding!(WdfRequestGetStatus, request);
-            trace_failure("WdfRequestSend", status);
-            call_unsafe_wdf_function_binding!(WdfRequestComplete, request, status);
-        }
+    if let Err(rejected) = sent {
+        trace_failure("WdfRequestSend", rejected.status);
+        rejected.complete();
     }
 }
 

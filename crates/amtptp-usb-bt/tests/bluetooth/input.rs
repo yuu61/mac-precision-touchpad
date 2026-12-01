@@ -30,7 +30,7 @@ use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE};
 use common::*;
 
 use amtptp_core::hid::common::MAX_FINGERS;
-use amtptp_core::hid::input::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
+use amtptp_usb_bt::ptp::report::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
 
 const OUTMEM_P2: &str = "P2-fixed: upper completed with RetrieveOutputMemory status (HF-B9)";
 const COPY_P2: &str = "P2-fixed: upper completed with CopyFromBuffer status (HF-B9)";
@@ -293,7 +293,7 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
             (None, other) => other,
         });
     }
-    let n = tally.assert(acts);
+    let n = tally.assert_counts(acts);
     assert_eq!(n, total);
     println!(
         "{file}: {n} records, {undef_records} with uninitialised C bytes compared as zero, {ub_records} with ub=int_min_neg"

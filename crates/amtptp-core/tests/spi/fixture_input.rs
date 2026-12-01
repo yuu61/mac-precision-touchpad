@@ -15,6 +15,8 @@
 //!   ignored, active contacts are packed into slots `0..count` (up to 5), and X/Y are clamped to
 //!   `0..=(max - min)`. Records unaffected by those fixes are also checked byte-for-byte against `out`.
 //! - Each isolated frame begins a new reporting session, so its `ScanTime` is zero.
+//! - D-2: `IsButtonClicked` is bit 0 of `ClickOccurred`. C copied the whole byte, so the C bytes are
+//!   compared with that byte reduced to bit 0.
 
 use super::common;
 
@@ -40,6 +42,8 @@ const FW_COPY: &str = "framework: WdfMemoryCopyFromBuffer c0000023 (outlen < 30)
 const SHORT_FRAME: &str = "P3: contact data shorter than NumOfFingers declares -> c000009c";
 /// Offset of `ContactCount` in the 30-byte SPI report.
 const CONTACT_COUNT_OFFSET: usize = 28;
+/// Offset of `IsButtonClicked` in the 30-byte SPI report.
+const BUTTON_OFFSET: usize = 29;
 
 /// README rule for `undef` (bits the C code leaves uninitialized), over the 30 report bytes.
 fn undef_rule(num_of_fingers: u8) -> [u8; REPORT_LEN] {
@@ -62,7 +66,9 @@ fn expected_frame0_report(buffer: &[u8], info: &SpiTrackpadInfo) -> ([u8; REPORT
     assert!(buffer.len() > 30);
     let mut report = [0_u8; REPORT_LEN];
     report[0] = 0x05;
-    report[29] = buffer[1];
+    // D-2: `IsButtonClicked` is bit 0 of `ClickOccurred`, the bit the descriptor declares. C copied the
+    // whole byte.
+    report[29] = buffer[1] & 1;
     let declared = usize::from(buffer[30]);
     let x_span = i32::from(info.x_max) - i32::from(info.x_min);
     let y_span = i32::from(info.y_max) - i32::from(info.y_min);
@@ -127,6 +133,7 @@ fn verify_output_and_undef(
             "{ctx}: C count"
         );
         c_expected[CONTACT_COUNT_OFFSET] = num_of_fingers.min(MAX_FILLED_CONTACTS);
+        c_expected[BUTTON_OFFSET] &= 1;
         if matches_c {
             assert_eq!(out, c_expected, "{ctx}: exact C match");
             exact_c_match = true;

@@ -3,7 +3,8 @@
 //!
 //! `SPI_TRACKPAD_PACKET` (346 bytes, little-endian, no padding): `ClickOccurred` @1, `NumOfFingers` @30,
 //! `Fingers[10]` @46, 30 bytes each. `SPI_TRACKPAD_FINGER` is 15 signed 16-bit fields; the report uses
-//! `X` @4, `Y` @6, `TouchMajor` @18, `TouchMinor` @20 and `Pressure` @26.
+//! `X` @4, `Y` @6, `TouchMajor` @18, `TouchMinor` @20 and `Pressure` @26. `OriginalX` @0 and
+//! `OriginalY` @2 are not read.
 
 use crate::domain::Reporting;
 use crate::domain::report_input;
@@ -17,36 +18,32 @@ use crate::spi::wire::LOWER_READ_BUFFER_LEN;
 
 /// `sizeof(SPI_TRACKPAD_PACKET)` up to `Fingers`: 46 bytes. Also the minimum accepted lower
 /// Information (`SpiRequestLength < 46` fails).
-pub const SPI_PACKET_HEADER_LEN: usize = 46;
+pub(crate) const SPI_PACKET_HEADER_LEN: usize = 46;
 /// `sizeof(SPI_TRACKPAD_FINGER)`: 30 bytes.
-pub const SPI_FINGER_LEN: usize = 30;
+pub(crate) const SPI_FINGER_LEN: usize = 30;
 /// `SPI_TRACKPAD_MAX_FINGERS`: 10.
-pub const SPI_MAX_FINGERS: usize = 10;
+pub(crate) const SPI_MAX_FINGERS: usize = 10;
 /// `sizeof(SPI_TRACKPAD_PACKET)`: 346 bytes.
-pub const SPI_PACKET_LEN: usize = SPI_PACKET_HEADER_LEN + SPI_MAX_FINGERS * SPI_FINGER_LEN;
+pub(crate) const SPI_PACKET_LEN: usize = SPI_PACKET_HEADER_LEN + SPI_MAX_FINGERS * SPI_FINGER_LEN;
 const _: () = assert!(SPI_PACKET_LEN == 346);
 
 /// Offset of `ClickOccurred` in the packet.
-pub const CLICK_OCCURRED_OFFSET: usize = 1;
+pub(crate) const CLICK_OCCURRED_OFFSET: usize = 1;
 /// Offset of `NumOfFingers` in the packet.
-pub const NUM_OF_FINGERS_OFFSET: usize = 30;
+pub(crate) const NUM_OF_FINGERS_OFFSET: usize = 30;
 /// Offset of `Fingers[0]` in the packet.
-pub const FINGERS_OFFSET: usize = SPI_PACKET_HEADER_LEN;
+pub(crate) const FINGERS_OFFSET: usize = SPI_PACKET_HEADER_LEN;
 
-/// Offset of `OriginalX` in a finger (not read).
-pub const FINGER_ORIGINAL_X: usize = 0;
-/// Offset of `OriginalY` in a finger (not read).
-pub const FINGER_ORIGINAL_Y: usize = 2;
 /// Offset of `X` in a finger.
-pub const FINGER_X: usize = 4;
+pub(crate) const FINGER_X: usize = 4;
 /// Offset of `Y` in a finger.
-pub const FINGER_Y: usize = 6;
+pub(crate) const FINGER_Y: usize = 6;
 /// Offset of `TouchMajor` in a finger.
-pub const FINGER_TOUCH_MAJOR: usize = 18;
+pub(crate) const FINGER_TOUCH_MAJOR: usize = 18;
 /// Offset of `TouchMinor` in a finger.
-pub const FINGER_TOUCH_MINOR: usize = 20;
+pub(crate) const FINGER_TOUCH_MINOR: usize = 20;
 /// Offset of `Pressure` in a finger.
-pub const FINGER_PRESSURE: usize = 26;
+pub(crate) const FINGER_PRESSURE: usize = 26;
 
 /// The literal `5` of Input.c:228: at most this many contacts are filled, and `ContactCount` is clamped to
 /// it (P3 fix of SPI-B6: C reported the raw `NumOfFingers`). It equals `PTP_MAX_CONTACT_POINTS`, the
@@ -54,7 +51,7 @@ pub const FINGER_PRESSURE: usize = 26;
 pub const MAX_FILLED_CONTACTS: u8 = 5;
 const _: () = assert!(MAX_FILLED_CONTACTS as usize == PTP_CONTACT_SLOTS);
 /// Confidence threshold (Input.c:242-243): Confidence = `TouchMajor < 2500 && TouchMinor < 2500`, signed.
-pub const CONFIDENCE_TOUCH_LIMIT: i16 = 2500;
+pub(crate) const CONFIDENCE_TOUCH_LIMIT: i16 = 2500;
 
 /// A read-only view of the valid bytes of a lower read. Every byte at or past the end of the view reads as
 /// 0 (P2 fix of SPI-B9: C read finger bytes past the lower Information from stale lookaside memory).
@@ -65,17 +62,17 @@ pub struct SpiPacket<'a> {
 
 /// The fields of one `SPI_TRACKPAD_FINGER` that the driver reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SpiFinger {
+pub(crate) struct SpiFinger {
     /// `X`.
-    pub x: i16,
+    pub(crate) x: i16,
     /// `Y`.
-    pub y: i16,
+    pub(crate) y: i16,
     /// `TouchMajor`.
-    pub touch_major: i16,
+    pub(crate) touch_major: i16,
     /// `TouchMinor`.
-    pub touch_minor: i16,
+    pub(crate) touch_minor: i16,
     /// `Pressure`.
-    pub pressure: i16,
+    pub(crate) pressure: i16,
 }
 
 impl<'a> SpiPacket<'a> {
@@ -97,26 +94,26 @@ impl<'a> SpiPacket<'a> {
 
     /// `ClickOccurred` (byte 1).
     #[must_use]
-    pub fn click_occurred(&self) -> u8 {
+    pub(crate) fn click_occurred(&self) -> u8 {
         self.byte(CLICK_OCCURRED_OFFSET)
     }
 
     /// `NumOfFingers` (byte 30).
     #[must_use]
-    pub fn num_of_fingers(&self) -> u8 {
+    pub(crate) fn num_of_fingers(&self) -> u8 {
         self.byte(NUM_OF_FINGERS_OFFSET)
     }
 
     /// Whether the valid bytes hold the header and every finger record `NumOfFingers` declares.
     #[must_use]
-    pub fn holds_declared_fingers(&self) -> bool {
+    pub(crate) fn holds_declared_fingers(&self) -> bool {
         self.bytes.len() >= packet_len_for(self.num_of_fingers())
     }
 
     /// `Fingers[index]`. `index` must be below [`SPI_MAX_FINGERS`] to address a real finger; larger
     /// indexes read zeros.
     #[must_use]
-    pub fn finger(&self, index: usize) -> SpiFinger {
+    pub(crate) fn finger(&self, index: usize) -> SpiFinger {
         let base = FINGERS_OFFSET.saturating_add(index.saturating_mul(SPI_FINGER_LEN));
         let at = |off: usize| self.i16_at(base.saturating_add(off));
         SpiFinger {
@@ -142,7 +139,7 @@ pub const fn packet_len_for(num_of_fingers: u8) -> usize {
 ///
 /// # Errors
 /// Returns `STATUS_DEVICE_DATA_ERROR` if the packet is shorter than its declared contacts need.
-pub fn check_declared_fingers(packet: &SpiPacket<'_>) -> Result<(), NtStatus> {
+pub(crate) fn check_declared_fingers(packet: &SpiPacket<'_>) -> Result<(), NtStatus> {
     if packet.holds_declared_fingers() {
         Ok(())
     } else {
@@ -215,7 +212,9 @@ pub fn build_report(
         contacts,
         ContactMatching::Position,
         decoded.get(..raw_count).unwrap_or_default(),
-        packet.click_occurred(),
+        // Bit 0 only: the descriptor declares Button 1 there and padding above it, so HIDCLASS read only
+        // that bit of the byte C copied whole.
+        packet.click_occurred() & 1,
         reporting,
     );
     SpiPtpReport::from_frame(&frame, scan_time)
@@ -223,7 +222,7 @@ pub fn build_report(
 
 /// [`build_report`] encoded to the 30 wire bytes.
 #[must_use]
-pub fn report_bytes(
+pub(crate) fn report_bytes(
     packet: &SpiPacket<'_>,
     trackpad: &SpiTrackpadInfo,
     scan_time: u16,
@@ -236,7 +235,7 @@ pub fn report_bytes(
 /// The valid prefix of a lower read buffer: the first `min(length, buffer.len())` bytes, where `length`
 /// comes from [`lower_read_length`].
 #[must_use]
-pub fn valid_prefix(buffer: &[u8], length: usize) -> &[u8] {
+pub(crate) fn valid_prefix(buffer: &[u8], length: usize) -> &[u8] {
     buffer.get(..length).unwrap_or(buffer)
 }
 

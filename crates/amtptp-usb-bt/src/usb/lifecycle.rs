@@ -43,7 +43,7 @@ pub struct UsbPipeInfo {
 impl UsbPipeInfo {
     /// An interrupt IN pipe, the only kind a continuous reader can read from.
     #[must_use]
-    pub const fn is_interrupt_in(self) -> bool {
+    pub(crate) const fn is_interrupt_in(self) -> bool {
         matches!(self.pipe_type, UsbPipeType::Interrupt) && self.endpoint_address & 0x80 != 0
     }
 }
@@ -69,7 +69,7 @@ pub struct ContinuousReaderConfig {
 /// index); the glue keeps the matching `WDFUSBPIPE` handles.
 pub trait UsbHardware: ControlTransfer + ModeRetry {
     /// `WdfUsbTargetDeviceCreate(Device, WDF_NO_OBJECT_ATTRIBUTES, &UsbDevice)`. Called only while no USB
-    /// target exists ([`DeviceState::usb_device_created`] is false).
+    /// target exists (`DeviceState::usb_device_created` is false).
     fn create_usb_device(&mut self) -> NtStatus;
 
     /// `WdfUsbTargetDeviceGetDeviceDescriptor` (cannot fail).
@@ -122,7 +122,7 @@ pub trait UsbHardware: ControlTransfer + ModeRetry {
 
 /// `ContinuousReaderConfig` for the device's config row, or `None` for an unknown trackpad type.
 /// Uses `num_pending_reads = 1` so interrupt packets arrive in hardware order.
-pub fn continuous_reader_config(state: &DeviceState) -> Option<ContinuousReaderConfig> {
+pub(crate) fn continuous_reader_config(state: &DeviceState) -> Option<ContinuousReaderConfig> {
     let transfer_length = reader_transfer_length(state.config().profile.tp_type);
     if transfer_length == 0 {
         return None;
@@ -147,7 +147,7 @@ pub fn continuous_reader_config(state: &DeviceState) -> Option<ContinuousReaderC
 /// P2 (spec B20): `InterruptPipe` is reset before the selection. The C keeps the previous handle, which
 /// the reselection has deleted, so a restart that finds no interrupt pipe would use a freed pipe; here it
 /// fails with `STATUS_INVALID_DEVICE_STATE`.
-pub fn select_interrupt_interface<H: UsbHardware + ?Sized>(
+pub(crate) fn select_interrupt_interface<H: UsbHardware + ?Sized>(
     state: &DeviceState,
     hw: &mut H,
 ) -> NtStatus {
@@ -177,7 +177,7 @@ pub fn select_interrupt_interface<H: UsbHardware + ?Sized>(
 /// configuration left a started device without input). Without a reader configuration or an interrupt
 /// pipe (unreachable after [`select_interrupt_interface`] succeeded) it returns
 /// `STATUS_INVALID_DEVICE_STATE`.
-pub fn configure_continuous_reader<H: UsbHardware + ?Sized>(
+pub(crate) fn configure_continuous_reader<H: UsbHardware + ?Sized>(
     state: &DeviceState,
     hw: &mut H,
 ) -> NtStatus {
@@ -192,8 +192,8 @@ pub fn configure_continuous_reader<H: UsbHardware + ?Sized>(
 /// 1. create the USB target once (a restart reuses it); failure → return it;
 /// 2. read the device descriptor and select the config row by `idProduct` (unknown → fallback row);
 /// 3. retrieve the USB traits (failure ignored, traits = 0);
-/// 4. [`select_interrupt_interface`]; failure → return it;
-/// 5. [`configure_continuous_reader`]; failure → return it;
+/// 4. `select_interrupt_interface`; failure → return it;
+/// 5. `configure_continuous_reader`; failure → return it;
 /// 6. `PtpReportButton = PtpReportTouch = TRUE`.
 pub fn prepare_hardware<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> NtStatus {
     if !state.usb_device_created() {

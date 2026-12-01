@@ -34,6 +34,8 @@ wdk = "=0.5.0"
 wdk-sys = { version = "=0.5.2", features = ["hid", "usb", "spb"] }
 wdk-panic = "=0.5.0"
 wdk-build = "=0.6.0"
+# The bindgen of wdk-build, for the BRB layout check of the Bluetooth lower filter.
+bindgen = "=0.73.2"
 tracelogging = { version = "=1.2.4", default-features = false, features = ["etw", "macros", "kernel_mode"] }
 wdf-support = { path = "wdf-support" }
 amtptp-core = { path = "../crates/amtptp-core" }

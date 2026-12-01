@@ -15,13 +15,14 @@ use amtptp_core::spi::wire::{
     LOWER_READ_IOCTL, SET_STATE_IOCTL, SET_STATE_PACKET_LEN, with_set_state_packet,
 };
 use tracelogging as tlg;
+use wdf_support::device::fail_and_restart;
 use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::pipeline::{
     self, LockedQueue, LowerReadCompletion, LowerReadOwner, MemoryHandle, RequestHandle,
 };
 use wdf_support::time;
-use wdk_sys::{_WDF_DEVICE_FAILED_ACTION, NTSTATUS, ULONG, call_unsafe_wdf_function_binding};
+use wdk_sys::{NTSTATUS, ULONG, call_unsafe_wdf_function_binding};
 
 use crate::device::{DeviceContext, LOWER_READS, SpiPipeline};
 use crate::{PROVIDER, keyword};
@@ -320,14 +321,8 @@ impl SpiIo for Io<'_> {
                 );
             }
         }
-        // SAFETY: a live device (`new`); callable at IRQL <= DISPATCH_LEVEL.
-        unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfDeviceSetFailed,
-                self.ctx.device.get(),
-                _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
-            );
-        }
+        // SAFETY: a live device (`new`); IRQL <= DISPATCH_LEVEL.
+        unsafe { fail_and_restart(self.ctx.device.get()) };
     }
 }
 

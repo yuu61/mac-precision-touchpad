@@ -7,24 +7,27 @@
     reason = "Each integration test target uses a different subset of these helpers"
 )]
 
-use amtptp_usb_bt::usb::config::Firmware;
-use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
-use amtptp_core::hid::common::{MAX_FINGERS, PTP_COLLECTION_WINDOWS};
-use amtptp_core::hid::descriptor::{
-    FINGER_COLLECTION_U32_ID_LEN, FINGER_HEAD_U32_ID_LEN, FINGER_SEPARATOR_LEN, GLOBAL_RESET,
-    TOUCHPAD_TLC_HEADER_LEN,
-};
+use amtptp_core::hid::descriptor::{FINGER_SEPARATOR_LEN, TOUCHPAD_TLC_HEADER_LEN};
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
-use amtptp_usb_bt::usb::config::config_index_for_pid;
+use amtptp_usb_bt::ptp::descriptor::{FINGER_COLLECTION_U32_ID_LEN, FINGER_HEAD_U32_ID_LEN};
+use amtptp_usb_bt::usb::config::{UsbModel, config_index_for_pid};
 use amtptp_usb_bt::usb::hid::{self, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 
 use super::fake::FakeHw;
+
+#[path = "../../../amtptp-core/tests/support/fixture.rs"]
+mod format;
+pub use format::{Tally, hex, to_hex};
+
+#[path = "../../../amtptp-core/tests/support/legacy_descriptor.rs"]
+mod legacy_descriptor;
+use legacy_descriptor::undo_shared_fixes;
 
 /// One fixture line.
 pub struct Record {
@@ -34,14 +37,10 @@ pub struct Record {
 
 impl Record {
     pub fn parse(line_no: usize, line: &str) -> Self {
-        let fields = line
-            .split(' ')
-            .map(|f| match f.split_once('=') {
-                Some((k, v)) => (k.to_owned(), v.to_owned()),
-                None => panic!("line {line_no}: field without '=': {f:?}"),
-            })
-            .collect();
-        Self { line_no, fields }
+        Self {
+            line_no,
+            fields: format::fields(line_no, line),
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -84,37 +83,10 @@ impl Record {
 
 /// Loads `tests/usb/fixtures/<name>` (read-only).
 pub fn load(name: &str) -> Vec<Record> {
-    let path = format!("{}/tests/usb/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    text.lines()
-        .enumerate()
-        .filter(|(_, l)| !l.is_empty())
-        .map(|(i, l)| Record::parse(i + 1, l))
+    format::records(env!("CARGO_MANIFEST_DIR"), "usb", name)
+        .into_iter()
+        .map(|(line_no, fields)| Record { line_no, fields })
         .collect()
-}
-
-/// Lowercase hex → bytes; `-` → empty.
-pub fn hex(s: &str) -> Vec<u8> {
-    if s == "-" {
-        return Vec::new();
-    }
-    assert!(s.len().is_multiple_of(2), "odd hex length: {s}");
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2).expect("ASCII hex bytes"), 16).expect("hex"))
-        .collect()
-}
-
-/// Bytes → lowercase hex; empty → `-`.
-pub fn to_hex(b: &[u8]) -> String {
-    if b.is_empty() {
-        return "-".to_owned();
-    }
-    let mut s = String::with_capacity(b.len() * 2);
-    for x in b {
-        write!(s, "{x:02x}").expect("write");
-    }
-    s
 }
 
 /// `0x...` hex or decimal, as u64.
@@ -147,38 +119,11 @@ pub fn kv(s: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Per-file accounting: every record lands in exactly one named bucket, and the sum is asserted against
-/// the file's record count.
-#[derive(Default)]
-pub struct Tally {
-    pub buckets: BTreeMap<String, usize>,
-}
-
-impl Tally {
-    pub fn add(&mut self, bucket: &str) {
-        *self.buckets.entry(bucket.to_owned()).or_default() += 1;
-    }
-
-    pub fn get(&self, bucket: &str) -> usize {
-        self.buckets.get(bucket).copied().unwrap_or(0)
-    }
-
-    pub fn total(&self) -> usize {
-        self.buckets.values().sum()
-    }
-
-    /// Asserts the total and the exact per-bucket counts, and prints the table.
-    pub fn assert_exact(&self, file: &str, total: usize, expected: &[(&str, usize)]) {
-        for (bucket, count) in &self.buckets {
-            println!("{file}: {bucket} = {count}");
-        }
-        assert_eq!(self.total(), total, "{file}: records accounted");
-        let expected: BTreeMap<String, usize> = expected
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), *v))
-            .collect();
-        assert_eq!(self.buckets, expected, "{file}: bucket counts");
-    }
+/// Whether C's `UsbKm` table had a row of its own for this model. It held only the T2 rows, which are
+/// the ones with the minor-axis tip threshold; C answered the other product IDs with its fallback row
+/// (`cfg:0xffff` in the records).
+pub fn in_c_table(model: &UsbModel) -> bool {
+    model.minor_tip.is_some()
 }
 
 pub const C_REPORT_DESCRIPTOR_LEN: usize = 493;
@@ -202,33 +147,7 @@ pub fn to_legacy_c_u32(bytes: &[u8], is_t2_13: bool) -> Vec<u8> {
             patched[base + 24..base + 26].copy_from_slice(&12000_u16.to_le_bytes());
         }
     }
-    let f3_reset = TOUCHPAD_TLC_HEADER_LEN
-        + 2 * step
-        + (FINGER_COLLECTION_U32_ID_LEN - 1 - GLOBAL_RESET.len());
-    let f5_reset = TOUCHPAD_TLC_HEADER_LEN
-        + 4 * step
-        + (FINGER_COLLECTION_U32_ID_LEN - 1 - GLOBAL_RESET.len());
-    let tail_start =
-        TOUCHPAD_TLC_HEADER_LEN + 5 * FINGER_COLLECTION_U32_ID_LEN + 4 * FINGER_SEPARATOR_LEN;
-    let scan_time_reset = tail_start + 21;
-    let input_mode_max_offset = tail_start + 88 + 17;
-
-    assert_eq!(&patched[f3_reset..f3_reset + 6], &GLOBAL_RESET);
-    assert_eq!(&patched[f5_reset..f5_reset + 6], &GLOBAL_RESET);
-    assert_eq!(
-        &patched[scan_time_reset..scan_time_reset + 6],
-        &GLOBAL_RESET
-    );
-    assert_eq!(patched[input_mode_max_offset], PTP_COLLECTION_WINDOWS);
-
-    let mut out = Vec::with_capacity(C_REPORT_DESCRIPTOR_LEN);
-    out.extend_from_slice(&patched[..f3_reset]);
-    out.extend_from_slice(&patched[f3_reset + 6..f5_reset]);
-    out.extend_from_slice(&patched[f5_reset + 6..scan_time_reset]);
-    out.extend_from_slice(&patched[scan_time_reset + 6..input_mode_max_offset]);
-    out.push(MAX_FINGERS);
-    out.extend_from_slice(&patched[input_mode_max_offset + 1..]);
-    out
+    undo_shared_fixes(&patched, FINGER_COLLECTION_U32_ID_LEN)
 }
 
 /// Replays one descriptor/attributes IOCTL through the dispatcher. Returns the bucket.
@@ -333,7 +252,7 @@ pub fn replay_descriptor_ioctl(r: &Record) -> &'static str {
                 "{id}: report descriptor"
             );
             let is_t2_13 = matches!(state.config().identification, 0x027a | 0x027b);
-            if state.config().firmware == Firmware::T2 {
+            if in_c_table(state.config()) {
                 assert_eq!(
                     to_legacy_c_u32(&out[..REPORT_DESCRIPTOR_LEN], is_t2_13),
                     expected[..C_REPORT_DESCRIPTOR_LEN],

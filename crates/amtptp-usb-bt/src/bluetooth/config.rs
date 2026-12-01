@@ -6,15 +6,15 @@
 
 /// `WDF_REL_TIMEOUT_IN_SEC(n)`: a relative due time in 100 ns units (negative).
 #[must_use]
-pub const fn rel_timeout_in_sec(seconds: i64) -> i64 {
+pub(crate) const fn rel_timeout_in_sec(seconds: i64) -> i64 {
     -(seconds * 10_000_000)
 }
 
 /// Due time of the recovery timer after a failed mode switch (Device.c:232, 266): 2 s.
-pub const CONFIGURE_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(2);
+pub(crate) const CONFIGURE_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(2);
 /// Due time of the recovery timer after a lower-read create/send failure or a malformed packet
 /// (Input.c:63, 107, 171): 3 s.
-pub const TRANSPORT_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(3);
+pub(crate) const TRANSPORT_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(3);
 
 /// `PTP_LIST_POOL_TAG` `'LTPA'` (Driver.h:32): the MSVC multi-character constant 0x4C545041, which
 /// reads "APTL" in memory. Pool tag of the lookaside list (`NonPagedPoolNx`, entry size

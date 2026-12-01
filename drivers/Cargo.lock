@@ -16,6 +16,7 @@ name = "amtptp-bth-filter"
 version = "0.1.0"
 dependencies = [
  "amtptp-usb-bt",
+ "bindgen",
  "tracelogging",
  "wdf-support",
  "wdk",

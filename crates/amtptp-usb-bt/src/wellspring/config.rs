@@ -3,8 +3,6 @@
 use amtptp_core::hid::common::MAX_FINGERS;
 use amtptp_core::hid::descriptor::Axes;
 
-/// Apple's USB vendor ID.
-pub const USB_VENDOR_ID_APPLE: u16 = 0x05AC;
 /// Magic Trackpad 2 USB product ID (also used in its Bluetooth identification).
 pub const MAGIC_TRACKPAD_2_PID: u16 = 0x0265;
 
@@ -70,7 +68,7 @@ impl TrackpadType {
     /// Continuous-reader transfer length of `AmtPtpConfigContReaderForInterruptEndPoint`
     /// (InputInterrupt.c:23-40): `HEADER_TYPEn + FSIZE_TYPEn * MAX_FINGERS` = 478/486/526/156 (TYPE2 to TYPE5).
     #[must_use]
-    pub const fn reader_transfer_length(self) -> usize {
+    pub(crate) const fn reader_transfer_length(self) -> usize {
         // All operands are small positive constants; the C computes this in `size_t`.
         (self.header() + self.finger_size() * MAX_FINGERS as i32) as usize
     }
@@ -130,9 +128,9 @@ impl Bcm5974Config {
 /// The Magic Trackpad 2 over USB and Bluetooth: its packet format and sensor bounds. The USB model
 /// row of product ID 0x0265 and the descriptor of the Bluetooth filter are built from it and
 /// [`MAGIC_TRACKPAD_2_PHYSICAL`].
-pub const MAGIC_TRACKPAD_2: Bcm5974Config =
+pub(crate) const MAGIC_TRACKPAD_2: Bcm5974Config =
     Bcm5974Config::new(TrackpadType::Type5, ((-3678, 3934), (-2479, 2586)));
 /// The physical size the Magic Trackpad 2 descriptor declares, in 0.01 cm: 16.00 x 11.49 cm.
-pub const MAGIC_TRACKPAD_2_PHYSICAL: (u16, u16) = (1600, 1149);
+pub(crate) const MAGIC_TRACKPAD_2_PHYSICAL: (u16, u16) = (1600, 1149);
 /// The descriptor axes of the Magic Trackpad 2 (X 7612 / 1600, Y 5065 / 1149).
-pub const MAGIC_TRACKPAD_2_AXES: Axes = MAGIC_TRACKPAD_2.axes(MAGIC_TRACKPAD_2_PHYSICAL);
+pub(crate) const MAGIC_TRACKPAD_2_AXES: Axes = MAGIC_TRACKPAD_2.axes(MAGIC_TRACKPAD_2_PHYSICAL);

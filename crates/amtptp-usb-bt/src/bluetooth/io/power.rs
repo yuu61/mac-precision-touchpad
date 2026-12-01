@@ -99,7 +99,7 @@ pub fn self_managed_io_init<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> N
 /// - source open: the mode switch ([`recovery_timer`]); on failure the 2 s timer is started and
 ///   **SUCCESS** returned (HF-B12); on success the reporting clock restarts, the device is
 ///   configured and every upper read parked while it was not gets its lower read
-///   ([`issue_backlog_reads`], not in C). If a mode switch that began before the last `D0Exit` is
+///   (`issue_backlog_reads`, not in C). If a mode switch that began before the last `D0Exit` is
 ///   still running, its sender has the recovery work item configure the device when it is done;
 /// - source not open: nothing; [`source_opened`] configures the device later. (C, without the
 ///   detour, marked the device configured and returned `STATUS_INVALID_STATE_TRANSITION`, HF-B11.)
@@ -141,7 +141,7 @@ pub fn source_closed<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> usize {
 ///
 /// It only works on a device in D0 whose source is open (P3 fix: the C callback ran in D3 too, and
 /// issued a lower read even when its mode switch had failed, HF-B12):
-/// - configured: issue the lower reads the parked upper reads are missing ([`issue_backlog_reads`]);
+/// - configured: issue the lower reads the parked upper reads are missing (`issue_backlog_reads`);
 /// - otherwise the mode switch, unless another caller is sending one. On failure the timer is
 ///   started again, unless the device left D0 or the source closed meanwhile. On success the
 ///   reporting clock restarts and, unless either happened, the device is marked configured and the

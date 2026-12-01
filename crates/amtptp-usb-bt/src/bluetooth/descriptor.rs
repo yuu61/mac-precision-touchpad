@@ -8,9 +8,11 @@
 //! The filter has no string table: `IOCTL_HID_GET_STRING` is answered from the data source's
 //! strings.
 
+use crate::ptp::descriptor::{
+    HID_DESCRIPTOR_U32_ID, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id,
+};
 use amtptp_core::hid::common::DEVICE_VID;
-use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
-use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_U32_ID, HidDeviceAttributes};
+use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HidDeviceAttributes};
 
 use crate::wellspring::config::MAGIC_TRACKPAD_2_AXES;
 use crate::wellspring::config::MAGIC_TRACKPAD_2_PID as HID_PID_MAGIC_TRACKPAD_2;
@@ -20,7 +22,7 @@ pub const DEVICE_VERSION: u16 = 0x0100;
 
 /// `PtpReportDescriptorMagicTrackpad2`: the touchpad TLC plus the Windows configuration TLC, 511 bytes
 /// (no user-mode-app TLC). The axes are the Magic Trackpad 2's
-/// ([`crate::wellspring::config::MAGIC_TRACKPAD_2_AXES`], the values `MagicTrackpad2.h` hard-coded:
+/// (`crate::wellspring::config::MAGIC_TRACKPAD_2_AXES`, the values `MagicTrackpad2.h` hard-coded:
 /// X 7612 / 1600, Y 5065 / 1149), as in the USB driver's descriptor for the same trackpad.
 pub static REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] =
     report_descriptor_u32_id(MAGIC_TRACKPAD_2_AXES);

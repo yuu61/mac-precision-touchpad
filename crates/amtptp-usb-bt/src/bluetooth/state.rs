@@ -41,7 +41,7 @@ pub enum LowerReadClass {
     /// length: start the 3 s recovery timer, as for [`Self::Malformed`] (P3 fix of HF-B29: C took the low
     /// 32 bits sign-extended, which made some of these values small valid lengths and others huge ones).
     Oversize,
-    /// The first byte is not the multitouch report ID ([`crate::bluetooth::bth::MULTITOUCH_REPORT_ID`]):
+    /// The first byte is not the multitouch report ID (`crate::bluetooth::bth::MULTITOUCH_REPORT_ID`):
     /// another report of the trackpad, e.g. a mouse-mode report after the trackpad restarted, or its battery
     /// status (P3 fix of HF-B8: C parsed such a packet as finger data when its length happened to fit,
     /// and otherwise stalled input for 3 s as a malformed packet). The packet is dropped; the recovery
@@ -96,7 +96,7 @@ pub struct DeviceSnapshot {
 /// device context (initialize it with [`DeviceState::new`], which equals KMDF's zero-filled context).
 ///
 /// `DeviceConfigured` shares one atomic word with whether the device is in D0, whether its data
-/// source is open, the mode-switch claim and an epoch (not in C; see [`power`]).
+/// source is open, the mode-switch claim and an epoch (not in C; see `power`).
 ///
 /// The glue keeps the WDF handles (queues, timer, work item, lookaside list, I/O target) itself, and the
 /// tracker of the lower reads in flight behind its own lock.
@@ -129,7 +129,7 @@ pub enum ReadAction {
 
 impl DeviceState {
     /// Applies a classified read event and returns the work for the driver.
-    pub fn on_read(&self, class: LowerReadClass) -> ReadAction {
+    pub(crate) fn on_read(&self, class: LowerReadClass) -> ReadAction {
         if !matches!(class, LowerReadClass::Failed { .. }) {
             self.power.note_read_completion();
         }
@@ -153,7 +153,7 @@ impl DeviceState {
     }
 
     /// Samples the current reporting session clock.
-    pub fn sample_scan_time(&self, counter: i64) -> u16 {
+    pub(crate) fn sample_scan_time(&self, counter: i64) -> u16 {
         self.scan_clock.sample(counter)
     }
 
@@ -190,7 +190,7 @@ impl DeviceState {
         }
     }
 
-    /// Where the device is in its power and source cycles, and the mode-switch claim ([`power`]).
+    /// Where the device is in its power and source cycles, and the mode-switch claim (`power`).
     pub const fn power(&self) -> &PowerState {
         &self.power
     }
@@ -201,7 +201,7 @@ impl DeviceState {
     }
 
     /// Whether the device is in D0 (between `d0_entry` and `d0_exit`).
-    pub fn in_d0(&self) -> bool {
+    pub(crate) fn in_d0(&self) -> bool {
         self.power.load().in_d0()
     }
 
@@ -224,17 +224,17 @@ impl DeviceState {
     }
 
     /// Cached QPC frequency in ticks per second.
-    pub fn qpc_frequency(&self) -> i64 {
+    pub(crate) fn qpc_frequency(&self) -> i64 {
         self.scan_clock.frequency()
     }
 
     /// Caches the QPC frequency and starts a new input-reporting session.
-    pub fn set_qpc_frequency(&self, value: i64) {
+    pub(crate) fn set_qpc_frequency(&self, value: i64) {
         self.scan_clock.restart(value);
     }
 
     /// `PtpInputOn` and the selective-reporting switches that `SET_FEATURE` writes
-    /// ([`crate::bluetooth::decode_set_feature`]); `PrepareHardware` resets them.
+    /// ([`amtptp_core::hid::feature::decode_set_feature`]); `PrepareHardware` resets them.
     pub const fn reporting(&self) -> &ReportingState {
         &self.reporting
     }

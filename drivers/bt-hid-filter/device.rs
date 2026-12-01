@@ -27,17 +27,18 @@ use amtptp_usb_bt::bluetooth::io::{
 };
 
 use tracelogging as tlg;
+use wdf_support::device::{TimerLevel, create_lookaside, create_one_shot_timer};
 use wdf_support::handle::WdfHandle;
 use wdf_support::hid as wdf_hid;
 use wdf_support::init::{
     object_attributes_init, object_attributes_init_context_type, pnppower_event_callbacks_init,
-    timer_config_init, workitem_config_init,
+    workitem_config_init,
 };
-use wdf_support::ntstatus::NT_SUCCESS;
+use wdf_support::ntstatus::{NT_SUCCESS, STATUS_SUCCESS};
 use wdk_sys::{
-    _POOL_TYPE, _WDF_EXECUTION_LEVEL, BOOLEAN, NTSTATUS, PWDFDEVICE_INIT, WDF_NO_OBJECT_ATTRIBUTES,
-    WDF_POWER_DEVICE_STATE, WDFCMRESLIST, WDFDEVICE, WDFDRIVER, WDFLOOKASIDE, WDFQUEUE, WDFTIMER,
-    WDFWORKITEM, call_unsafe_wdf_function_binding,
+    BOOLEAN, NTSTATUS, PWDFDEVICE_INIT, WDF_NO_OBJECT_ATTRIBUTES, WDF_POWER_DEVICE_STATE,
+    WDFCMRESLIST, WDFDEVICE, WDFDRIVER, WDFQUEUE, WDFTIMER, WDFWORKITEM,
+    call_unsafe_wdf_function_binding,
 };
 
 use crate::context::{
@@ -210,62 +211,45 @@ impl DeviceAdd for AddDevice {
             return STATUS_INVALID_DEVICE_STATE;
         };
         // C passes WDF_NO_OBJECT_ATTRIBUTES, which parents the list to the WDFDRIVER and leaks one
-        // list per AddDevice (HF-B15). P2: parent it to the device.
-        let mut attributes = object_attributes_init();
-        attributes.ParentObject = self.device.cast();
-        let mut lookaside: WDFLOOKASIDE = null_mut();
-        // SAFETY: `attributes` initialized (parent = live device); 1024-byte NonPagedPoolNx
-        // buffers tagged 'LTPA'; no memory attributes, as in C; `lookaside` is a valid out pointer.
-        let status = unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfLookasideListCreate,
-                &raw mut attributes,
-                REPORT_BUFFER_SIZE,
-                _POOL_TYPE::NonPagedPoolNx,
-                WDF_NO_OBJECT_ATTRIBUTES,
-                READ_BUFFER_POOL_TAG,
-                &raw mut lookaside
-            )
+        // list per AddDevice (HF-B15). P2: parent it to the device. 1024-byte NonPagedPoolNx buffers
+        // tagged 'LTPA'; no memory attributes, as in C.
+        // SAFETY: the live device, at PASSIVE_LEVEL (DeviceAdd).
+        let lookaside = match unsafe {
+            create_lookaside(self.device, REPORT_BUFFER_SIZE, READ_BUFFER_POOL_TAG)
+        } {
+            Ok(lookaside) => lookaside,
+            Err(status) => {
+                Self::trace_failure("WdfLookasideListCreate", status);
+                return status;
+            }
         };
-        if !NT_SUCCESS(status) {
-            Self::trace_failure("WdfLookasideListCreate", status);
-            return status;
-        }
         ctx.set_hid_read_buffer_lookaside(lookaside);
-        status
+        STATUS_SUCCESS
     }
 
     fn create_recovery_timer(&mut self) -> NtStatus {
         let Some(ctx) = self.context() else {
             return STATUS_INVALID_DEVICE_STATE;
         };
-        let mut config = timer_config_init(Some(evt_recovery_timer));
-        config.Period = RECOVERY_TIMER_PERIOD;
-        // C: TRUE. With the inherited sync scope None it has no effect, but with the device's
-        // inherited Dispatch execution level it may make a passive timer fail to create
-        // (STATUS_WDF_INCOMPATIBLE_EXECUTION_LEVEL). HF-B16.
-        config.AutomaticSerialization = boolean(RECOVERY_TIMER_AUTOMATIC_SERIALIZATION);
-        let mut attributes = object_attributes_init();
-        attributes.ParentObject = self.device.cast();
-        // A passive-level timer: its callback runs the synchronous mode switch.
-        attributes.ExecutionLevel = _WDF_EXECUTION_LEVEL::WdfExecutionLevelPassive;
-        let mut timer: WDFTIMER = null_mut();
-        // SAFETY: `config` and `attributes` initialized (one-shot, parent = live device);
-        // `timer` is a valid out pointer.
-        let status = unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfTimerCreate,
-                &raw mut config,
-                &raw mut attributes,
-                &raw mut timer
-            )
+        // A one-shot passive-level timer (its callback runs the synchronous mode switch), parent =
+        // the device. C sets AutomaticSerialization TRUE: with the inherited sync scope None it has no
+        // effect, but with the device's inherited Dispatch execution level it may make a passive
+        // timer fail to create (STATUS_WDF_INCOMPATIBLE_EXECUTION_LEVEL). HF-B16.
+        const {
+            assert!(RECOVERY_TIMER_PERIOD == 0 && !RECOVERY_TIMER_AUTOMATIC_SERIALIZATION);
         };
-        if !NT_SUCCESS(status) {
-            Self::trace_failure("WdfTimerCreate", status);
-            return status;
-        }
+        // SAFETY: the live device, at PASSIVE_LEVEL (DeviceAdd).
+        let timer = match unsafe {
+            create_one_shot_timer(self.device, Some(evt_recovery_timer), TimerLevel::Passive)
+        } {
+            Ok(timer) => timer,
+            Err(status) => {
+                Self::trace_failure("WdfTimerCreate", status);
+                return status;
+            }
+        };
         ctx.set_recovery_timer(timer);
-        status
+        STATUS_SUCCESS
     }
 
     fn create_recovery_work_item(&mut self) -> NtStatus {

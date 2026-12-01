@@ -9,18 +9,15 @@ use amtptp_core::spi::session::SpiSession;
 use amtptp_core::spi::wire::{LOWER_READ_BUFFER_LEN, NO_IO_TARGET_STATUS, POOL_TAG};
 use tracelogging as tlg;
 use wdf_support::declare_context_type;
+use wdf_support::device::{TimerLevel, create_lookaside, create_one_shot_timer};
 use wdf_support::handle::WdfHandle;
-use wdf_support::init::{
-    object_attributes_init, object_attributes_init_context_type, pnppower_event_callbacks_init,
-    timer_config_init,
-};
+use wdf_support::init::{object_attributes_init_context_type, pnppower_event_callbacks_init};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::pipeline::{LowerReadContext, LowerReadType, RequestHandle};
 use wdf_support::sync::SpinLocked;
 use wdk_sys::{
-    _POOL_TYPE, _WDF_EXECUTION_LEVEL, NTSTATUS, PWDFDEVICE_INIT, WDF_NO_OBJECT_ATTRIBUTES,
-    WDFDEVICE, WDFDEVICE__, WDFIOTARGET__, WDFLOOKASIDE, WDFLOOKASIDE__, WDFQUEUE, WDFQUEUE__,
-    WDFREQUEST__, WDFTIMER, WDFTIMER__, call_unsafe_wdf_function_binding,
+    NTSTATUS, PWDFDEVICE_INIT, WDFDEVICE, WDFDEVICE__, WDFIOTARGET__, WDFLOOKASIDE__, WDFQUEUE,
+    WDFQUEUE__, WDFREQUEST__, WDFTIMER__, call_unsafe_wdf_function_binding,
 };
 
 use crate::{PROVIDER, keyword, queue};
@@ -212,70 +209,53 @@ unsafe fn initialize_device(device: WDFDEVICE, context: *mut DeviceContext) -> N
 
     // Lookaside list: REPORT_BUFFER_SIZE (1024) bytes, NonPagedPoolNx, tag 'LTPA'. Parent = the device
     // (C: WDF_NO_OBJECT_ATTRIBUTES, i.e. the driver; SPI-B21). Memory objects: no attributes, as in C.
-    let mut lookaside_attributes = object_attributes_init();
-    lookaside_attributes.ParentObject = device.cast();
-    // SAFETY: valid device; the attributes are initialized; the out-parameter
-    // is the context field (C passes &pDeviceContext->HidReadBufferLookaside),
-    // writable per the function contract.
-    let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfLookasideListCreate,
-            &raw mut lookaside_attributes,
-            LOWER_READ_BUFFER_LEN,
-            _POOL_TYPE::NonPagedPoolNx,
-            WDF_NO_OBJECT_ATTRIBUTES,
-            POOL_TAG,
-            (&raw mut (*context).hid_read_buffer_lookaside).cast::<WDFLOOKASIDE>()
-        )
+    // SAFETY: the live device, at PASSIVE_LEVEL.
+    let lookaside = match unsafe { create_lookaside(device, LOWER_READ_BUFFER_LEN, POOL_TAG) } {
+        Ok(lookaside) => lookaside,
+        Err(status) => {
+            trace_create_device_failure(b"WdfLookasideListCreate", status);
+            return status;
+        }
     };
-    if !NT_SUCCESS(status) {
-        trace_create_device_failure(b"WdfLookasideListCreate", status);
-        return status;
-    }
+    // SAFETY: the context is not reachable by any callback yet, so its handle fields can be
+    // written through the raw pointer (also below).
+    unsafe { (*context).hid_read_buffer_lookaside = WdfHandle::new(lookaside) };
 
-    // Power-on recovery timer: one-shot (Period 0), passive-level callback, parent = the device.
-    let mut timer_config = timer_config_init(Some(power_recovery_timer_callback));
-    timer_config.Period = RECOVERY_TIMER_PERIOD;
-    // C sets TRUE; FALSE is behaviorally identical here (device synchronization scope None) and avoids
-    // the documented-invalid passive-timer/dispatch-device combination (spec §2.4).
-    timer_config.AutomaticSerialization = 0;
-    let mut timer_attributes = object_attributes_init();
-    timer_attributes.ParentObject = device.cast();
-    timer_attributes.ExecutionLevel = _WDF_EXECUTION_LEVEL::WdfExecutionLevelPassive;
-    // SAFETY: initialized config and attributes; the out-parameter is the
-    // context field, writable per the function contract.
-    let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfTimerCreate,
-            &raw mut timer_config,
-            &raw mut timer_attributes,
-            (&raw mut (*context).power_on_recovery_timer).cast::<WDFTIMER>()
+    // The power-on recovery timer and the read-retry timer: one-shot, passive-level callbacks (they
+    // send the synchronous mode switch), parent = the device. C sets AutomaticSerialization TRUE;
+    // `create_one_shot_timer` leaves it FALSE, which is the same with the device's synchronization
+    // scope None and avoids the invalid passive-timer/dispatch-device combination (spec §2.4).
+    const { assert!(RECOVERY_TIMER_PERIOD == 0) };
+    // SAFETY: the live device, at PASSIVE_LEVEL.
+    let recovery = unsafe {
+        create_one_shot_timer(
+            device,
+            Some(power_recovery_timer_callback),
+            TimerLevel::Passive,
         )
     };
-    if !NT_SUCCESS(status) {
-        trace_create_device_failure(b"WdfTimerCreate", status);
-        return status;
-    }
-
-    let mut retry_config = timer_config_init(Some(read_retry_timer_callback));
-    retry_config.Period = RECOVERY_TIMER_PERIOD;
-    retry_config.AutomaticSerialization = 0;
-    let mut retry_attributes = object_attributes_init();
-    retry_attributes.ParentObject = device.cast();
-    retry_attributes.ExecutionLevel = _WDF_EXECUTION_LEVEL::WdfExecutionLevelPassive;
-    // SAFETY: initialized config/attributes; writable context field before publication.
-    let status = unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfTimerCreate,
-            &raw mut retry_config,
-            &raw mut retry_attributes,
-            (&raw mut (*context).read_retry_timer).cast::<WDFTIMER>()
-        )
+    let recovery = match recovery {
+        Ok(timer) => timer,
+        Err(status) => {
+            trace_create_device_failure(b"WdfTimerCreate", status);
+            return status;
+        }
     };
-    if !NT_SUCCESS(status) {
-        trace_create_device_failure(b"WdfTimerCreate(ReadRetry)", status);
-        return status;
-    }
+    // SAFETY: as for the lookaside list.
+    unsafe { (*context).power_on_recovery_timer = WdfHandle::new(recovery) };
+    // SAFETY: the live device, at PASSIVE_LEVEL.
+    let retry = unsafe {
+        create_one_shot_timer(device, Some(read_retry_timer_callback), TimerLevel::Passive)
+    };
+    let retry = match retry {
+        Ok(timer) => timer,
+        Err(status) => {
+            trace_create_device_failure(b"WdfTimerCreate(ReadRetry)", status);
+            return status;
+        }
+    };
+    // SAFETY: as for the lookaside list.
+    unsafe { (*context).read_retry_timer = WdfHandle::new(retry) };
 
     // The pipeline lock (parent = the device). Not in C: see `DeviceContext::pipeline`.
     // SAFETY: PASSIVE_LEVEL; the context is not reachable by any callback yet, and the device outlives

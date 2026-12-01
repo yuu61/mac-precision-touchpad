@@ -2,7 +2,6 @@
 //! codes, the config table, PID → row selection and the descriptor/attribute IOCTLs.
 
 use super::common;
-use amtptp_usb_bt::usb::config::Firmware;
 use amtptp_usb_bt::usb::wellspring::wellspring_read_setup;
 
 use amtptp_core::hid::feature::{
@@ -12,15 +11,15 @@ use amtptp_core::hid::feature::{
 use amtptp_core::hid::hidport::HID_DESCRIPTOR_LEN;
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::hid::hidport::HID_XFER_PACKET_LEN;
-use amtptp_core::hid::input::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
 use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_usb_bt::ptp::report::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
 use amtptp_usb_bt::usb::config::{CONFIG_TABLE, UsbModel, config_for_pid, reader_transfer_length};
 use amtptp_usb_bt::usb::hid::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl,
 };
 use amtptp_usb_bt::wellspring::input::TRACKPAD_FINGER_LEN;
 use common::{
-    C_REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_DELTA, Record, Tally, hex, load, num,
+    C_REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_DELTA, Record, Tally, hex, in_c_table, load, num,
     replay_descriptor_ioctl, to_legacy_c_u32,
 };
 
@@ -186,7 +185,7 @@ fn descriptors_fixture() {
             "config_select" => {
                 let pid = num(r.req("pid")) as u16;
                 let row = config_for_pid(pid);
-                if row.firmware == Firmware::Legacy {
+                if !in_c_table(row) {
                     assert!(row.matches(pid));
                     tally.add("config_select");
                     continue;

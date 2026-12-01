@@ -42,9 +42,8 @@ use amtptp_usb_bt::bluetooth::io::{source_closed, source_opened, source_reopened
 
 use identify::{read_strings, same_trackpad};
 use tracelogging as tlg;
-use wdf_support::init::{
-    object_attributes_init, timer_config_init, wdf_size, workitem_config_init,
-};
+use wdf_support::device::{TimerLevel, create_one_shot_timer};
+use wdf_support::init::{object_attributes_init, wdf_size, workitem_config_init};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_SUCCESS};
 use wdk_sys::ntddk::{IoRegisterPlugPlayNotification, IoUnregisterPlugPlayNotificationEx};
 use wdk_sys::{
@@ -140,26 +139,17 @@ pub(crate) unsafe fn start(device: WDFDEVICE, ctx: &DeviceContext) -> NTSTATUS {
         ctx.set_source_work_item(work_item);
     }
     if ctx.source_retry_timer().is_null() {
-        // A one-shot timer at DISPATCH_LEVEL: its callback only queues the work item.
-        let mut config = timer_config_init(Some(evt_source_retry));
-        config.AutomaticSerialization = 0;
-        let mut attributes = object_attributes_init();
-        attributes.ParentObject = device.cast();
-        let mut timer: WDFTIMER = null_mut();
-        // SAFETY: initialized config and attributes (one-shot, parent = the live device); valid out
-        // pointer.
-        let status = unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfTimerCreate,
-                &raw mut config,
-                &raw mut attributes,
-                &raw mut timer
-            )
+        // A one-shot timer at the device's DISPATCH_LEVEL: its callback only queues the work item.
+        // SAFETY: the live device, at PASSIVE_LEVEL (the caller's contract).
+        let timer = match unsafe {
+            create_one_shot_timer(device, Some(evt_source_retry), TimerLevel::Device)
+        } {
+            Ok(timer) => timer,
+            Err(status) => {
+                trace_failure("WdfTimerCreate(source)", status);
+                return status;
+            }
         };
-        if !NT_SUCCESS(status) {
-            trace_failure("WdfTimerCreate(source)", status);
-            return status;
-        }
         ctx.set_source_retry_timer(timer);
     }
     if !ctx.notification_entry().is_null() {

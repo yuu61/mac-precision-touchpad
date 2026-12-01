@@ -34,7 +34,7 @@
 //!
 //! # How the driver uses this
 //!
-//! The device context holds a [`device::SharedDeviceConfig`] (per-field atomics; written only in
+//! The device context holds a [`device::SharedDeviceConfig`] (two atomic words; written only in
 //! `PrepareHardware`, which runs again on every restart while reads may still complete, so readers take a
 //! [`device::SharedDeviceConfig::load`] snapshot), a [`runtime::DeviceRuntime`] (atomics; shared by every
 //! callback) and a [`crate::io::pipeline::ReadPipeline`] with a [`session::SpiSession`] behind a

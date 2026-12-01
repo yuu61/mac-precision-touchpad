@@ -50,12 +50,12 @@ pub fn self_managed_io_suspend<Io: SpiIo>(io: &mut Io) -> Suspended {
 /// What [`d0_exit`] did. The callback returns `STATUS_SUCCESS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct D0Exited {
-    /// Parked upper reads completed with [`D0_EXIT_DRAIN_STATUS`].
+    /// Parked upper reads completed with `D0_EXIT_DRAIN_STATUS`.
     pub drained: usize,
 }
 
 /// `D0Exit`: suspends whatever [`self_managed_io_suspend`] left, completes every parked upper read
-/// with [`D0_EXIT_DRAIN_STATUS`], and switches the trackpad back to mouse mode. The switch is best
+/// with `D0_EXIT_DRAIN_STATUS`, and switches the trackpad back to mouse mode. The switch is best
 /// effort: on a surprise removal it fails, and its status is ignored.
 pub fn d0_exit<Io: SpiIo>(io: &mut Io) -> D0Exited {
     let _cancelled = pipeline::cancel_in_flight_reads(io, |pipeline| {

@@ -1,8 +1,8 @@
 //! Lower-read classification and conversion of decoded input to a 50-byte PTP report.
 
+use crate::ptp::report::{PTP_REPORT_LEN, PtpReport};
 use amtptp_core::domain::{Contact, ContactMatching, ContactTracker};
 use amtptp_core::domain::{Reporting, report_input};
-use amtptp_core::hid::input::{PTP_REPORT_LEN, PtpReport};
 use amtptp_core::hid::status::{NtStatus, nt_success};
 
 use crate::bluetooth::bth::MULTITOUCH_REPORT_ID;

@@ -9,7 +9,7 @@ use crate::hid::status::is_device_gone;
 use crate::hid::status::{NtStatus, nt_success};
 use crate::io::read_tracker::{ReadTicket, ReadTracker, SuspendedReads};
 
-/// `PTP_AAPL_DEVICE_POWER_STATUS` (Device.h:46-50): the C name of each [`Phase`], for the fixtures
+/// `PTP_AAPL_DEVICE_POWER_STATUS` (Device.h:46-50): the C name of each `Phase`, for the fixtures
 /// and the traces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -37,7 +37,7 @@ pub const MAX_READ_RETRIES: u32 = 6;
 
 /// The power state of the device, and the budget that belongs to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
+pub(crate) enum Phase {
     /// Created, or suspended. No lower read is sent.
     D3,
     /// In D0, waiting for the multitouch mode switch. Upper reads are parked without lower reads.
@@ -83,7 +83,7 @@ pub enum RecoveryAction {
 
 /// How a lower read failed ([`SpiSession::read_failed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadFailure {
+pub(crate) enum ReadFailure {
     /// The read could not be issued (a framework call failed).
     Issue,
     /// The lower driver completed it with this status.
@@ -93,7 +93,7 @@ pub enum ReadFailure {
 /// What follows a lower read that could not be issued or that the lower driver failed
 /// ([`SpiSession::read_failed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReplenishAction {
+pub(crate) enum ReplenishAction {
     /// The device is not configured: nothing.
     None,
     /// The read-retry timer of this power cycle is started and has not run yet: the failure is part
@@ -105,7 +105,7 @@ pub enum ReplenishAction {
     FailDevice,
 }
 
-/// Why [`SpiSession::admit`] refused a lower read.
+/// Why `SpiSession::admit` refused a lower read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimRefused {
     /// The device is not configured.
@@ -153,7 +153,8 @@ impl SpiSession {
 
     /// The current phase.
     #[must_use]
-    pub const fn phase(&self) -> Phase {
+    #[cfg(test)]
+    pub(crate) const fn phase(&self) -> Phase {
         self.phase
     }
 
@@ -263,7 +264,7 @@ impl SpiSession {
     ///
     /// # Errors
     /// [`ClaimRefused`] when the device is not configured or every slot is taken.
-    pub fn admit<R: Copy, const N: usize>(
+    pub(crate) fn admit<R: Copy, const N: usize>(
         &self,
         reads: &mut ReadTracker<R, N>,
         read: R,
@@ -275,7 +276,7 @@ impl SpiSession {
     }
 
     /// A lower read succeeded: the read-retry budget is full again.
-    pub const fn read_succeeded(&mut self) {
+    pub(crate) const fn read_succeeded(&mut self) {
         if let Phase::Configured { read_failures } = &mut self.phase {
             *read_failures = 0;
         }
@@ -291,7 +292,7 @@ impl SpiSession {
     /// A failure that says the device is gone ([`is_device_gone`]) spends nothing. The reads are
     /// still retried, at the longest delay, because nothing else would give the parked upper reads
     /// new lower reads if the device stayed; a removal stops the timer.
-    pub fn read_failed<R, const N: usize>(
+    pub(crate) fn read_failed<R, const N: usize>(
         &mut self,
         reads: &ReadTracker<R, N>,
         failure: ReadFailure,
@@ -320,13 +321,13 @@ impl SpiSession {
     /// The read-retry timer fired: whether it was started in the current epoch, while the device
     /// is configured.
     #[must_use]
-    pub fn read_retry_due<R, const N: usize>(&mut self, reads: &ReadTracker<R, N>) -> bool {
+    pub(crate) fn read_retry_due<R, const N: usize>(&mut self, reads: &ReadTracker<R, N>) -> bool {
         self.read_retry_timer.take() == Some(reads.epoch()) && self.is_configured()
     }
 
     /// `SelfManagedIoSuspend` / `D0Exit`: the device is in D3 and a new epoch starts. Returns the
     /// sent reads to cancel.
-    pub fn suspend<R: Copy, const N: usize>(
+    pub(crate) fn suspend<R: Copy, const N: usize>(
         &mut self,
         reads: &mut ReadTracker<R, N>,
     ) -> SuspendedReads<R, N> {

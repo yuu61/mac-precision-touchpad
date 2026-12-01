@@ -14,12 +14,13 @@ use amtptp_usb_bt::usb::reader::{
     ModeRetried, Packet, ReaderIo, interrupt_packet, mode_retry_timer,
 };
 use tracelogging as tlg;
+use wdf_support::device::fail_and_restart;
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::pipeline::{self, LockedQueue, RequestHandle};
 use wdf_support::time;
 use wdk_sys::{
-    _WDF_DEVICE_FAILED_ACTION, BOOLEAN, NTSTATUS, USBD_STATUS, WDFCONTEXT, WDFMEMORY, WDFTIMER,
-    WDFUSBPIPE, call_unsafe_wdf_function_binding,
+    BOOLEAN, NTSTATUS, USBD_STATUS, WDFCONTEXT, WDFMEMORY, WDFTIMER, WDFUSBPIPE,
+    call_unsafe_wdf_function_binding,
 };
 
 use crate::PROVIDER;
@@ -137,13 +138,7 @@ impl ReaderIo for ReaderCalls<'_> {
             u32("ModeRecoveries", &self.context.state.mode_recoveries())
         );
         // SAFETY: the parent device of this context is live; IRQL <= DISPATCH_LEVEL.
-        unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfDeviceSetFailed,
-                self.context.device(),
-                _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
-            );
-        }
+        unsafe { fail_and_restart(self.context.device()) };
     }
 }
 
@@ -311,14 +306,8 @@ pub(crate) unsafe extern "C" fn evt_usb_interrupt_readers_failed(
                 keyword(KW_INPUT),
                 win_ntstatus("Status", &status)
             );
-            // SAFETY: `device` is live and `WdfDeviceSetFailed` is callable at <= `DISPATCH_LEVEL`.
-            unsafe {
-                call_unsafe_wdf_function_binding!(
-                    WdfDeviceSetFailed,
-                    device,
-                    _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
-                );
-            }
+            // SAFETY: `device` is live; IRQL <= `DISPATCH_LEVEL`.
+            unsafe { fail_and_restart(device) };
             BOOLEAN::from(false)
         }
     }
@@ -351,14 +340,8 @@ pub(crate) unsafe extern "C" fn evt_reader_watchdog(timer: WDFTIMER) {
         keyword(KW_INPUT),
         u32("ReaderFailures", &failures)
     );
-    // SAFETY: `device` is live and `WdfDeviceSetFailed` is callable at <= `DISPATCH_LEVEL`.
-    unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfDeviceSetFailed,
-            device.cast(),
-            _WDF_DEVICE_FAILED_ACTION::WdfDeviceFailedAttemptRestart
-        );
-    }
+    // SAFETY: `device` is live; IRQL <= `DISPATCH_LEVEL`.
+    unsafe { fail_and_restart(device.cast()) };
 }
 
 /// The mode-retry timer (not in C, KM-X9), `MODE_RETRY_DUE_TIME` after a switch to raw frames
