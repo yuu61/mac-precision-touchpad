@@ -3,7 +3,8 @@
 mod driver_list;
 mod version;
 
-fn main() -> Result<(), Box<dyn core::error::Error>> {
+/// Also the first step of the Bluetooth lower filter's own build script, which includes this file.
+pub(crate) fn main() -> Result<(), Box<dyn core::error::Error>> {
     let package = env!("CARGO_PKG_NAME");
     let driver = driver_list::DRIVERS
         .iter()
