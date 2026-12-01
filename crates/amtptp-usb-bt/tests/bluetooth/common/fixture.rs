@@ -2,7 +2,8 @@
 
 use core::fmt::Write as _;
 
-use amtptp_usb_bt::bluetooth::{DeviceSnapshot, NtStatus};
+use amtptp_core::hid::status::NtStatus;
+use amtptp_usb_bt::bluetooth::DeviceSnapshot;
 
 /// One fixture record: the `key=value` tokens in file order.
 #[derive(Debug, Clone)]

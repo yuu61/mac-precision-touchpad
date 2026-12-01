@@ -18,12 +18,13 @@ use super::model::{
 };
 
 use amtptp_core::hid::ioctl::IOCTL_HID_READ_REPORT;
-use amtptp_core::hid::read_tracker::ReadTicket;
+use amtptp_core::hid::status::STATUS_CANCELLED;
+use amtptp_core::io::read_tracker::ReadTicket;
+use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::{
     ReadCompletion, d0_entry, d0_exit, dispatch_internal_ioctl, prepare_hardware, recovery_timer,
     recovery_work_item, self_managed_io_init, self_managed_io_restart, source_opened,
 };
-use amtptp_usb_bt::bluetooth::{DeviceState, STATUS_CANCELLED};
 use common::{SEND_FAIL, TRUE_STATUS_FAIL};
 
 /// A Bluetooth Magic Trackpad 2.

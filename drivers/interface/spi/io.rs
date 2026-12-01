@@ -5,10 +5,10 @@
 
 use core::ptr::null_mut;
 
-use amtptp_core::hid::pipeline::{
+use amtptp_core::io::pipeline::{
     Clock, CompletedRead, Delivery, DeliveryStep, Issued, LowerReads, UpperReads,
 };
-use amtptp_core::hid::read_tracker::ReadTicket;
+use amtptp_core::io::read_tracker::ReadTicket;
 use amtptp_core::spi::io::{Escalation, ReadCompletion, SpiIo, lower_read_completed};
 use amtptp_core::spi::session::{ClaimRefused, SpiSession};
 use amtptp_core::spi::wire::{

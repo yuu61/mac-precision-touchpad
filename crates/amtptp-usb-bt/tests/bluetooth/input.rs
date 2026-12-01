@@ -22,10 +22,11 @@
 use super::common;
 
 use super::model::{complete_read, completed, device, read_buffer, upper};
-use amtptp_core::hid::pipeline::Issued;
+use amtptp_core::hid::status::STATUS_SUCCESS;
+use amtptp_core::io::pipeline::Issued;
 use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
 use amtptp_usb_bt::bluetooth::io::{LowerRead, issue_lower_read};
-use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, STATUS_SUCCESS};
+use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE};
 use common::*;
 
 use amtptp_core::hid::common::MAX_FINGERS;

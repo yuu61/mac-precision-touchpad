@@ -14,6 +14,8 @@
 
 use core::ptr::{null, null_mut};
 
+use amtptp_core::hid::status::{NtStatus, STATUS_INVALID_DEVICE_STATE};
+use amtptp_usb_bt::bluetooth::REPORT_BUFFER_SIZE;
 use amtptp_usb_bt::bluetooth::config::{
     READ_BUFFER_LOOKASIDE_PARENT_IS_DEVICE, READ_BUFFER_POOL_TAG, READ_QUEUE_POWER_MANAGED,
     RECOVERY_TIMER_AUTOMATIC_SERIALIZATION, RECOVERY_TIMER_PERIOD,
@@ -23,7 +25,6 @@ use amtptp_usb_bt::bluetooth::io::{
     DeviceAdd, add_device, d0_entry, d0_exit, prepare_hardware, recovery_timer, recovery_work_item,
     self_managed_io_init, self_managed_io_restart,
 };
-use amtptp_usb_bt::bluetooth::{NtStatus, REPORT_BUFFER_SIZE, STATUS_INVALID_DEVICE_STATE};
 
 use tracelogging as tlg;
 use wdf_support::handle::WdfHandle;

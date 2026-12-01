@@ -2,9 +2,14 @@
 //! updated for Step 2 descriptor cleanup, `ContactTracker` hardware-ID liftoff synthesis, and
 //! `SET_FEATURE 0x04` input-mode gating.
 
-use amtptp_core::application::Reporting;
-use amtptp_core::hid::feature::HQA_REPORT;
+use amtptp_core::domain::{ContactTracker, FeatureChange, Reporting};
+use amtptp_core::hid::feature::{HQA_REPORT, get_feature_report};
+use amtptp_core::hid::hidport::check_xfer_length;
+use amtptp_core::hid::status::{
+    STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+};
 use amtptp_usb_bt::bluetooth::*;
+use amtptp_usb_bt::wellspring::input::mt2_contact as parse_finger;
 
 fn h(s: &str) -> Vec<u8> {
     s.split_whitespace()

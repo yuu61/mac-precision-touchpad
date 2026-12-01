@@ -1,13 +1,15 @@
 //! The framework calls on requests from HIDCLASS that the dispatcher answers itself.
 
+use amtptp_core::domain::FeatureChange;
 use amtptp_core::hid::hidport::{
     HID_STRING_ID_IMANUFACTURER, HID_STRING_ID_IPRODUCT, HID_STRING_ID_ISERIALNUMBER,
 };
-use amtptp_usb_bt::bluetooth::io::UpperRequests;
-use amtptp_usb_bt::bluetooth::{
-    FeatureChange, NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
-    XferPacket, XferPacketMut, decode_set_feature,
+use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
+use amtptp_core::hid::status::{
+    NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
 };
+use amtptp_usb_bt::bluetooth::decode_set_feature;
+use amtptp_usb_bt::bluetooth::io::UpperRequests;
 use tracelogging as tlg;
 use wdf_support::hid as wdf_hid;
 use wdf_support::init::request_parameters_init;

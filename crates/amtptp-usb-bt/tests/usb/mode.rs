@@ -4,14 +4,15 @@
 
 use super::fake::FakeHw;
 use super::model::{Usb, UsbFramework, with_parked_reads};
-use amtptp_usb_bt::usb::feature::{SetFeaturePacket, set_feature};
+use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
+use amtptp_core::hid::status::{Completion, STATUS_SUCCESS};
+use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::mode::{AppliedMode, MAX_MODE_RECOVERIES, ModeState, RecoveryClaim};
 use amtptp_usb_bt::usb::reader::{
     ModeRetried, Packet, interrupt_packet, mode_recovery_work_item, mode_retry_timer,
 };
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::{Completion, STATUS_SUCCESS};
 use amtptp_usb_bt::usb::wellspring::Recovered;
 
 const FAILED: i32 = 0xC000_0001_u32 as i32;

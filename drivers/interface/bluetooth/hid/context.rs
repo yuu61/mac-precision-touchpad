@@ -8,7 +8,7 @@ use core::ffi::c_void;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
-use amtptp_core::hid::pipeline::ReadPipeline;
+use amtptp_core::io::pipeline::ReadPipeline;
 use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::source::SourceLinks;
 

@@ -4,7 +4,8 @@
 #[path = "../support/framework.rs"]
 pub mod framework;
 
-use amtptp_core::hid::pipeline::CompletedRead;
+use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS};
+use amtptp_core::io::pipeline::CompletedRead;
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, SpiTrackpadInfo, lookup_trackpad};
 use amtptp_core::spi::io::{
     Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, read_report,
@@ -12,7 +13,6 @@ use amtptp_core::spi::io::{
 };
 use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::session::{DeviceStatus, SpiSession};
-use amtptp_core::spi::status::{NtStatus, STATUS_SUCCESS};
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
 use framework::{Model, st};
 

@@ -16,14 +16,13 @@ use amtptp_core::hid::descriptor::{
     FINGER_COLLECTION_U32_ID_LEN, FINGER_HEAD_U32_ID_LEN, FINGER_SEPARATOR_LEN, GLOBAL_RESET,
     TOUCHPAD_TLC_HEADER_LEN,
 };
+use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use amtptp_usb_bt::usb::config::config_index_for_pid;
-use amtptp_usb_bt::usb::hid::{
-    self, HID_DESCRIPTOR, HID_DEVICE_ATTRIBUTES_LEN, InternalIoctl, REPORT_DESCRIPTOR_LEN,
-    route_internal_ioctl,
-};
+use amtptp_usb_bt::usb::hid::{self, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
-use amtptp_usb_bt::usb::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 
 use super::fake::FakeHw;
 

@@ -1,22 +1,22 @@
-//! The read pipeline (`amtptp_core::hid::pipeline`) against the recording framework model: the order
+//! The read pipeline (`amtptp_core::io::pipeline`) against the recording framework model: the order
 //! of the framework calls, what is deleted on which path, and what the lock covers.
 
 #[path = "../support/framework.rs"]
 mod framework;
 
-use amtptp_core::application::{Reporting, report_input};
 use amtptp_core::domain::{Contact, ContactMatching, ContactTracker};
-use amtptp_core::hid::delivery::EnqueueOutcome;
-use amtptp_core::hid::pipeline::{
-    Delivered, DeliveryStep, IssueFailure, Issued, LowerReads as _, cancel_in_flight_reads,
-    deliver_to_parked_read, drain_completions, drain_parked_reads, issue_lower_read,
-    park_upper_read, unserved_parked_reads,
-};
-use amtptp_core::hid::read_tracker::{LowerReadOrigin, ReadTicket, ReadTracker};
+use amtptp_core::domain::{Reporting, report_input};
 use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_DEVICE_DATA_ERROR,
     STATUS_INVALID_DEVICE_STATE, STATUS_NO_MORE_ENTRIES, STATUS_UNSUCCESSFUL,
 };
+use amtptp_core::io::delivery::EnqueueOutcome;
+use amtptp_core::io::pipeline::{
+    Delivered, DeliveryStep, IssueFailure, Issued, LowerReads as _, cancel_in_flight_reads,
+    deliver_to_parked_read, drain_completions, drain_parked_reads, issue_lower_read,
+    park_upper_read, unserved_parked_reads,
+};
+use amtptp_core::io::read_tracker::{LowerReadOrigin, ReadTicket, ReadTracker};
 use framework::{Framework, Memory, Model, Read};
 
 type Io = Model<()>;

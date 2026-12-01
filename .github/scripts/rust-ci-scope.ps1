@@ -155,17 +155,17 @@ else {
             continue
         }
         # Transport-specific source changes also reach xtask's INF model table tests.
-        if ($path -like 'crates/amtptp-core/src/interface/spi/*') {
+        if ($path -like 'crates/amtptp-core/src/spi/*') {
             Add-All $hostSet @('amtptp-core', 'xtask')
             [void]$kmSet.Add('amtptp-device-spi-km')
             continue
         }
-        if ($path -like 'crates/amtptp-usb-bt/src/interface/usb/*') {
+        if ($path -like 'crates/amtptp-usb-bt/src/usb/*') {
             Add-All $hostSet @('amtptp-usb-bt', 'xtask')
             [void]$kmSet.Add('amtptp-device-usb-km')
             continue
         }
-        if ($path -like 'crates/amtptp-usb-bt/src/interface/bluetooth/*') {
+        if ($path -like 'crates/amtptp-usb-bt/src/bluetooth/*') {
             Add-All $hostSet @('amtptp-usb-bt', 'xtask')
             Add-All $kmSet @('amtptp-hid-filter', 'amtptp-bth-filter')
             continue

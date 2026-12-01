@@ -11,11 +11,12 @@ use core::mem::size_of;
 use core::ptr::null_mut;
 
 use amtptp_core::hid::ioctl::IOCTL_HID_SET_FEATURE;
-use amtptp_core::hid::pipeline::{Clock, Delivery, LowerReads, ReadPipeline, UpperReads};
-use amtptp_core::hid::read_tracker::ReadTicket;
+use amtptp_core::hid::status::NtStatus;
+use amtptp_core::io::pipeline::{Clock, Delivery, LowerReads, ReadPipeline, UpperReads};
+use amtptp_core::io::read_tracker::ReadTicket;
+use amtptp_usb_bt::bluetooth::ModeSwitch;
 use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
 use amtptp_usb_bt::bluetooth::io::FilterIo;
-use amtptp_usb_bt::bluetooth::{ModeSwitch, NtStatus};
 use tracelogging as tlg;
 use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
 use wdf_support::ntstatus::NT_SUCCESS;

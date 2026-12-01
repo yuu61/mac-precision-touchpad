@@ -4,9 +4,9 @@
 #[path = "../../../amtptp-core/tests/support/framework.rs"]
 pub mod framework;
 
-use amtptp_core::hid::pipeline::park_upper_read;
+use amtptp_core::hid::status::Completion;
+use amtptp_core::io::pipeline::park_upper_read;
 use amtptp_usb_bt::usb::reader::ReaderIo;
-use amtptp_usb_bt::usb::status::Completion;
 use framework::{Model, Upper};
 
 /// What the USB driver adds to the framework model: its mode-recovery work item, its mode-retry

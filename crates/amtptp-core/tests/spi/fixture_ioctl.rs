@@ -3,10 +3,11 @@
 
 use super::common;
 
-use amtptp_core::spi::ioctl::{InternalIoctl, NOT_SUPPORTED_STATUS, classify_internal_ioctl};
-use amtptp_core::spi::runtime::ReadTracker;
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
+use amtptp_core::io::read_tracker::ReadTracker;
+use amtptp_core::spi::ioctl::{NOT_SUPPORTED_STATUS, classify_internal_ioctl};
 use amtptp_core::spi::session::{DeviceStatus, SpiSession};
-use amtptp_core::spi::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
 use common::{Record, Tally, load, wdf_failures};
 
 const UNSUPPORTED: &str = "driver: NotSupported -> c00000bb";

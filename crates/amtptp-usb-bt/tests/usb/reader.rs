@@ -3,15 +3,15 @@
 
 use super::fake::FakeHw;
 use super::model::{Usb, completion, with_parked_reads};
-use amtptp_core::hid::pipeline::{DeliveryStep, UpperReads as _, drain_completions};
+use amtptp_core::hid::status::{
+    Completion, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_SUCCESS,
+};
+use amtptp_core::io::pipeline::{DeliveryStep, UpperReads as _, drain_completions};
 use amtptp_usb_bt::usb::lifecycle::{self, ReaderFailureAction};
 use amtptp_usb_bt::usb::reader::{
     Packet, interrupt_packet, mode_recovery_work_item, reader_stopped,
 };
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::{
-    Completion, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_SUCCESS,
-};
 
 /// A T2 trackpad (0x027a) in D0 with wellspring mode on.
 fn started() -> (DeviceState, FakeHw) {

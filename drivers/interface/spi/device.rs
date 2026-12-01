@@ -2,7 +2,7 @@
 
 use core::ptr::null_mut;
 
-use amtptp_core::hid::pipeline::ReadPipeline;
+use amtptp_core::io::pipeline::ReadPipeline;
 use amtptp_core::spi::device::SharedDeviceConfig;
 use amtptp_core::spi::runtime::{DeviceRuntime, RECOVERY_TIMER_PERIOD};
 use amtptp_core::spi::session::SpiSession;

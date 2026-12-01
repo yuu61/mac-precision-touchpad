@@ -14,7 +14,7 @@
 //!   forwarded or explicitly released exactly once.
 //! - [`sync`]: [`sync::SpinLocked`], a value guarded by a `WDFSPINLOCK`, and [`sync::WaitLock`], a
 //!   `WDFWAITLOCK` for `PASSIVE_LEVEL` sequences.
-//! - [`pipeline`]: the framework calls of the read pipeline (`amtptp_core::hid::pipeline`): parked
+//! - [`pipeline`]: the framework calls of the read pipeline (`amtptp_core::io::pipeline`): parked
 //!   upper reads, driver-created lower reads and their completion routine.
 //! - [`hid`]: HID minidriver helpers: output buffers, the `HID_XFER_PACKET` of a feature request
 //!   (`Irp->UserBuffer`), and the default and read queue setup.

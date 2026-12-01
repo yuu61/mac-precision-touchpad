@@ -2,8 +2,9 @@
 
 use core::ptr::null_mut;
 
+use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::spi::io::{ReadReport, read_report};
-use amtptp_core::spi::ioctl::{InternalIoctl, NOT_SUPPORTED_STATUS, classify_internal_ioctl};
+use amtptp_core::spi::ioctl::{NOT_SUPPORTED_STATUS, classify_internal_ioctl};
 use tracelogging as tlg;
 use wdf_support::handle::WdfHandle;
 use wdf_support::hid as wdf_hid;

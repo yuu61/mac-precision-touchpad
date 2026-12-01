@@ -7,7 +7,7 @@
 use core::slice;
 use core::sync::atomic::Ordering;
 
-use amtptp_core::hid::pipeline::{Clock, Delivery, DeliveryStep, UpperReads};
+use amtptp_core::io::pipeline::{Clock, Delivery, DeliveryStep, UpperReads};
 use amtptp_usb_bt::usb::lifecycle::{self, ReaderFailureAction};
 use amtptp_usb_bt::usb::mode::RecoveryClaim;
 use amtptp_usb_bt::usb::reader::{

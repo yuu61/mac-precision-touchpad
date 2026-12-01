@@ -16,11 +16,11 @@
 //! | `DeviceDescriptor`, `UsbDeviceTraits`, `DeviceInfo`, `IsWellspringModeOn`, `PtpReportTouch`, `PtpReportButton`, `LastReportTime` | [`DeviceContext::state`] |
 //! | `PtpInputOn` | dropped (never read or written) |
 
-use amtptp_usb_bt::usb::wellspring::WELLSPRING_DATA_LEN;
+use amtptp_usb_bt::wellspring::usb::MODE_SWITCH_TRANSFER_LEN as WELLSPRING_DATA_LEN;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use amtptp_core::hid::pipeline::Delivery;
+use amtptp_core::io::pipeline::Delivery;
 use amtptp_usb_bt::usb::state::DeviceState;
 use wdf_support::declare_context_type;
 use wdf_support::pipeline::RequestHandle;

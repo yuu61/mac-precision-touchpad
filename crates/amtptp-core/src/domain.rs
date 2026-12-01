@@ -4,11 +4,15 @@
 //! and emits a frame that the caller can encode for its report format.
 
 mod contact_tracker;
+mod input;
+mod reporting;
 
 pub use contact_tracker::{
     ContactMatching, ContactTracker, DEFAULT_MAX_DISTANCE_SQ, DEFAULT_MAX_JUMP_UNITS,
     TrackedContacts,
 };
+pub use input::{InputFrame, Reporting, report_input};
+pub use reporting::{FeatureChange, ReportingState};
 
 /// Maximum number of contacts reported in one frame, including liftoffs.
 pub const MAX_CONTACTS: usize = 5;

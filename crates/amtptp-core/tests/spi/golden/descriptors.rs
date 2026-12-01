@@ -6,6 +6,7 @@ use amtptp_core::hid::descriptor::{
     SPI_CONTACT_ID_MAX_OFFSETS, TOUCHPAD_TLC_HEADER_LEN,
 };
 use amtptp_core::hid::feature::{DEVICE_CAPS_REPORT, HQA_BLOB};
+use amtptp_core::hid::status::STATUS_SUCCESS;
 use amtptp_core::spi::descriptors::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR_F1, REPORT_DESCRIPTOR_F1_TOUCHSCREEN, REPORT_DESCRIPTOR_F2,
     REPORT_DESCRIPTOR_F2_TOUCHSCREEN, REPORT_DESCRIPTOR_F3A, REPORT_DESCRIPTOR_F3A_TOUCHSCREEN,
@@ -15,7 +16,6 @@ use amtptp_core::spi::descriptors::{
 use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, DeviceConfig, Family, ReportType, family_for_product, lookup_trackpad,
 };
-use amtptp_core::spi::status::STATUS_SUCCESS;
 /// Minimal SHA-256 (FIPS 180-4) for checking the spec's descriptor hashes.
 #[path = "../../support/sha256.rs"]
 mod sha256;

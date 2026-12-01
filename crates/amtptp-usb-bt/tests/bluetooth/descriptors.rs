@@ -11,6 +11,7 @@ use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_WRITTEN_LEN;
 use super::model::{completed, device, upper};
 use amtptp_usb_bt::bluetooth as core_;
 use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
+use amtptp_usb_bt::wellspring::input::MT2_FINGER_LEN;
 use common::*;
 
 use amtptp_core::hid::common::{MAX_FINGERS, PTP_COLLECTION_WINDOWS};
@@ -20,7 +21,9 @@ use amtptp_core::hid::descriptor::{
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT_LEN, HQA_BLOB, HQA_REPORT_LEN, INPUT_MODE_REPORT_LEN, SELECTIVE_REPORT_LEN,
 };
-use amtptp_core::hid::hidport::{HID_DEVICE_ATTRIBUTES_LEN, HidDeviceAttributes};
+use amtptp_core::hid::hidport::{
+    HID_DEVICE_ATTRIBUTES_LEN, HID_XFER_PACKET_LEN, HidDeviceAttributes,
+};
 use amtptp_core::hid::input::{PTP_CONTACT_LEN, PTP_REPORT_LEN, PtpContact, PtpReport};
 use amtptp_core::hid::ioctl;
 
@@ -90,7 +93,7 @@ fn port_value(key: &str) -> Option<i128> {
     let v: i128 = match key {
         "sizeof_PTP_REPORT" => PTP_REPORT_LEN as i128,
         "sizeof_PTP_CONTACT" => PTP_CONTACT_LEN as i128,
-        "sizeof_HID_XFER_PACKET" => core_::HID_XFER_PACKET_LEN as i128,
+        "sizeof_HID_XFER_PACKET" => HID_XFER_PACKET_LEN as i128,
         "sizeof_HID_DESCRIPTOR" => core_::HID_DESCRIPTOR.len() as i128,
         "sizeof_HID_DEVICE_ATTRIBUTES" => HID_DEVICE_ATTRIBUTES_LEN as i128,
         "sizeof_report_descriptor" => core_::REPORT_DESCRIPTOR.len() as i128,
@@ -135,7 +138,7 @@ fn port_value(key: &str) -> Option<i128> {
         "off_PTP_CONTACT_ContactID" => find(contact, &[0xBB, 0xAA, 0x99, 0x88])?,
         "off_PTP_CONTACT_X" => find(contact, &[0xDD, 0xCC])?,
         "off_PTP_CONTACT_Y" => find(contact, &[0xF0, 0xEE])?,
-        "sizeof_TRACKPAD_FINGER_TYPE5" => core_::FINGER_RECORD_LEN as i128,
+        "sizeof_TRACKPAD_FINGER_TYPE5" => MT2_FINGER_LEN as i128,
         "sizeof_PTP_DEVICE_CAPS_FEATURE_REPORT" => DEVICE_CAPS_REPORT_LEN as i128,
         "sizeof_PTP_DEVICE_HQA_CERTIFICATION_REPORT" => HQA_REPORT_LEN as i128,
         "sizeof_PTP_DEVICE_INPUT_MODE_REPORT" => INPUT_MODE_REPORT_LEN as i128,

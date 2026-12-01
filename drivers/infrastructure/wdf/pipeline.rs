@@ -1,4 +1,4 @@
-//! The framework calls of the read pipeline (`amtptp_core::hid::pipeline`).
+//! The framework calls of the read pipeline (`amtptp_core::io::pipeline`).
 //!
 //! The pipeline's traits name one framework call per method. This module makes those calls, so a
 //! driver's implementation of the traits only says which of its handles each call uses:
@@ -11,8 +11,8 @@
 use core::ptr::{null, null_mut};
 use core::slice;
 
-use amtptp_core::hid::pipeline::{Clock, LockedIo, LockedReads};
-use amtptp_core::hid::read_tracker::ReadTicket;
+use amtptp_core::io::pipeline::{Clock, LockedIo, LockedReads};
+use amtptp_core::io::read_tracker::ReadTicket;
 use wdk_sys::{
     NTSTATUS, PWDF_REQUEST_COMPLETION_PARAMS, ULONG, ULONG_PTR, WDFCONTEXT, WDFDEVICE, WDFIOTARGET,
     WDFLOOKASIDE, WDFMEMORY, WDFMEMORY__, WDFQUEUE, WDFQUEUE__, WDFREQUEST, WDFREQUEST__,

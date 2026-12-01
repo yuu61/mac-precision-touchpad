@@ -1,6 +1,6 @@
 use amtptp_core::spi::device::{family_for_product, lookup_trackpad};
-use amtptp_usb_bt::bluetooth::HID_PID_MAGIC_TRACKPAD_2;
 use amtptp_usb_bt::usb::config::{FALLBACK_PIDS, config_for_pid};
+use amtptp_usb_bt::wellspring::config::MAGIC_TRACKPAD_2_PID as HID_PID_MAGIC_TRACKPAD_2;
 
 use super::*;
 

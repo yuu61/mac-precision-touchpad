@@ -4,14 +4,15 @@
 
 mod descriptors;
 
-use amtptp_core::application::Reporting;
+use amtptp_core::domain::ContactTracker;
+use amtptp_core::domain::Reporting;
 use amtptp_core::hid::descriptor::SPI_CONTACT_ID_LOGICAL_MAX;
 use amtptp_core::hid::feature::HQA_REPORT;
+use amtptp_core::hid::status::*;
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, lookup_trackpad};
 use amtptp_core::spi::feature::{check_xfer_packet, get_feature, set_feature};
 use amtptp_core::spi::input::{SpiPacket, build_report, lower_read_length};
-use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime};
-use amtptp_core::spi::status::*;
+use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::wire::{POOL_TAG, with_set_state_packet};
 
 fn packet_with_fingers(n: u8, click: u8, fingers: &[(i16, i16, i16, i16, i16)]) -> Vec<u8> {

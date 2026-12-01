@@ -5,11 +5,12 @@ use std::rc::Rc;
 use super::{bluetooth, in_flight, read_report, start};
 use crate::common::FORMAT_FAIL;
 use crate::model::{Bt, count, device, pending_reads};
+use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
+use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::{
     d0_entry, d0_exit, recovery_timer, recovery_work_item, self_managed_io_init,
     self_managed_io_restart, source_closed, source_opened,
 };
-use amtptp_usb_bt::bluetooth::{DeviceState, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 
 fn device_failures(m: &Bt) -> usize {
     count(&m.fw.calls, "WdfDeviceSetFailed")

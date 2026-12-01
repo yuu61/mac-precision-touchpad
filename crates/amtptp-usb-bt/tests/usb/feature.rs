@@ -4,14 +4,18 @@
 use super::common;
 
 use super::fake::{FakeHw, normalize_ops};
-use amtptp_core::application::Reporting;
+use amtptp_core::domain::Reporting;
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_REPORTMODE};
 use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
-use amtptp_usb_bt::usb::feature::{GetFeaturePacket, SetFeaturePacket, get_feature, set_feature};
-use amtptp_usb_bt::usb::hid::{InternalIoctl, route_internal_ioctl};
+use amtptp_core::hid::hidport::{
+    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
+};
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
+use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
+use amtptp_usb_bt::usb::hid::route_internal_ioctl;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::{Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
 use common::{Record, Tally, hex, kv, load, num, status, status_str, to_hex};
 
 /// What one replay produced.

@@ -2,8 +2,8 @@
 
 use crate::model::framework::Faults;
 use crate::model::{Device, PKT1_REPORT};
-use amtptp_core::hid::pipeline::CompletedRead;
 use amtptp_core::hid::status::STATUS_NO_SUCH_DEVICE;
+use amtptp_core::io::pipeline::CompletedRead;
 use amtptp_core::spi::io::{Escalation, ReadCompletion, lower_read_completed, read_retry_timer};
 use amtptp_core::spi::session::{
     DeviceStatus, MAX_READ_RETRIES, MAX_RECOVERY_RETRIES, READ_RETRY_INITIAL_DUE_TIME,

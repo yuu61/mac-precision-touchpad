@@ -14,11 +14,11 @@ use super::common;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA};
 use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
+use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 use amtptp_core::spi::feature::{
     SET_FEATURE_READ_LEN, check_xfer_packet, get_feature, set_feature,
 };
 use amtptp_core::spi::runtime::DeviceRuntime;
-use amtptp_core::spi::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 use common::{Record, Tally, chg, load};
 
 const GET_OK: &str = "GET: bytes written, success";

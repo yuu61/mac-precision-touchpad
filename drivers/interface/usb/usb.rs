@@ -22,14 +22,15 @@
 use core::ptr;
 use core::sync::atomic::Ordering;
 
+use amtptp_core::hid::status::NtStatus;
 use amtptp_usb_bt::usb::lifecycle::{
     ContinuousReaderConfig, UsbHardware, UsbPipeInfo, UsbPipeType,
 };
 use amtptp_usb_bt::usb::mode::MODE_RETRY_DUE_TIME;
 use amtptp_usb_bt::usb::state::UsbDeviceIds;
-use amtptp_usb_bt::usb::status::NtStatus;
-use amtptp_usb_bt::usb::wellspring::{
-    ControlTransfer, ModeRetry, ModeSwitch, UsbSetupPacket, WELLSPRING_DATA_LEN,
+use amtptp_usb_bt::usb::wellspring::{ControlTransfer, ModeRetry, ModeSwitch};
+use amtptp_usb_bt::wellspring::usb::{
+    MODE_SWITCH_TRANSFER_LEN as WELLSPRING_DATA_LEN, UsbSetupPacket,
 };
 use tracelogging as tlg;
 use wdf_support::init::{

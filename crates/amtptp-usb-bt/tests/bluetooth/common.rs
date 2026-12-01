@@ -5,7 +5,7 @@
     reason = "Each integration test target uses a different subset of these helpers"
 )]
 
-use amtptp_usb_bt::bluetooth::NtStatus;
+use amtptp_core::hid::status::NtStatus;
 
 mod calls;
 mod fixture;

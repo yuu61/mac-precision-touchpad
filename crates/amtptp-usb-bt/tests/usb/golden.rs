@@ -8,10 +8,14 @@ use super::common;
 use amtptp_core::hid::feature::HQA_REPORT;
 
 use super::fake::FakeHw;
-use amtptp_core::application::Reporting;
 use amtptp_core::domain::ContactTracker;
+use amtptp_core::domain::Reporting;
+use amtptp_core::hid::hidport::{
+    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
+};
+use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE};
 use amtptp_usb_bt::usb::config::{FALLBACK_CONFIG, config_for_pid};
-use amtptp_usb_bt::usb::feature::{GetFeaturePacket, SetFeaturePacket, get_feature, set_feature};
+use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
 use amtptp_usb_bt::usb::hid::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_T2_13,
     get_device_attributes, get_report_descriptor, get_report_descriptor_for,
@@ -19,7 +23,6 @@ use amtptp_usb_bt::usb::hid::{
 use amtptp_usb_bt::usb::input::{PacketAction, parse_packet, process_packet};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
-use amtptp_usb_bt::usb::status::{Completion, STATUS_INVALID_BUFFER_SIZE};
 use amtptp_usb_bt::usb::wellspring::{
     ControlTransfer as _, set_wellspring_mode, wellspring_read_setup, wellspring_write_setup,
 };

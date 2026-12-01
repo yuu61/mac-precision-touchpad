@@ -3,14 +3,16 @@
 use super::report;
 use crate::common::hex;
 use crate::fake::FakeHw;
-use amtptp_core::application::Reporting;
 use amtptp_core::domain::ContactTracker;
-use amtptp_usb_bt::usb::config::{TrackpadType, config_for_pid};
-use amtptp_usb_bt::usb::feature::{SetFeaturePacket, set_feature};
+use amtptp_core::domain::Reporting;
+use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
+use amtptp_core::hid::status::Completion;
+use amtptp_usb_bt::usb::config::config_for_pid;
+use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::input::{PacketAction, parse_packet};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::Completion;
+use amtptp_usb_bt::wellspring::config::TrackpadType;
 
 /// Original UMDF fixture inputs and reports, with corrected MT2 Y origin from Step 2.
 #[test]

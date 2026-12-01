@@ -10,17 +10,17 @@
 //! while raw mode is requested it queues the mode recovery.
 
 use super::common;
-use amtptp_usb_bt::usb::config::TrackpadType;
+use amtptp_usb_bt::wellspring::config::TrackpadType;
 
 use super::fake::FakeHw;
 use super::model::{completion, with_parked_reads};
-use amtptp_core::application::Reporting;
+use amtptp_core::domain::Reporting;
 use amtptp_core::hid::input::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
+use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use amtptp_usb_bt::usb::config::UsbModel;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::reader::{Packet, interrupt_packet};
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use common::{Record, Tally, hex, kv, load, num, status, to_hex};
 
 /// Fields of a record, with the `kind=defaults` line applied to random records.

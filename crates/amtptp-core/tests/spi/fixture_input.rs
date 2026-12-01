@@ -18,14 +18,16 @@
 
 use super::common;
 
+use amtptp_core::domain::ContactTracker;
 use amtptp_core::hid::input::SPI_PTP_REPORT_SCAN_TIME_OFFSET;
+use amtptp_core::hid::status::{STATUS_BUFFER_TOO_SMALL, STATUS_DEVICE_DATA_ERROR, STATUS_SUCCESS};
+use amtptp_core::io::read_tracker::ReadTracker;
 use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, Family, SpiTrackpadInfo, family_for_product, lookup_trackpad,
 };
 use amtptp_core::spi::input::{MAX_FILLED_CONTACTS, packet_len_for};
-use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime, ReadTracker};
+use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::session::{DeviceStatus, ModeSwitched, SpiSession};
-use amtptp_core::spi::status::{STATUS_BUFFER_TOO_SMALL, STATUS_DEVICE_DATA_ERROR, STATUS_SUCCESS};
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
 use common::{Tally, load, prefill, wdf_failures};
 

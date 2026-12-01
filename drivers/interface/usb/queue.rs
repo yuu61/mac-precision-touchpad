@@ -14,12 +14,17 @@ use core::slice;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
 use amtptp_core::hid::feature::{INPUT_MODE_OFFSET, switches_from_report};
-use amtptp_core::hid::pipeline::park_upper_read;
-use amtptp_usb_bt::usb::feature::{self, GetFeaturePacket, SetFeaturePacket};
-use amtptp_usb_bt::usb::hid::{self, HID_DEVICE_ATTRIBUTES_LEN, InternalIoctl};
+use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
+use amtptp_core::hid::hidport::{
+    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
+};
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::status::{Completion, NtStatus};
+use amtptp_core::io::pipeline::park_upper_read;
+use amtptp_usb_bt::usb::feature;
+use amtptp_usb_bt::usb::hid;
 use amtptp_usb_bt::usb::lifecycle::IoStopAction;
 use amtptp_usb_bt::usb::output::OutputMemory;
-use amtptp_usb_bt::usb::status::{Completion, NtStatus};
 use tracelogging as tlg;
 use wdf_support::handle::WdfHandle;
 use wdf_support::hid as wdf_hid;

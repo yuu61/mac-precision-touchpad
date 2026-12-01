@@ -16,13 +16,12 @@
 use super::common;
 use super::model::{Bt, complete_read, completed, device, pending_reads, read_buffer, upper};
 
+use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 use amtptp_usb_bt::bluetooth::io::{
     add_device, d0_entry, d0_exit, dispatch_internal_ioctl, issue_lower_read, prepare_hardware,
     recovery_timer, recovery_work_item, self_managed_io_init,
 };
-use amtptp_usb_bt::bluetooth::{
-    DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, STATUS_SUCCESS, config,
-};
+use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, config};
 use common::*;
 
 use amtptp_core::hid::ioctl::{IOCTL_HID_GET_STRING, IOCTL_HID_READ_REPORT};
@@ -323,10 +322,7 @@ fn replay_lifecycle() {
                 );
                 assert_eq!(
                     completed(&m, req),
-                    Some((
-                        amtptp_usb_bt::bluetooth::STATUS_INVALID_DEVICE_STATE,
-                        0x5A5A
-                    )),
+                    Some((STATUS_INVALID_DEVICE_STATE, 0x5A5A)),
                     "{case}"
                 );
                 assert!(!m.fw.parked.contains(&req));

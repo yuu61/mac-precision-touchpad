@@ -7,9 +7,10 @@
 //! undoes the padding of `AmtPtpBthFilter`, handles the read and deletes the request and then the
 //! memory on every path. Afterwards nothing here touches the request, its context or the memory.
 
-use amtptp_core::hid::pipeline::{CompletedRead, DeliveryStep};
+use amtptp_core::hid::status::NtStatus;
+use amtptp_core::io::pipeline::{CompletedRead, DeliveryStep};
+use amtptp_usb_bt::bluetooth::LowerReadClass;
 use amtptp_usb_bt::bluetooth::io::{ReadCompletion, ReportDelivery, lower_read_completed};
-use amtptp_usb_bt::bluetooth::{LowerReadClass, NtStatus};
 use tracelogging as tlg;
 use wdf_support::pipeline::{LowerReadCompletion, LowerReadOwner};
 

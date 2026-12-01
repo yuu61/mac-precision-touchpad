@@ -4,7 +4,7 @@
 //! IRQL <= `DISPATCH_LEVEL` and are non-paged. Only `IRP_MJ_INTERNAL_DEVICE_CONTROL` is handled here;
 //! KMDF forwards every other major function of a filter device to the lower driver.
 
-use amtptp_usb_bt::bluetooth::InternalIoctl;
+use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 
 use amtptp_core::hid::ioctl::ioctl_name;
