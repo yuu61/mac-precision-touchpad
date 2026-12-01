@@ -234,7 +234,7 @@ impl DeviceState {
     }
 
     /// `PtpInputOn` and the selective-reporting switches that `SET_FEATURE` writes
-    /// ([`crate::bluetooth::decode_set_feature`]); `PrepareHardware` resets them.
+    /// ([`amtptp_core::hid::feature::decode_set_feature`]); `PrepareHardware` resets them.
     pub const fn reporting(&self) -> &ReportingState {
         &self.reporting
     }
