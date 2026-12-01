@@ -12,7 +12,7 @@ its HID requests and feed it reports.
 | Driver | Device | Function driver above it | What it does |
 |---|---|---|---|
 | `AmtPtpDeviceUsbKm` | USB trackpads: Wellspring MacBooks, T2 Macs, Magic Trackpad 2 | `mshidkmdf` | Switches the trackpad into raw multitouch mode with vendor control transfers, reads the interrupt pipe with a continuous reader, and turns each raw frame into a 50-byte PTP report. |
-| `AmtPtpDeviceSpiKm` | SPI trackpads of 2015-2017 MacBooks | `mshidkmdf` | Switches the trackpad into multitouch mode with a `SET_FEATURE` to the Apple SPI driver below, reads raw reports from it and turns them into 30-byte PTP reports. |
+| `AmtPtpDeviceSpiKm` | SPI trackpads of the MacBooks in `amtptp_core::spi::device::SPI_MODELS` | `mshidkmdf` | Switches the trackpad into multitouch mode with a `SET_FEATURE` to the Apple SPI driver below, reads raw reports from it and turns them into 30-byte PTP reports. |
 | `AmtPtpBthFilter` | The Bluetooth Magic Trackpad 2's HID device node (`BTHENUM\{00001124-...}`) | `HidBth` | Appends a vendor top-level collection to the HID descriptor `HidBth` reads over SDP, and pads the variable-length `0x31` multitouch reports to the length it declares, so that HIDCLASS delivers them on that collection (`Col03`). |
 | `AmtPtpHidFilter` | The Bluetooth trackpad's first HID collection (`Col01`) | `mshidkmdf` | Opens `Col03` as a remote I/O target, sends it the mode switch `F1 02 01`, reads the padded reports and turns them into 50-byte PTP reports on `Col01`. |
 
@@ -57,10 +57,11 @@ for them.
 4. The report goes to the oldest parked request. Completions run outside the lock, in the order the
    reports were made (`io::delivery`).
 
-Failures are counted per transport and retried with a budget: a timer or work item re-sends the
-mode switch or re-issues reads, and past the budget the driver asks WDF to restart the device. The
-SPI and USB drivers set apart the statuses that mean the device is going away
-(`hid::status::is_device_gone`): those do not spend the budget.
+Failures are counted per transport. USB and SPI retry with a budget (a timer or work item re-sends
+the mode switch or re-issues reads) and past it ask WDF to restart the device; statuses that mean the
+device is going away (`hid::status::is_device_gone`) do not spend the budget. The Bluetooth filter
+re-issues a failed read at once a few times, then keeps retrying from its 3-second recovery timer,
+and asks for a restart only when it cannot build a lower read.
 
 ## Testing
 
