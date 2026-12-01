@@ -37,7 +37,7 @@ pub const MAX_FINGERS: u8 = 16;
 /// `PTP_MAX_CONTACT_POINTS` (5): the number of contact slots in input report 0x05 and the value reported in
 /// feature report 0x07.
 pub(crate) const PTP_MAX_CONTACT_POINTS: u8 = PTP_CONTACT_SLOTS as u8;
-/// [`PTP_MAX_CONTACT_POINTS`] as a `usize` for array lengths.
+/// The number of contact slots of a PTP input report (5): `PTP_MAX_CONTACT_POINTS` as a `usize`.
 pub const PTP_CONTACT_SLOTS: usize = crate::domain::MAX_CONTACTS;
 
 /// `PTP_BUTTON_TYPE_CLICK_PAD` (0): the pad type every driver reports in feature report 0x07.

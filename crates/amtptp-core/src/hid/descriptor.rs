@@ -304,7 +304,7 @@ const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] = [
 
 /// A report descriptor of the template: the touchpad TLC with `usage` (its header; five finger
 /// collections, each `head`, the axis items of `axes`, [`GLOBAL_RESET`] and `END_COLLECTION`, with
-/// `FINGER_SEPARATOR` between them; [`TOUCHPAD_TLC_TAIL`]), then [`WINDOWS_CONFIGURATION_TLC`]. `N` must
+/// `FINGER_SEPARATOR` between them; `TOUCHPAD_TLC_TAIL`), then `WINDOWS_CONFIGURATION_TLC`. `N` must
 /// be `report_descriptor_len(H)` ([`report_descriptor_len`]); this is checked at compile time.
 #[must_use]
 pub const fn report_descriptor<const H: usize, const N: usize>(
