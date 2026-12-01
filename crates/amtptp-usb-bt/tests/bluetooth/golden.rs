@@ -3,6 +3,7 @@
 //! `SET_FEATURE 0x04` input-mode gating.
 
 use amtptp_core::domain::{ContactTracker, FeatureChange, Reporting};
+use amtptp_core::hid::feature::decode_set_feature;
 use amtptp_core::hid::feature::{HQA_REPORT, get_feature_report};
 use amtptp_core::hid::hidport::check_xfer_length;
 use amtptp_core::hid::status::{

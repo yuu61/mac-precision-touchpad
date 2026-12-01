@@ -182,39 +182,22 @@ pub fn get_feature_report(report_id: u8, report_buffer: &mut [u8]) -> NtStatus {
     }
 }
 
-/// What a `SET_FEATURE` 0x04 report too short to hold its mode byte does. The C drivers read the byte
-/// past the end of the report; the ports differ (audit D-2 is open).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShortInputMode {
-    /// The missing byte reads as 0, mouse mode (SPI and Bluetooth, port policy P2).
-    Mouse,
-    /// The request fails with `STATUS_INVALID_BUFFER_SIZE` (USB).
-    Rejected,
-}
-
 /// Decodes `SET_FEATURE` for `report_id` with `report` (the `reportBufferLen` bytes at `reportBuffer`).
 ///
 /// - 0x04 (input mode): byte 1 is the mode; 0 is mouse mode, 3 PTP mode, every other value changes
-///   nothing. A report without byte 1 is handled as `short_input_mode` says.
+///   nothing. A report without byte 1 fails with `STATUS_INVALID_BUFFER_SIZE` on every transport: the C
+///   drivers read past the report there, and USB already failed it.
 /// - 0x06 (selective reporting): the switch byte ([`switches_from_report`]); a report without it
 ///   changes nothing (P3 fix: C read past the report).
 ///
 /// # Errors
-/// `STATUS_NOT_SUPPORTED` for every other ID, and `STATUS_INVALID_BUFFER_SIZE` for a short report 0x04
-/// with [`ShortInputMode::Rejected`].
-pub const fn decode_set_feature(
-    report_id: u8,
-    report: &[u8],
-    short_input_mode: ShortInputMode,
-) -> Result<FeatureChange, NtStatus> {
+/// `STATUS_NOT_SUPPORTED` for every other ID, and `STATUS_INVALID_BUFFER_SIZE` for a report 0x04 without
+/// byte 1.
+pub const fn decode_set_feature(report_id: u8, report: &[u8]) -> Result<FeatureChange, NtStatus> {
     match report_id {
         REPORTID_REPORTMODE => {
-            let mode = match report.first_chunk::<INPUT_MODE_REPORT_LEN>() {
-                Some(&[_, mode]) => mode,
-                None => match short_input_mode {
-                    ShortInputMode::Mouse => PTP_COLLECTION_MOUSE,
-                    ShortInputMode::Rejected => return Err(STATUS_INVALID_BUFFER_SIZE),
-                },
+            let Some(&[_, mode]) = report.first_chunk::<INPUT_MODE_REPORT_LEN>() else {
+                return Err(STATUS_INVALID_BUFFER_SIZE);
             };
             Ok(match mode {
                 PTP_COLLECTION_MOUSE => FeatureChange::InputMode {
@@ -302,7 +285,6 @@ mod tests {
 
     #[test]
     fn set_feature_decoding() {
-        use ShortInputMode::{Mouse, Rejected};
         let ptp = Ok(FeatureChange::InputMode { ptp_input_on: true });
         let mouse = Ok(FeatureChange::InputMode {
             ptp_input_on: false,
@@ -311,30 +293,24 @@ mod tests {
             surface: false,
             button: true,
         };
-        for short in [Mouse, Rejected] {
-            assert_eq!(decode_set_feature(4, &[4, 3], short), ptp);
-            assert_eq!(decode_set_feature(4, &[4, 0, 9], short), mouse);
+        {
+            assert_eq!(decode_set_feature(4, &[4, 3]), ptp);
+            assert_eq!(decode_set_feature(4, &[4, 0, 9]), mouse);
+            assert_eq!(decode_set_feature(4, &[4, 5]), Ok(FeatureChange::None));
             assert_eq!(
-                decode_set_feature(4, &[4, 5], short),
-                Ok(FeatureChange::None)
-            );
-            assert_eq!(
-                decode_set_feature(6, &[6, 2], short),
+                decode_set_feature(6, &[6, 2]),
                 Ok(FeatureChange::SelectiveReporting(button_only))
             );
-            assert_eq!(decode_set_feature(6, &[6], short), Ok(FeatureChange::None));
+            assert_eq!(decode_set_feature(6, &[6]), Ok(FeatureChange::None));
             for id in [7_u8, 8, 9] {
-                assert_eq!(
-                    decode_set_feature(id, &[id, 0], short),
-                    Err(STATUS_NOT_SUPPORTED)
-                );
+                assert_eq!(decode_set_feature(id, &[id, 0]), Err(STATUS_NOT_SUPPORTED));
             }
         }
-        assert_eq!(decode_set_feature(4, &[4], Mouse), mouse);
-        assert_eq!(decode_set_feature(4, &[], Mouse), mouse);
-        assert_eq!(
-            decode_set_feature(4, &[4], Rejected),
-            Err(STATUS_INVALID_BUFFER_SIZE)
-        );
+        for short in [&[4_u8][..], &[]] {
+            assert_eq!(
+                decode_set_feature(4, short),
+                Err(STATUS_INVALID_BUFFER_SIZE)
+            );
+        }
     }
 }

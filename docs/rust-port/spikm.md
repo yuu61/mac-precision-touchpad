@@ -50,7 +50,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | ID | What the Rust code does |
 |---|---|
 | SPI-X1 | When the length check passes but `reportBuffer` is NULL, GET_FEATURE 0x07/0x08 returns `STATUS_INVALID_DEVICE_REQUEST`. C dereferenced NULL here. |
-| SPI-X2 | SET_FEATURE byte rule: a byte at or past `reportBufferLen` reads as 0. For 0x04 with `reportBufferLen < 2` that means mode 0, so `PtpInputOn` becomes FALSE; C read past the report. A byte inside the length with a NULL buffer gives `STATUS_INVALID_DEVICE_REQUEST`. |
+| SPI-X2 | SET_FEATURE byte rule: a byte at or past `reportBufferLen` is not read. A 0x04 with `reportBufferLen < 2` fails with `STATUS_INVALID_BUFFER_SIZE` and changes nothing, as on USB and Bluetooth (until 2026-12 the byte read as 0, mouse mode); C read past the report. A byte inside the length with a NULL buffer gives `STATUS_INVALID_DEVICE_REQUEST`. |
 | SPI-X3 | The ScanTime subtraction saturates (`ScanClock`, PR #7). C's signed overflow was undefined behavior. |
 | SPI-X4 | The mode-switch buffer is an 8-byte-aligned `#[repr(C, align(8))]` struct (`wire::SetStatePacket`). C cast an unaligned `UCHAR[255]`. The bytes, including the self-pointer to offset 16, are the same as in C. |
 | SPI-X5 | The config-table lookup iterates the 9 entries and does not rely on a sentinel. The result is identical for every input. |

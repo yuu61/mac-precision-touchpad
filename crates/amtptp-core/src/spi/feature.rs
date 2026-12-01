@@ -16,8 +16,7 @@
 use crate::domain::ReportingState;
 use crate::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
 use crate::hid::feature::{
-    INPUT_MODE_OFFSET, SELECTIVE_REPORT_BITS_OFFSET, ShortInputMode, decode_set_feature,
-    feature_report,
+    INPUT_MODE_OFFSET, SELECTIVE_REPORT_BITS_OFFSET, decode_set_feature, feature_report,
 };
 use crate::hid::hidport::check_xfer_length;
 
@@ -96,7 +95,8 @@ pub const SET_FEATURE_READ_LEN: usize = SELECTIVE_REPORT_BITS_OFFSET + 1;
 const _: () = assert!(INPUT_MODE_OFFSET < SET_FEATURE_READ_LEN);
 
 /// `AmtPtpSetFeatures` after [`check_xfer_packet`] passed: decodes the report
-/// ([`decode_set_feature`], a report 0x04 without its mode byte reads as mouse mode) and applies it to
+/// ([`decode_set_feature`]: a report 0x04 without its mode byte fails with `STATUS_INVALID_BUFFER_SIZE`)
+/// and applies it to
 /// `reporting`. `reportBufferLen` is not validated (C does not validate it either, SPI-B4).
 ///
 /// `report` holds up to [`SET_FEATURE_READ_LEN`] bytes, bounded by `reportBufferLen`, from
@@ -130,11 +130,7 @@ pub fn set_feature(
         None if len > INPUT_MODE_OFFSET => return STATUS_INVALID_DEVICE_REQUEST,
         None => {}
     }
-    match decode_set_feature(
-        report_id,
-        bytes.get(..len).unwrap_or_default(),
-        ShortInputMode::Mouse,
-    ) {
+    match decode_set_feature(report_id, bytes.get(..len).unwrap_or_default()) {
         Ok(change) => {
             reporting.apply(change);
             STATUS_SUCCESS
@@ -163,8 +159,8 @@ mod tests {
         // Nothing inside reportBufferLen is read.
         assert_eq!(set_feature(&s, 6, 1, None), STATUS_SUCCESS);
         assert_eq!(s.switches(), Reporting::POWER_ON);
-        assert_eq!(set_feature(&s, 4, 0, None), STATUS_SUCCESS);
-        assert!(!s.input_on());
+        assert_eq!(set_feature(&s, 4, 0, None), STATUS_INVALID_BUFFER_SIZE);
+        assert!(s.input_on());
     }
 
     #[test]
@@ -196,11 +192,16 @@ mod tests {
     }
 
     #[test]
-    fn short_mode_report_reads_as_mouse_mode_and_gates_reporting() {
+    fn short_mode_report_fails_and_mode_gates_reporting() {
         let s = ReportingState::new();
         assert_eq!(s.effective(), Reporting::POWER_ON);
-        // reportBufferLen 1: byte 1 is past the report and reads as 0 = mouse mode.
-        assert_eq!(set_feature(&s, 4, 1, Some(&[4])), STATUS_SUCCESS);
+        // reportBufferLen 1: byte 1 is past the report. The request fails and changes nothing.
+        assert_eq!(
+            set_feature(&s, 4, 1, Some(&[4])),
+            STATUS_INVALID_BUFFER_SIZE
+        );
+        assert!(s.input_on());
+        assert_eq!(set_feature(&s, 4, 2, Some(&[4, 0])), STATUS_SUCCESS);
         assert!(!s.input_on());
         assert_eq!(s.effective(), Reporting::OFF);
         assert_eq!(set_feature(&s, 4, 2, Some(&[4, 3])), STATUS_SUCCESS);

@@ -21,13 +21,11 @@
 //! (spec B13, preserved).
 
 use amtptp_core::domain::FeatureChange;
-use amtptp_core::hid::feature::{self, ShortInputMode, get_feature_report};
+use amtptp_core::hid::feature::{decode_set_feature, get_feature_report};
 use amtptp_core::hid::hidport::{
     XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket, check_xfer_length,
 };
-use amtptp_core::hid::status::{
-    Completion, NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS,
-};
+use amtptp_core::hid::status::{Completion, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 
 use crate::usb::mode::AppliedMode;
 use crate::usb::state::DeviceState;
@@ -54,19 +52,6 @@ pub fn get_feature<'a, F: FnOnce() -> Option<GetFeaturePacket<'a>>>(
         return Completion::status(STATUS_INVALID_DEVICE_REQUEST);
     };
     Completion::status(get_feature_report(packet.report_id, packet.report_buffer))
-}
-
-/// Decodes `SET_FEATURE` for `report_id` with `report` (the `reportBufferLen` bytes at
-/// `reportBuffer`): [`feature::decode_set_feature`] with the USB rule for a short report 0x04, which
-/// fails with `STATUS_INVALID_BUFFER_SIZE` (the C reads `reportBuffer[1]` with no length check, spec
-/// B14). Report 0x06 is read from byte 1 of the 2-byte report; the C read it from `reportBuffer[2]`
-/// through a 3-byte struct, only traced it and ignored it (spec B15).
-///
-/// # Errors
-/// `STATUS_NOT_SUPPORTED` for an ID other than 0x04 and 0x06, `STATUS_INVALID_BUFFER_SIZE` for a report
-/// 0x04 without its mode byte.
-pub const fn decode_set_feature(report_id: u8, report: &[u8]) -> Result<FeatureChange, NtStatus> {
-    feature::decode_set_feature(report_id, report, ShortInputMode::Rejected)
 }
 
 /// `AmtPtpSetFeatures`.
@@ -137,7 +122,7 @@ pub fn contacts_stale(state: &DeviceState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use amtptp_core::domain::Reporting;
+
     use amtptp_core::hid::feature::HQA_REPORT;
     use amtptp_core::hid::status::{
         STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED,
@@ -197,33 +182,5 @@ mod tests {
             })
         });
         assert_eq!(c, Completion::status(STATUS_NOT_SUPPORTED));
-    }
-
-    #[test]
-    fn short_input_mode_is_rejected() {
-        assert_eq!(
-            decode_set_feature(0x04, &[0x04, 0x03]),
-            Ok(FeatureChange::InputMode { ptp_input_on: true })
-        );
-        assert_eq!(
-            decode_set_feature(0x04, &[0x04]),
-            Err(STATUS_INVALID_BUFFER_SIZE)
-        );
-        assert_eq!(
-            decode_set_feature(0x04, &[]),
-            Err(STATUS_INVALID_BUFFER_SIZE)
-        );
-        assert_eq!(decode_set_feature(0x06, &[0x06]), Ok(FeatureChange::None));
-        assert_eq!(
-            decode_set_feature(0x06, &[0x06, 0x01]),
-            Ok(FeatureChange::SelectiveReporting(Reporting {
-                surface: true,
-                button: false
-            }))
-        );
-        assert_eq!(
-            decode_set_feature(0x09, &[0x09, 0]),
-            Err(STATUS_NOT_SUPPORTED)
-        );
     }
 }
