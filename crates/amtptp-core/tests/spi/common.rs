@@ -1,8 +1,4 @@
 //! Shared fixture parsing for the C-oracle replay tests (see `tests/spi/fixtures/README.md`).
-#![allow(
-    dead_code,
-    reason = "Each integration test target uses a different subset of these helpers"
-)]
 
 use core::fmt::Write as _;
 use std::collections::BTreeMap;

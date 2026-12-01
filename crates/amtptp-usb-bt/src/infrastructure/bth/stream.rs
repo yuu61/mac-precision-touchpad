@@ -96,4 +96,55 @@ mod tests {
         assert_eq!(header_only, [3, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(write_sdp_response(&stream, &mut [0; 7]), None);
     }
+
+    /// A deterministic xorshift stream, so a failure reproduces.
+    fn xorshift(seed: u64) -> impl FnMut() -> u64 {
+        let mut state = seed;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        }
+    }
+
+    #[test]
+    fn a_whole_answer_reads_back_as_its_stream() {
+        extern crate std;
+        use std::vec::Vec;
+        let mut next = xorshift(0x5D9_0001);
+        for _ in 0..2_000 {
+            let stream_len = next() as usize % 300;
+            let stream: Vec<u8> = core::iter::repeat_with(|| next() as u8)
+                .take(stream_len)
+                .collect();
+            let out_len = next() as usize % 320;
+            let mut out: Vec<u8> = core::iter::repeat_with(|| next() as u8)
+                .take(out_len)
+                .collect();
+            match write_sdp_response(&stream, &mut out) {
+                None => assert!(out.len() < SDP_STREAM_HEADER_LEN),
+                Some(information) if information == SDP_STREAM_HEADER_LEN + stream.len() => {
+                    let stream_back = sdp_response_stream(&out[..information]);
+                    if stream.is_empty() {
+                        assert_eq!(stream_back, None, "an empty list is no answer");
+                    } else {
+                        assert_eq!(stream_back, Some(&*stream));
+                    }
+                }
+                Some(information) => {
+                    assert_eq!(information, out.len());
+                    assert_eq!(
+                        sdp_response_stream(&out),
+                        None,
+                        "only the size was answered"
+                    );
+                }
+            }
+            // Arbitrary bytes are never taken for more than they hold.
+            if let Some(stream_back) = sdp_response_stream(&out) {
+                assert!(stream_back.len() + SDP_STREAM_HEADER_LEN <= out.len());
+            }
+        }
+    }
 }

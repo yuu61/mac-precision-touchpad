@@ -199,4 +199,71 @@ mod tests {
         report[0] = 0x90;
         assert!(unpad_report(&report).is_none());
     }
+
+    /// A deterministic xorshift stream, so a failure reproduces.
+    fn xorshift(seed: u64) -> impl FnMut() -> u64 {
+        let mut state = seed;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        }
+    }
+
+    #[test]
+    fn every_report_length_round_trips() {
+        let mut next = xorshift(0x5EED_0031);
+        for raw_len in 1..=RAW_REPORT_MAX_LEN {
+            let mut raw = vec![MULTITOUCH_REPORT_ID];
+            raw.extend(core::iter::repeat_with(|| next() as u8).take(raw_len - 1));
+            let (mut payload, len) = payload_with(&raw);
+            assert_eq!(
+                pad_interrupt_payload(&mut payload, len),
+                Some(PADDED_PAYLOAD_LEN)
+            );
+            assert_eq!(
+                unpad_report(&payload[1..]),
+                Some(PaddedReport::Multitouch(&raw)),
+                "length {raw_len}"
+            );
+        }
+    }
+
+    #[test]
+    fn random_payloads_never_panic_and_pad_only_into_readable_reports() {
+        let mut next = xorshift(0x0BAD_F00D);
+        for _ in 0..20_000 {
+            // Mostly the one size the filter pads, sometimes any size.
+            let size = if next() % 4 == 1 {
+                next() as usize % (PADDED_PAYLOAD_LEN + 8)
+            } else {
+                PADDED_PAYLOAD_LEN
+            };
+            let mut payload: Vec<u8> = core::iter::repeat_with(|| next() as u8)
+                .take(size)
+                .collect();
+            let header = next().is_multiple_of(2);
+            if let Some(first) = payload.first_mut()
+                && header
+            {
+                *first = HIDP_DATA_INPUT;
+            }
+            if let Some(id) = payload.get_mut(1) {
+                *id = [MULTITOUCH_REPORT_ID, MOUSE_REPORT_ID, next() as u8][next() as usize % 3];
+            }
+            let len = next() as usize % (size + 4);
+            let before = payload.clone();
+            match pad_interrupt_payload(&mut payload, len) {
+                Some(padded) => {
+                    assert_eq!(padded, PADDED_PAYLOAD_LEN);
+                    assert!(unpad_report(&payload[1..]).is_some());
+                }
+                None => assert_eq!(payload, before, "a refused payload is left alone"),
+            }
+            let _report: Option<PaddedReport<'_>> = unpad_report(&before);
+            let _report: Option<PaddedReport<'_>> =
+                unpad_report(before.get(1..).unwrap_or_default());
+        }
+    }
 }

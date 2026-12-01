@@ -219,3 +219,54 @@ fn the_tlc_declares_the_reports_the_filters_exchange() {
     assert_eq!(declared_report_len(&MT2_DESCRIPTOR, MAIN_FEATURE, 0x55), 65);
     assert_eq!(declared_report_len(&MT2_DESCRIPTOR, MAIN_INPUT, 0x90), 3);
 }
+
+/// A deterministic xorshift stream, so a failure reproduces.
+fn xorshift(seed: u64) -> impl FnMut() -> u64 {
+    let mut state = seed;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    }
+}
+
+/// The attribute list comes from the device: damaged lists and arbitrary bytes must be refused or
+/// augmented, never panic, and an augmented list is never augmented twice.
+#[test]
+fn damaged_attribute_lists_never_panic() {
+    let valid = attribute_list(&MT2_DESCRIPTOR);
+    let mut next = xorshift(0x5D9_A0C3);
+    for round in 0..20_000 {
+        let mut input = if round % 10 == 0 {
+            let len = next() as usize % 400;
+            core::iter::repeat_with(|| next() as u8).take(len).collect()
+        } else {
+            valid.clone()
+        };
+        for _ in 0..=next() % 4 {
+            if input.is_empty() {
+                break;
+            }
+            let at = next() as usize % input.len();
+            match next() % 4 {
+                0 => input[at] = next() as u8,
+                1 => input.truncate(at),
+                2 => input.insert(at, next() as u8),
+                _ => {
+                    input.remove(at);
+                }
+            }
+        }
+        let mut out = vec![0_u8; next() as usize % (input.len() + 80)];
+        if let Ok(n) = augment_sdp_attribute_list(&input, &mut out) {
+            assert!(n <= out.len());
+            assert!(n > input.len());
+            let mut again = vec![0_u8; n + 80];
+            assert_eq!(
+                augment_sdp_attribute_list(&out[..n], &mut again),
+                Err(SdpAugmentError::Unexpected)
+            );
+        }
+    }
+}
