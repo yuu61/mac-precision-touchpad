@@ -36,7 +36,7 @@ pub(crate) unsafe fn on_submit(ctx: &DeviceContext, brb: Brb) -> Option<usize> {
         Brb::Close(raw) => {
             // SAFETY: a close-channel BRB of an owned request.
             let channel = unsafe { raw.close_channel() };
-            if ctx.remove_channel(channel) {
+            if ctx.interrupt_channels.remove(channel) {
                 tlg::write_event!(
                     PROVIDER,
                     "InterruptChannelClosed",
@@ -52,7 +52,7 @@ pub(crate) unsafe fn on_submit(ctx: &DeviceContext, brb: Brb) -> Option<usize> {
             let acl = unsafe { raw.acl() };
             (acl.is_in()
                 && acl.buffer_size as usize == PADDED_PAYLOAD_LEN
-                && ctx.is_interrupt_channel(acl.channel))
+                && ctx.interrupt_channels.contains(acl.channel))
             .then_some(TAG_INTERRUPT_IN)
         }
         Brb::Other => None,
@@ -72,7 +72,7 @@ pub(crate) unsafe fn on_complete(ctx: &DeviceContext, brb: Brb, tag: usize, stat
             // SAFETY: an open-channel BRB of an owned request.
             let open = unsafe { raw.open() };
             if open.psm == PSM_HID_INTERRUPT {
-                let free_slot = ctx.add_interrupt_channel(open.channel);
+                let free_slot = ctx.interrupt_channels.add(open.channel);
                 tlg::write_event!(
                     PROVIDER,
                     "InterruptChannelOpened",

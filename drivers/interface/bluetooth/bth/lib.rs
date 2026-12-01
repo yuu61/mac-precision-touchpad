@@ -26,8 +26,8 @@ mod sdp;
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use amtptp_usb_bt::bluetooth::bth::InterruptChannels;
 use tracelogging as tlg;
 use wdf_support::declare_context_type;
 use wdf_support::init::{
@@ -58,57 +58,12 @@ const KW_SDP: u64 = 0x2;
 /// Keyword of interrupt-channel events.
 const KW_INTERRUPT: u64 = 0x4;
 
-/// Number of interrupt channels tracked at once (one per connection; a reconnect opens a new one
-/// before the old close is seen at worst).
-const CHANNEL_SLOTS: usize = 4;
-
-/// Device context: the open HID interrupt channels (`ChannelHandle` values, 0 = free slot).
+/// Device context: the open HID interrupt channels.
 pub(crate) struct DeviceContext {
-    interrupt_channels: [AtomicU64; CHANNEL_SLOTS],
-    /// The slot to overwrite when every slot is taken (a channel whose close was never seen).
-    next_eviction: AtomicUsize,
+    pub(crate) interrupt_channels: InterruptChannels,
 }
 
 declare_context_type!(pub(crate) DeviceContext, DEVICE_CONTEXT_TYPE_INFO, device_get_context, name = "AMTPTP_BTH_DEVICE_CONTEXT");
-
-impl DeviceContext {
-    /// Records an opened interrupt channel. When every slot is taken (closes that were never
-    /// seen), it overwrites the slots in turn and returns `false`.
-    pub(crate) fn add_interrupt_channel(&self, channel: u64) -> bool {
-        if channel == 0 || self.is_interrupt_channel(channel) {
-            return true;
-        }
-        let stored = self.interrupt_channels.iter().any(|slot| {
-            slot.compare_exchange(0, channel, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        });
-        if !stored {
-            let victim = self.next_eviction.fetch_add(1, Ordering::Relaxed) % CHANNEL_SLOTS;
-            if let Some(slot) = self.interrupt_channels.get(victim) {
-                slot.store(channel, Ordering::Release);
-            }
-        }
-        stored
-    }
-
-    /// Forgets a closed channel (no effect for other channels).
-    pub(crate) fn remove_channel(&self, channel: u64) -> bool {
-        channel != 0
-            && self.interrupt_channels.iter().any(|slot| {
-                slot.compare_exchange(channel, 0, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            })
-    }
-
-    /// Whether `channel` is an open interrupt channel.
-    pub(crate) fn is_interrupt_channel(&self, channel: u64) -> bool {
-        channel != 0
-            && self
-                .interrupt_channels
-                .iter()
-                .any(|slot| slot.load(Ordering::Acquire) == channel)
-    }
-}
 
 /// `DriverEntry`, called by `FxDriverEntry` once the KMDF runtime is bound.
 ///
@@ -191,8 +146,7 @@ unsafe extern "C" fn evt_device_add(
     // queue below exists.
     unsafe {
         device_get_context(device).write(DeviceContext {
-            interrupt_channels: [const { AtomicU64::new(0) }; CHANNEL_SLOTS],
-            next_eviction: AtomicUsize::new(0),
+            interrupt_channels: InterruptChannels::new(),
         });
     }
     let mut config =
