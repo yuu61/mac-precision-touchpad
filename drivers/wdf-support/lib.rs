@@ -8,6 +8,9 @@
 //!   has none of them). The initializers match the WDK for a fixed KMDF version.
 //! - [`context`] + [`declare_context_type!`]: `WDF_DECLARE_CONTEXT_TYPE_WITH_NAME`, for `Sync`
 //!   context types only.
+//! - [`device`]: the one-shot timers and the lookaside list a driver parents to its device, and
+//!   [`device::fail_and_restart`].
+//! - [`driver`]: [`driver::create_driver`], the `WdfDriverCreate` of every `DriverEntry`.
 //! - [`handle`]: [`handle::WdfHandle`] and [`handle::ContextPtr`], the `Sync` forms of the WDF handles
 //!   and context pointers a context stores.
 //! - [`request`]: [`request::Request`], an owned `WDFREQUEST` that is completed,
@@ -44,6 +47,8 @@ compile_error!(
 );
 
 pub mod context;
+pub mod device;
+pub mod driver;
 pub mod handle;
 pub mod hid;
 pub mod init;

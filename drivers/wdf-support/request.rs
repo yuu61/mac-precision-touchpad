@@ -9,12 +9,12 @@
 //! - all terminal operations take `self` by value, so a second completion does
 //!   not compile;
 //! - operations that can fail without consuming the request
-//!   ([`Request::forward_to_io_queue`], [`Request::send_and_forget`]) hand it
-//!   back in [`Rejected`], so the error path still owns it and must complete it
-//!   (the C code completes with the returned status);
+//!   ([`Request::forward_to_io_queue`], [`Request::send_and_forget`],
+//!   [`Request::send_with_completion`]) hand it back in [`Rejected`], so the
+//!   error path still owns it and must complete it (the C code completes with
+//!   the returned status);
 //! - [`Request::into_raw`] is the explicit escape hatch for hand-offs the guard
-//!   does not model (e.g. `WdfRequestSend` with a completion routine, a
-//!   synchronous send, `WdfRequestStopAcknowledge`); re-wrap with
+//!   does not model (e.g. a synchronous send, `WdfRequestStopAcknowledge`); re-wrap with
 //!   [`Request::from_raw`] when ownership comes back;
 //! - dropping a `Request` without a terminal operation is a bug. In that case
 //!   `Drop` completes it with the fallback status the caller chose at
@@ -30,11 +30,12 @@
 //! All methods are callable at IRQL <= `DISPATCH_LEVEL` (KMDF) and in UMDF.
 
 use core::mem::ManuallyDrop;
+use core::ptr::null_mut;
 
 use wdk_sys::{
-    _WDF_REQUEST_SEND_OPTIONS_FLAGS, NT_SUCCESS, NTSTATUS, ULONG, ULONG_PTR,
-    WDF_REQUEST_PARAMETERS, WDFIOTARGET, WDFQUEUE, WDFREQUEST, WDFREQUEST__,
-    call_unsafe_wdf_function_binding,
+    _WDF_REQUEST_SEND_OPTIONS_FLAGS, NT_SUCCESS, NTSTATUS, PFN_WDF_REQUEST_COMPLETION_ROUTINE,
+    ULONG, ULONG_PTR, WDF_REQUEST_PARAMETERS, WDFCONTEXT, WDFIOTARGET, WDFQUEUE, WDFREQUEST,
+    WDFREQUEST__, call_unsafe_wdf_function_binding,
 };
 
 use crate::handle::WdfHandle;
@@ -210,6 +211,49 @@ impl Request {
         // I/O target (caller contract); `options` is initialized.
         let sent = unsafe {
             call_unsafe_wdf_function_binding!(WdfRequestSend, raw, target, &raw mut options)
+        };
+        if sent != 0 {
+            let _transferred = self.into_raw();
+            Ok(())
+        } else {
+            // SAFETY: the send failed, so the request is still ours and valid.
+            let status = unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetStatus, raw) };
+            Err(Rejected {
+                request: self,
+                status,
+            })
+        }
+    }
+
+    /// Sends the request down to `target` unchanged (`WdfRequestFormatRequestUsingCurrentType`) with
+    /// `routine` as its completion routine and `context` as the routine's context. Once it is sent,
+    /// the routine owns it and completes it. On failure the request is handed back in [`Rejected`]
+    /// with the send status (`WdfRequestGetStatus`).
+    ///
+    /// # Errors
+    /// [`Rejected`] if `WdfRequestSend` fails.
+    ///
+    /// # Safety
+    /// `target` must be a valid, live `WDFIOTARGET` (e.g. `WdfDeviceGetIoTarget`
+    /// of the request's device), and `routine` must complete the request.
+    pub unsafe fn send_with_completion(
+        self,
+        target: WDFIOTARGET,
+        routine: PFN_WDF_REQUEST_COMPLETION_ROUTINE,
+        context: WDFCONTEXT,
+    ) -> Result<(), Rejected> {
+        let raw = self.handle.get();
+        // SAFETY: valid owned request (from_raw contract); `target` is a valid I/O target (caller
+        // contract). The routine and its context are only used when the request completes.
+        let sent = unsafe {
+            call_unsafe_wdf_function_binding!(WdfRequestFormatRequestUsingCurrentType, raw);
+            call_unsafe_wdf_function_binding!(
+                WdfRequestSetCompletionRoutine,
+                raw,
+                routine,
+                context
+            );
+            call_unsafe_wdf_function_binding!(WdfRequestSend, raw, target, null_mut())
         };
         if sent != 0 {
             let _transferred = self.into_raw();

@@ -18,6 +18,7 @@ use amtptp_usb_bt::bluetooth::ModeSwitch;
 use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
 use amtptp_usb_bt::bluetooth::io::FilterIo;
 use tracelogging as tlg;
+use wdf_support::device::fail_and_restart;
 use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
 use wdf_support::ntstatus::NT_SUCCESS;
 use wdf_support::pipeline::{self, LockedQueue, MemoryHandle, RequestHandle};
@@ -337,10 +338,8 @@ impl FilterIo for Filter<'_> {
             keyword(KW_INPUT),
             i32("Action", &failed_action)
         );
-        // SAFETY: live device; WdfDeviceSetFailed is callable at <= DISPATCH_LEVEL.
-        unsafe {
-            call_unsafe_wdf_function_binding!(WdfDeviceSetFailed, self.ctx.device(), failed_action);
-        };
+        // SAFETY: live device; IRQL <= DISPATCH_LEVEL.
+        unsafe { fail_and_restart(self.ctx.device()) };
     }
 }
 
