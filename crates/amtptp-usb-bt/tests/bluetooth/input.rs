@@ -1,5 +1,10 @@
-//! Replays `fixtures/input_bt.txt` and `fixtures/input_usb.txt`: the lower-read completion
-//! (`PtpFilterInputRequestCompletionCallback`) on every edge and pseudo-random packet.
+//! Replays `fixtures/input_bt.txt`: the lower-read completion (`PtpFilterInputRequestCompletionCallback`)
+//! on every edge and pseudo-random packet.
+//!
+//! The device's identity and input layout are constants: every record has the Bluetooth layout, and
+//! the records of another vendor ID, which C failed with `WdfDeviceSetFailed(NoRestart)` before
+//! looking at the packet, are counted as removed. (`input_usb.txt`, the same for a USB transport the
+//! filter no longer has, is retired.)
 //!
 //! Each record runs the scenario of the fixtures (README 3) on the recording framework model: at most
 //! one parked upper read, one lower read issued by the driver's own `issue_lower_read`, and its
@@ -20,10 +25,7 @@ use super::model::{complete_read, completed, device, read_buffer, upper};
 use amtptp_core::hid::pipeline::Issued;
 use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
 use amtptp_usb_bt::bluetooth::io::{LowerRead, issue_lower_read};
-use amtptp_usb_bt::bluetooth::{
-    Bcm5974Param, DeviceSnapshot, DeviceState, HID_VID_APPLE_USB, REPORT_BUFFER_SIZE,
-    STATUS_SUCCESS, multitouch_report_id,
-};
+use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE, STATUS_SUCCESS};
 use common::*;
 
 use amtptp_core::hid::common::MAX_FINGERS;
@@ -35,13 +37,24 @@ const OVERSIZE_P3: &str =
     "P3-fixed: Information above the buffer starts the 3 s timer instead (HF-B29)";
 const OTHER_REPORT_P3: &str =
     "P3-fixed: another report ID than multitouch enqueues the work item instead (HF-B8)";
+const REMOVED_VENDOR: &str =
+    "removed: another vendor ID failed the device (the identity is static now)";
 
-/// The port's `act` for a record whose C outcome was `c_act`, and the P3 bucket if they differ. The
-/// vendor check comes first and a zero length is an empty read, as in C; then `Information` above the
-/// buffer, then the report ID.
+/// The Bluetooth multitouch report ID (0x31), header length (4), finger record length (9), button
+/// byte (1) and the trackpad's X and Y minimums, written out here so the expectation does not follow
+/// the driver's constants.
+const REPORT_ID: u8 = 0x31;
+const HEADER: usize = 4;
+const FINGER: usize = 9;
+const BUTTON: usize = 1;
+const X_MIN: i32 = -3678;
+const Y_MIN: i32 = -2479;
+
+/// The port's `act` for a record whose C outcome was `c_act`, and the P3 bucket if they differ. A zero
+/// length is an empty read, as in C; then `Information` above the buffer, then the report ID.
 fn port_act<'a>(r: &Rec, c_act: &'a str) -> (&'a str, Option<&'static str>) {
     let information = r.num("rinfo");
-    if c_act == "setfailed_norestart" || information == 0 {
+    if information == 0 {
         return (c_act, None);
     }
     let diverge = |act: &'a str, bucket| {
@@ -54,9 +67,7 @@ fn port_act<'a>(r: &Rec, c_act: &'a str) -> (&'a str, Option<&'static str>) {
     if information > REPORT_BUFFER_SIZE as i128 {
         return diverge("timer3s", OVERSIZE_P3);
     }
-    let vendor = r.num("vid") as u16;
-    assert!(vendor == HID_VID_APPLE_USB || r.get("fam") == "BT");
-    if r.bytes("in").first().copied() != Some(multitouch_report_id(vendor)) {
+    if r.bytes("in").first().copied() != Some(REPORT_ID) {
         return diverge("workitem", OTHER_REPORT_P3);
     }
     (c_act, None)
@@ -80,7 +91,6 @@ fn ev_for_act(act: &str) -> Vec<String> {
         "workitem" => &["WdfWorkItemEnqueue(item=workitem)"],
         "timer3s" => &["WdfTimerStart(timer=timer,due=-30000000)"],
         "noupper" => &["WdfIoQueueRetrieveNextRequest(queue=queue_read)=0x8000001a"],
-        "setfailed_norestart" => &["WdfDeviceSetFailed(dev=device,action=no_restart)"],
         other => panic!("rand record with act {other}"),
     };
     head.iter()
@@ -149,12 +159,8 @@ fn run(r: &Rec, snap: &DeviceSnapshot, tail: u8) -> Outcome {
     }
 }
 
-/// Independent Step 2 specification for frame-0 Magic Trackpad 2 report encoding over `snap`.
-fn expected_frame0_mt2_report(
-    snap: &DeviceSnapshot,
-    packet: &[u8],
-    rinfo: usize,
-) -> [u8; PTP_REPORT_LEN] {
+/// Independent Step 2 specification for frame-0 Magic Trackpad 2 report encoding.
+fn expected_frame0_mt2_report(packet: &[u8], rinfo: usize) -> [u8; PTP_REPORT_LEN] {
     let mut report = [0_u8; PTP_REPORT_LEN];
     report[0] = 0x05;
     let byte_at = |base: Option<usize>, off: usize| -> u8 {
@@ -162,28 +168,27 @@ fn expected_frame0_mt2_report(
             .and_then(|i| (i < rinfo).then(|| packet.get(i).copied().unwrap_or(0)))
             .unwrap_or(0)
     };
-    report[49] = byte_at(Some(snap.input_button_delta), 0) & 1;
+    report[49] = byte_at(Some(BUTTON), 0) & 1;
 
     let raw_count = rinfo
-        .checked_sub(snap.input_header_size)
-        .and_then(|p| p.checked_div(snap.input_finger_size))
-        .unwrap_or(0)
+        .checked_sub(HEADER)
+        .map_or(0, |p| p / FINGER)
         .min(usize::from(MAX_FINGERS));
-    let first = snap.input_header_size.checked_add(snap.input_finger_delta);
+    let first = Some(HEADER);
     let signed13 = |bits: u32| (bits & 0xfff) as i32 - (bits & 0x1000) as i32;
     let mut seen_ids = 0_u16;
     let mut count = 0_usize;
 
     for i in 0..raw_count {
-        let base = first.and_then(|f| f.checked_add(i.checked_mul(snap.input_finger_size)?));
+        let base = first.and_then(|f| f.checked_add(i.checked_mul(FINGER)?));
         let mut rec = [0_u8; 9];
         for (j, b) in rec.iter_mut().enumerate() {
             *b = byte_at(base, j);
         }
         let coords = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
-        let x = signed13(coords).saturating_sub(snap.x.min).clamp(0, 7612) as u16;
+        let x = signed13(coords).saturating_sub(X_MIN).clamp(0, 7612) as u16;
         let y = (-signed13(coords >> 13))
-            .saturating_sub(snap.y.min)
+            .saturating_sub(Y_MIN)
             .clamp(0, 5065) as u16;
         let tip = rec[4] > 0;
         let conf = rec[5] <= 172;
@@ -210,18 +215,16 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
     let (mut undef_records, mut ub_records) = (0, 0);
     for r in &recs {
         assert_eq!(r.get("fam"), fam);
-        let mut snap = started(r.num("vid") as u16, r.num("hdr") as usize);
-        snap.input_finger_size = r.num("fsz") as usize;
-        snap.input_finger_delta = r.num("fdelta") as usize;
-        snap.input_button_delta = r.num("bdelta") as usize;
-        snap.x = Bcm5974Param {
-            min: r.num("xmin") as i32,
-            ..snap.x
-        };
-        snap.y = Bcm5974Param {
-            min: r.num("ymin") as i32,
-            ..snap.y
-        };
+        let layout = ["hdr", "fsz", "fdelta", "bdelta", "xmin", "ymin"].map(|key| r.num(key));
+        let bluetooth = [HEADER, FINGER, 0, BUTTON].map(|v| v as i128);
+        assert_eq!(layout[..4], bluetooth, "{}", r.case());
+        assert_eq!(layout[4..], [X_MIN.into(), Y_MIN.into()], "{}", r.case());
+        if r.num("vid") != 0x004C {
+            assert_eq!(r.get("act"), "setfailed_norestart", "{}", r.case());
+            tally.add(REMOVED_VENDOR);
+            continue;
+        }
+        let mut snap = started();
         snap.qpc_frequency = r.num("last_in") as i64;
 
         // The 1024-byte lookaside buffer after `in` is filled with 0x00 and then 0xFF: the port must
@@ -254,7 +257,7 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
                 assert_eq!(info as i128, r.num("info"), "{}", r.case());
                 let packet = r.bytes("in");
                 let rinfo = usize::try_from(r.num("rinfo")).expect("rinfo");
-                let expected = expected_frame0_mt2_report(&snap, &packet, rinfo);
+                let expected = expected_frame0_mt2_report(&packet, rinfo);
                 assert_eq!(a.buf[..PTP_REPORT_LEN], expected, "{}", r.case());
                 assert!(a.buf[50..].iter().all(|&x| x == 0xEE), "{}", r.case());
                 if r.get("undef").bytes().any(|c| c != b'0') {
@@ -306,7 +309,7 @@ fn replay_input_bt() {
         &[
             ("complete", 1197),
             ("timer3s", 226),
-            ("setfailed_norestart", 30),
+            (REMOVED_VENDOR, 30),
             ("noupper", 26),
             ("workitem", 13),
             (OUTMEM_P2, 1),
@@ -318,28 +321,8 @@ fn replay_input_bt() {
 }
 
 #[test]
-fn replay_input_usb() {
-    replay(
-        "input_usb.txt",
-        "USB",
-        1661,
-        &[
-            ("complete", 1202),
-            ("timer3s", 209),
-            ("setfailed_norestart", 24),
-            ("noupper", 19),
-            ("workitem", 8),
-            (OUTMEM_P2, 1),
-            (COPY_P2, 1),
-            (OVERSIZE_P3, 55),
-            (OTHER_REPORT_P3, 142),
-        ],
-    );
-}
-
-#[test]
 fn lower_read_scan_time_uses_counter_instead_of_frequency() {
-    let mut snap = started(0x004C, 4);
+    let mut snap = started();
     snap.qpc_frequency = 24_000_000;
     let state = DeviceState::with(&snap);
     let mut m = device();

@@ -1,5 +1,4 @@
 use super::*;
-use crate::infrastructure::bcm5974::config::MAGIC_TRACKPAD_2;
 
 #[test]
 fn read_events_back_off_and_reset_after_success() {
@@ -24,10 +23,7 @@ fn read_events_back_off_and_reset_after_success() {
 #[test]
 fn state_round_trip() {
     let s = DeviceSnapshot {
-        vendor_id: 0x4C,
-        product_id: 0x265,
-        input_header_size: 4,
-        x: MAGIC_TRACKPAD_2.x,
+        source_open: true,
         qpc_frequency: -5,
         ptp_report_touch: true,
         ..DeviceSnapshot::default()

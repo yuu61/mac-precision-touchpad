@@ -1,29 +1,29 @@
 //! The synthetic HID identity the filter reports upward: report descriptor, HID descriptor and device
 //! attributes (Hid.c:6-140, `StaticHidRegistry.h`).
 //!
-//! The filter has no string table: `IOCTL_HID_GET_STRING` is forwarded to the PDO (spec 5.4).
+//! The filter is installed only on the Bluetooth Magic Trackpad 2, so all three are constants. C
+//! chose the descriptors by the product ID it read at start and failed both queries with
+//! `STATUS_NOT_SUPPORTED` for any other ID, or before it had read one (Hid.c:28-36, 113-120).
+//!
+//! The filter has no string table: `IOCTL_HID_GET_STRING` is answered from the data source's
+//! strings.
 
 use amtptp_core::hid::common::DEVICE_VID;
-use amtptp_core::hid::descriptor::{Axes, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
+use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
 use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_U32_ID, HidDeviceAttributes};
 
+use crate::infrastructure::bcm5974::config::MAGIC_TRACKPAD_2_AXES;
 use crate::infrastructure::magic_trackpad::HID_PID_MAGIC_TRACKPAD_2;
 
 /// `DEVICE_VERSION` (HidCommon.h:43): the version number reported upward in `HID_DEVICE_ATTRIBUTES`.
 pub const DEVICE_VERSION: u16 = 0x0100;
 
-/// The Magic Trackpad 2 axis values hard-coded in `MagicTrackpad2.h`: X 7612 / 1600, Y 1149 / 5065.
-pub const MT2_AXES: Axes = Axes {
-    x_logical_max: 7612,
-    x_physical_max: 1600,
-    y_physical_max: 1149,
-    y_logical_max: 5065,
-};
-
 /// `PtpReportDescriptorMagicTrackpad2`: the touchpad TLC plus the Windows configuration TLC, 511 bytes
-/// (no user-mode-app TLC).
+/// (no user-mode-app TLC). The axes are the Magic Trackpad 2's
+/// ([`crate::bcm5974::config::MAGIC_TRACKPAD_2_AXES`], the values `MagicTrackpad2.h` hard-coded:
+/// X 7612 / 1600, Y 5065 / 1149), as in the USB driver's descriptor for the same trackpad.
 pub static REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] =
-    report_descriptor_u32_id(MT2_AXES);
+    report_descriptor_u32_id(MAGIC_TRACKPAD_2_AXES);
 
 /// `PtpDefaultHidDescriptorMagicTrackpad2`: `09 21 00 01 00 01 22 FF 01`.
 pub static HID_DESCRIPTOR: [u8; HID_DESCRIPTOR_LEN] = HID_DESCRIPTOR_U32_ID;
@@ -35,37 +35,14 @@ const _: () = assert!(
         == REPORT_DESCRIPTOR_U32_ID_LEN
 );
 
-/// The HID descriptor for `IOCTL_HID_GET_DEVICE_DESCRIPTOR`: only product ID 0x0265 has one
-/// (Hid.c:28-36). `None` means `STATUS_NOT_SUPPORTED`. The vendor ID is not checked.
-#[must_use]
-pub fn hid_descriptor_for(product_id: u16) -> Option<&'static [u8]> {
-    match product_id {
-        HID_PID_MAGIC_TRACKPAD_2 => Some(&HID_DESCRIPTOR),
-        _ => None,
-    }
-}
-
-/// The report descriptor for `IOCTL_HID_GET_REPORT_DESCRIPTOR`: only product ID 0x0265 has one
-/// (Hid.c:113-120). `None` means `STATUS_NOT_SUPPORTED`.
-#[must_use]
-pub fn report_descriptor_for(product_id: u16) -> Option<&'static [u8]> {
-    match product_id {
-        HID_PID_MAGIC_TRACKPAD_2 => Some(&REPORT_DESCRIPTOR),
-        _ => None,
-    }
-}
-
 /// `IOCTL_HID_GET_DEVICE_ATTRIBUTES` (Hid.c:78-83): the fake vendor ID 0x8910, the **real** product
-/// ID and version 0x0100, for any product ID. Write it with [`HidDeviceAttributes::write_to`], which
-/// zeroes the reserved fields.
-#[must_use]
-pub const fn device_attributes(product_id: u16) -> HidDeviceAttributes {
-    HidDeviceAttributes {
-        vendor_id: DEVICE_VID,
-        product_id,
-        version_number: DEVICE_VERSION,
-    }
-}
+/// ID 0x0265 and version 0x0100. Write it with [`HidDeviceAttributes::write_to`], which zeroes the
+/// reserved fields.
+pub const DEVICE_ATTRIBUTES: HidDeviceAttributes = HidDeviceAttributes {
+    vendor_id: DEVICE_VID,
+    product_id: HID_PID_MAGIC_TRACKPAD_2,
+    version_number: DEVICE_VERSION,
+};
 
 #[cfg(test)]
 mod tests {
@@ -82,11 +59,20 @@ mod tests {
             REPORT_DESCRIPTOR[505..],
             [0x95, 0x06, 0xB1, 0x03, 0xC0, 0xC0]
         );
-        assert!(hid_descriptor_for(0x0266).is_none());
-        assert!(report_descriptor_for(0).is_none());
         assert_eq!(
-            device_attributes(0x0265).header_bytes(),
+            DEVICE_ATTRIBUTES.header_bytes(),
             [0x20, 0, 0, 0, 0x10, 0x89, 0x65, 0x02, 0x00, 0x01]
         );
+    }
+
+    /// Both drivers of the Magic Trackpad 2 report the same descriptor for it.
+    #[test]
+    fn same_descriptor_as_the_usb_driver() {
+        use crate::usb::config::config_for_pid;
+        use crate::usb::hid::report_descriptor_for;
+
+        let usb = config_for_pid(HID_PID_MAGIC_TRACKPAD_2);
+        assert_eq!(usb.identification, HID_PID_MAGIC_TRACKPAD_2);
+        assert_eq!(report_descriptor_for(usb), &REPORT_DESCRIPTOR);
     }
 }

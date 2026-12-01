@@ -9,7 +9,7 @@ use amtptp_core::hid::status::{
 use super::{FilterIo, issue_backlog_reads};
 use crate::application::bluetooth::{DeviceState, SwitchCaller, SwitchStart, SwitchTicket};
 use crate::bluetooth::config::CONFIGURE_RETRY_DUE_TIME;
-use crate::infrastructure::magic_trackpad::{HID_PID_MAGIC_TRACKPAD_2, HID_VID_APPLE_BT};
+use crate::infrastructure::magic_trackpad::MODE_SWITCH;
 
 /// Forgets the tracked contacts, under the pipeline lock.
 fn reset_contacts<Io: FilterIo>(io: &mut Io) {
@@ -18,13 +18,11 @@ fn reset_contacts<Io: FilterIo>(io: &mut Io) {
 
 /// `PtpFilterPrepareHardware` (Device.c:104-130): clears `DeviceConfigured`, turns both
 /// selective-reporting switches on (not in C: the state is not kept across a power reset) and
-/// forgets the tracked contacts. Returns `STATUS_SUCCESS`.
+/// forgets the tracked contacts. Returns `STATUS_SUCCESS`. The reporting clock is kept.
 ///
-/// VID, PID and version are kept (P3 fix of HF-B30). They identify the lower device, which a PnP stop
-/// and restart (resource rebalance: `D0Exit`, `PrepareHardware`, `D0Entry`, `SelfManagedIoRestart`)
-/// does not change, and only `SelfManagedIoInit` sets them. The C driver zeroed them here, so after a
-/// rebalance the mode switch failed with `STATUS_NOT_SUPPORTED` forever while the restart reported
-/// success. Transport parameters and the reporting clock are kept too.
+/// C also zeroed VID, PID and version here, which only `SelfManagedIoInit` set, so after a PnP stop
+/// and restart (resource rebalance) the mode switch failed with `STATUS_NOT_SUPPORTED` forever while
+/// the restart reported success (HF-B30). The port's identity is a constant.
 pub fn prepare_hardware<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> NtStatus {
     state.power().forget_configuration();
     state.reset_selective_reporting();
@@ -85,15 +83,14 @@ fn cancel_reads<Io: FilterIo>(io: &mut Io) -> usize {
 /// `PtpFilterSelfManagedIoInit` (Device.c:184-245), run once at the first start.
 ///
 /// The C driver applied the HIDCLASS detour here and read VID, PID and version from the PDO through
-/// it. The detour is gone ([`crate::bluetooth::bth`]): the device's identity is static, the
-/// Bluetooth Magic Trackpad 2 (the only node the INF installs the filter on), and is set before the
-/// upper HIDCLASS asks for the descriptors. The data source (the vendor collection) opens
-/// asynchronously; the driver reports it with [`source_opened`], which configures the device.
+/// it. The detour is gone ([`crate::bluetooth::bth`]), and the device's identity is a constant: the
+/// Bluetooth Magic Trackpad 2, the only node the INF installs the filter on. The data source (the
+/// vendor collection) opens asynchronously; the driver reports it with [`source_opened`], which
+/// configures the device.
 ///
 /// If the source is already open, the device is configured as by [`recovery_timer`]. Always returns
 /// `STATUS_SUCCESS`.
 pub fn self_managed_io_init<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> NtStatus {
-    state.set_ids(HID_VID_APPLE_BT, HID_PID_MAGIC_TRACKPAD_2, 0);
     let _switched = switch_mode(io, state, SwitchCaller::Configure);
     STATUS_SUCCESS
 }
@@ -177,7 +174,7 @@ fn send_claimed_switch<Io: FilterIo>(
     state: &DeviceState,
     ticket: SwitchTicket,
 ) -> NtStatus {
-    let status = configure_multitouch(io, state);
+    let status = configure_multitouch(io);
     let succeeded = nt_success(status);
     if ticket.configures() && succeeded {
         let frequency = io.query_performance_frequency();
@@ -195,19 +192,14 @@ fn send_claimed_switch<Io: FilterIo>(
 
 /// `PtpFilterConfigureMultiTouch` (Device.c:286-422): the "wellspring" mode switch.
 ///
-/// Selects the report for the device's transport, applies its input layout and sends the report to
-/// the data source as one synchronous `IOCTL_HID_SET_FEATURE` (C built a request with a 32-byte
-/// `HID_XFER_PACKET` for the PDO in five framework calls). Returns the status of that request
-/// (HF-B13: C took a `TRUE` send for success), the status of the transport selection for a device
-/// it does not support, or `STATUS_INVALID_DEVICE_STATE` while the source's target is not
+/// Sends [`MODE_SWITCH`] to the data source as one synchronous `IOCTL_HID_SET_FEATURE` (C chose the
+/// report and the input layout by vendor ID, and built a request with a 32-byte `HID_XFER_PACKET`
+/// for the PDO in five framework calls). Returns the status of that request (HF-B13: C took a
+/// `TRUE` send for success), or `STATUS_INVALID_DEVICE_STATE` while the source's target is not
 /// published.
-pub fn configure_multitouch<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> NtStatus {
-    let report = match state.mode_switch_report() {
-        Ok(report) => report,
-        Err(status) => return status,
-    };
+pub fn configure_multitouch<Io: FilterIo>(io: &mut Io) -> NtStatus {
     match io.source_target() {
-        Some(target) => io.send_mode_switch(target, report),
+        Some(target) => io.send_mode_switch(target, MODE_SWITCH),
         None => STATUS_INVALID_DEVICE_STATE,
     }
 }

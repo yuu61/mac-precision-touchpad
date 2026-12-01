@@ -55,8 +55,9 @@ fn in_flight(m: &Bt) -> usize {
     m.pipeline.reads.in_flight()
 }
 
-/// `Init -> D0Exit -> PrepareHardware -> D0Entry -> Restart` (a resource rebalance): the IDs survive
-/// `PrepareHardware`, so the restart sends the Bluetooth mode switch again and configures the device.
+/// `Init -> D0Exit -> PrepareHardware -> D0Entry -> Restart` (a resource rebalance): the restart
+/// sends the mode switch again and configures the device (C zeroed the IDs in `PrepareHardware`, so
+/// its mode switch failed from then on: HF-B30).
 #[test]
 fn pnp_restart_sends_the_mode_switch_again() {
     let (state, mut m) = bluetooth();
@@ -75,7 +76,6 @@ fn pnp_restart_sends_the_mode_switch_again() {
         [0xF1, 0x02, 0x01].as_slice()
     );
     assert!(state.device_configured());
-    assert_eq!((state.vendor_id(), state.product_id()), (0x004C, 0x0265));
     assert_eq!(timer_starts(&m), 0);
 }
 

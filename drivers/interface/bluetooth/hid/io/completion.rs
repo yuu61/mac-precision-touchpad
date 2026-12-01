@@ -33,13 +33,13 @@ impl LowerReadOwner for DeviceContext {
                 packet: completed.buffer,
             },
         );
-        trace_completion(self, completion, status);
+        trace_completion(completion, status);
     }
 }
 
 /// Traces the outcomes of a lower read that are not the normal report path. The events of the
 /// steps that run under the pipeline lock are written here, once it is released.
-fn trace_completion(ctx: &DeviceContext, completion: ReadCompletion, status: NtStatus) {
+fn trace_completion(completion: ReadCompletion, status: NtStatus) {
     let ReadCompletion::Handled {
         class,
         length,
@@ -56,16 +56,6 @@ fn trace_completion(ctx: &DeviceContext, completion: ReadCompletion, status: NtS
         return;
     };
     match class {
-        LowerReadClass::UnsupportedVendor => {
-            let vendor_id = ctx.state.vendor_id();
-            tlg::write_event!(
-                PROVIDER,
-                "UnsupportedDeviceInput",
-                level(Error),
-                keyword(KW_INPUT),
-                u16_hex("VendorID", &vendor_id)
-            );
-        }
         LowerReadClass::Failed { status } => {
             tlg::write_event!(
                 PROVIDER,

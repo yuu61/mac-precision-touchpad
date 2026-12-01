@@ -12,7 +12,7 @@ use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
 use amtptp_core::hid::pipeline::{CompletedRead, LockedIo as _};
 use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_STATE};
 use amtptp_usb_bt::bluetooth::io::{
-    DeviceAdd, FailedAction, FilterIo, ReadCompletion, UpperRequests, lower_read_completed,
+    DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed,
 };
 use amtptp_usb_bt::bluetooth::{DeviceState, LowerReadClass, ModeSwitch, REPORT_BUFFER_SIZE};
 use framework::{LowerState, Model, Read, Upper, st};
@@ -39,8 +39,8 @@ pub struct BtFramework {
     pub mode_switch_status: NtStatus,
     /// Every mode switch sent.
     pub mode_switches: Vec<ModeSwitch>,
-    /// Every `WdfDeviceSetFailed`.
-    pub failed: Vec<FailedAction>,
+    /// How many `WdfDeviceSetFailed` calls were made.
+    pub failed: usize,
     /// The feature packets of the upper requests that carry one (none: a NULL `UserBuffer`).
     pub features: BTreeMap<Upper, Feature>,
     /// What `copy_string` answers (default: the source has not been opened).
@@ -102,9 +102,9 @@ impl FilterIo for Bt {
         status
     }
 
-    fn fail_device(&mut self, action: FailedAction) {
-        self.ext.failed.push(action);
-        self.call(format!("WdfDeviceSetFailed({action:?})"));
+    fn fail_device(&mut self) {
+        self.ext.failed += 1;
+        self.call("WdfDeviceSetFailed(AttemptRestart)".to_owned());
     }
 }
 

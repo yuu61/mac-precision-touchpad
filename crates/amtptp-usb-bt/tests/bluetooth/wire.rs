@@ -19,18 +19,22 @@
 //!   (`send_true_status_fail`: C took a `TRUE` send for success);
 //! - the recovery timer works only on a device in D0, does nothing but the backlog for a configured
 //!   device, and no longer issues a lower read after a failed mode switch (`timer-*`; HF-B12);
-//! - HF-B30: `PrepareHardware` keeps the IDs, so a PnP restart behaves like a resume (`pnp-restart-*`),
-//!   except that it also turns both selective-reporting switches back on.
+//! - HF-B30: C's `PrepareHardware` zeroed the IDs, which the port does not have, so a PnP restart
+//!   behaves like a resume (`pnp-restart-*`), except that it also turns both selective-reporting
+//!   switches back on.
 //!
 //! Two `SelfManagedIoRestart` records (`restart-*-send_true_status_fail`) start configured. The
 //! port's `D0Exit` clears `DeviceConfigured` and a restart always follows one, so they run from the
 //! same state unconfigured and end unconfigured; C kept the flag it had (HF-B12).
 //!
 //! The start changed with the data source (the HIDCLASS detour is gone, `amtptp_usb_bt::bluetooth::bth`):
-//! `SelfManagedIoInit` sets the static Bluetooth identity, and the mode switch is sent when the source
-//! opens. A Bluetooth start record is replayed as init + `source_opened` and expects the C sequence
-//! without the detour and the attribute query (version 0: nothing reads it); the start records of other
-//! identities are counted as removed, and a restart before the source opened does nothing.
+//! the mode switch is sent when the source opens. A start record is replayed as init + `source_opened`
+//! and expects the C sequence without the detour and the attribute query, and a restart before the
+//! source opened does nothing.
+//!
+//! The device's identity is static, the Bluetooth Magic Trackpad 2: the records of any other identity
+//! (the USB transport, a non-Apple vendor, another product ID), whose mode switch or failure C chose
+//! by the IDs it read, are counted as removed.
 
 use super::common;
 use super::model::{device, pending_reads};
@@ -49,17 +53,12 @@ const FAULT_BEFORE_SEND: &str =
     "fault in a step the port does not have: the status of its one SET_FEATURE";
 const P3_SEND_STATUS: &str = "P3 HF-B13: a sent mode switch the lower driver failed";
 const P3_TIMER: &str = "P3: recovery timer gated to D0, no read after a failed switch";
-const P3_PNP_RESTART: &str = "P3 HF-B30: PnP restart keeps the IDs (= resume)";
+const P3_PNP_RESTART: &str = "P3 HF-B30: a PnP restart is a resume (C zeroed the IDs)";
 const SOURCE_START: &str =
     "data source: Bluetooth start = init + source opened (no detour, no attribute query)";
 const REMOVED_IDENTITY: &str =
-    "removed: start of a non-Bluetooth identity (the identity is static now)";
+    "removed: a device other than the Bluetooth Magic Trackpad 2 (the identity is static now)";
 const SOURCE_RESTART: &str = "data source: restart before the source opened does nothing";
-
-/// The Bluetooth start records (VID 0x004C, PID 0x0265), with or without a fault.
-fn is_bluetooth_start(case: &str) -> bool {
-    case == "start-bt" || case.starts_with("start-bt-")
-}
 
 /// A fault in a step of C's mode switch before its send, which the port does not have.
 fn is_before_send(fault: &str) -> bool {
@@ -237,7 +236,7 @@ fn replay_wire() {
         let case = r.case();
         let op = r.get("op");
         let fault = r.opt("fault").unwrap_or("none");
-        if op == "PtpFilterSelfManagedIoInit" && !is_bluetooth_start(case) {
+        if !is_bluetooth_trackpad(r) {
             tally.add(REMOVED_IDENTITY);
             continue;
         }
@@ -251,7 +250,6 @@ fn replay_wire() {
                 .position(|e| e.starts_with("WdfIoTargetSendInternalIoctlSynchronously("))
                 .expect("C queried the attributes");
             want.events.drain(..=attributes);
-            want.st_out = with_state(&want.st_out, "ver", "0x0000");
             want.bucket = SOURCE_START;
         }
         if case == "restart-without-detour" {
@@ -276,7 +274,7 @@ fn replay_wire() {
         let group = ["start-", "resume-", "timer-", "pnp-restart-"]
             .iter()
             .find_map(|p| case.strip_prefix(p))
-            .filter(|cfg| ["bt", "usb", "nonapple", "bt_pid0266"].contains(cfg))
+            .filter(|cfg| *cfg == "bt")
             .map(str::to_owned);
         let before = group
             .as_ref()
@@ -300,11 +298,7 @@ fn replay_wire() {
                 recovery_timer(&mut m, &state);
                 None
             }
-            "PtpFilterConfigureMultiTouch" => {
-                assert_eq!(i128::from(snap_in.vendor_id), r.num("vid"));
-                assert_eq!(i128::from(snap_in.product_id), r.num("pid"));
-                Some(configure_multitouch(&mut m, &state))
-            }
+            "PtpFilterConfigureMultiTouch" => Some(configure_multitouch(&mut m)),
             "PtpFilterDeviceD0Exit+PtpFilterDeviceD0Entry+PtpFilterSelfManagedIoRestart" => {
                 assert_eq!(d0_exit(&mut m, &state).status, 0);
                 assert_eq!(d0_entry(&state), 0);
@@ -368,14 +362,14 @@ fn replay_wire() {
         tally.add(want.bucket);
     }
     let total = tally.assert(&[
-        (EXACT, 16),
-        (FAULT, 4),
-        (FAULT_BEFORE_SEND, 12),
-        (P3_SEND_STATUS, 4),
-        (P3_TIMER, 12),
-        (P3_PNP_RESTART, 4),
+        (EXACT, 2),
+        (FAULT, 2),
+        (FAULT_BEFORE_SEND, 6),
+        (P3_SEND_STATUS, 2),
+        (P3_TIMER, 5),
+        (P3_PNP_RESTART, 1),
         (SOURCE_START, 5),
-        (REMOVED_IDENTITY, 7),
+        (REMOVED_IDENTITY, 41),
         (SOURCE_RESTART, 1),
     ]);
     assert_eq!(total, TOTAL);

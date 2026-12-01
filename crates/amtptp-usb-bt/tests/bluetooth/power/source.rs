@@ -22,7 +22,6 @@ fn the_source_opening_configures_the_device_and_serves_parked_reads() {
     let (state, mut m) = bluetooth();
     assert_eq!(d0_entry(&state), 0);
     assert_eq!(self_managed_io_init(&mut m, &state), 0);
-    assert_eq!((state.vendor_id(), state.product_id()), (0x004C, 0x0265));
     assert!(!state.source_open() && !state.device_configured());
     assert!(m.fw.calls.is_empty(), "{:?}", m.fw.calls);
     let _first = read_report(&state, &mut m);

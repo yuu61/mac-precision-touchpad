@@ -7,8 +7,11 @@
 //! (`common::calls`).
 //!
 //! The HIDCLASS detour is gone (the data source replaces it, `amtptp_usb_bt::bluetooth::bth`): its
-//! records are counted as removed, `SelfManagedIoInit` is checked against the new start (static
-//! identity, no I/O until the source opens), and `GET_STRING` against the data source's strings.
+//! records are counted as removed, `SelfManagedIoInit` is checked against the new start (no I/O until
+//! the source opens), and `GET_STRING` against the data source's strings.
+//!
+//! The device's identity and input layout are constants (`common::parse_state`): C's
+//! `PrepareHardware` zeroed the IDs (HF-B30), which the port does not have, so that record is exact.
 
 use super::common;
 use super::model::{Bt, complete_read, completed, device, pending_reads, read_buffer, upper};
@@ -28,10 +31,9 @@ const TOTAL: usize = 53;
 const SKIP_DRIVER_ENTRY: &str = "skipped: DriverEntry/driver cleanup are glue-only (WdfDriverCreate status passthrough, no core logic)";
 const ADD_EXACT: &str = "AddDevice exact";
 const ADD_P2: &str = "AddDevice P2-fixed (HF-B16/HF-B17)";
-const P3: &str = "P3-fixed (HF-B30 IDs kept; work item and timer gated)";
+const P3: &str = "P3-fixed (work item and timer gated)";
 const REMOVED_DETOUR: &str = "removed: the HIDCLASS detour (replaced by the data source)";
-const SOURCE_INIT: &str =
-    "data source: SelfManagedIoInit sets the static identity and waits for the source";
+const SOURCE_INIT: &str = "data source: SelfManagedIoInit waits for the source";
 const SOURCE_STRING: &str = "data source: GET_STRING answered from the source's strings";
 const REORDERED: &str = "reordered: an unsent read is deleted before the timer starts";
 
@@ -55,16 +57,6 @@ fn changed_expectation(
     r: &Rec,
 ) -> Option<(Vec<String>, DeviceSnapshot, Option<i128>, &'static str)> {
     let (events, state, pending) = match case {
-        // HF-B30: PrepareHardware no longer zeroes the IDs.
-        "prepare-hardware-after-start" => {
-            let st_in = parse_state(r.get("st_in"));
-            let mut out = parse_state(r.get("st_out"));
-            out.vendor_id = st_in.vendor_id;
-            out.product_id = st_in.product_id;
-            out.version_number = st_in.version_number;
-            out.ptp_input_on = true;
-            (events(r), out, None)
-        }
         // C issued a read for an unconfigured device, and the timer marked a device without the detour
         // configured; both now do nothing.
         "workitem-run-unconfigured" | "timer-without-detour" => {
@@ -289,11 +281,7 @@ fn replay_lifecycle() {
                     "{case}"
                 );
                 assert!(m.fw.calls.is_empty(), "{case}: {:?}", m.fw.calls);
-                let mut want = snap;
-                want.vendor_id = 0x004C;
-                want.product_id = 0x0265;
-                want.version_number = 0;
-                assert_eq!(state.snapshot(), want, "{case}");
+                assert_eq!(state.snapshot(), snap, "{case}");
                 tally.add(SOURCE_INIT);
                 continue;
             }
@@ -396,12 +384,12 @@ fn replay_lifecycle() {
         (SKIP_DRIVER_ENTRY, 3),
         (ADD_EXACT, 5),
         (ADD_P2, 4),
-        (P3, 3),
+        (P3, 2),
         (REORDERED, 1),
         (REMOVED_DETOUR, 13),
         (SOURCE_INIT, 11),
         (SOURCE_STRING, 2),
-        ("exact", 11),
+        ("exact", 12),
     ]);
     assert_eq!(total, TOTAL);
 }

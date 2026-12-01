@@ -12,8 +12,8 @@ mod fixture;
 
 pub use calls::{MODE_SWITCH, c_calls, port_calls};
 pub use fixture::{
-    Rec, Tally, ev_args, ev_name_result, events, load, num, parse_state, st, started, status,
-    to_hex,
+    Rec, Tally, ev_args, ev_name_result, events, is_bluetooth_trackpad, load, num, parse_state, st,
+    started, state_identity, status, to_hex,
 };
 
 /// Information preset on every upper request (README 2.2).

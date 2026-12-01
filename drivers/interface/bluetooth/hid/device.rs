@@ -422,7 +422,7 @@ unsafe extern "C" fn evt_device_d0_exit(
     exited.status
 }
 
-/// Traces the identification state after a configuration attempt.
+/// Traces the device state after a configuration attempt.
 fn trace_configuration(event_is_init: bool, ctx: &DeviceContext, status: NtStatus) {
     let s = ctx.state.snapshot();
     if event_is_init {
@@ -432,9 +432,6 @@ fn trace_configuration(event_is_init: bool, ctx: &DeviceContext, status: NtStatu
             level(Informational),
             keyword(KW_DEVICE),
             win_ntstatus("Status", &status),
-            u16_hex("VendorID", &s.vendor_id),
-            u16_hex("ProductID", &s.product_id),
-            u16_hex("VersionNumber", &s.version_number),
             bool8("DeviceConfigured", &s.device_configured),
             bool8("SourceOpen", &s.source_open)
         );
@@ -445,16 +442,15 @@ fn trace_configuration(event_is_init: bool, ctx: &DeviceContext, status: NtStatu
             level(Informational),
             keyword(KW_DEVICE),
             win_ntstatus("Status", &status),
-            u16_hex("VendorID", &s.vendor_id),
-            u16_hex("ProductID", &s.product_id),
             bool8("DeviceConfigured", &s.device_configured)
         );
     }
 }
 
 /// `PtpFilterSelfManagedIoInit` (Device.c:184-245), once at the first start (`PASSIVE_LEVEL`): the
-/// static identity (the core), then the search for the data source ([`source::start`]), whose opening
-/// sends the mode switch and issues the lower reads parked upper reads are missing. A failure to
+/// core (a mode switch if the source is already open), then the search for the data source
+/// ([`source::start`]), whose opening sends the mode switch and issues the lower reads parked upper
+/// reads are missing. A failure to
 /// start the search fails the start: the device could never deliver input.
 unsafe extern "C" fn evt_device_self_managed_io_init(device: WDFDEVICE) -> NTSTATUS {
     // SAFETY: PnP callback of a live device of this driver.

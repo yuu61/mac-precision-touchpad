@@ -2,7 +2,7 @@
 
 use core::fmt::Write as _;
 
-use amtptp_usb_bt::bluetooth::{Bcm5974Param, DeviceSnapshot, NtStatus};
+use amtptp_usb_bt::bluetooth::{DeviceSnapshot, NtStatus};
 
 /// One fixture record: the `key=value` tokens in file order.
 #[derive(Debug, Clone)]
@@ -99,8 +99,61 @@ pub fn status(s: &str) -> NtStatus {
     num(s) as u32 as i32
 }
 
+/// The identity of the Bluetooth Magic Trackpad 2, the only device the filter is installed on.
+const BLUETOOTH_TRACKPAD: (i128, i128) = (0x004C, 0x0265);
+
+/// The VID and PID in a state (README 2.1): zero before C identified the device.
+pub fn state_identity(text: &str) -> (i128, i128) {
+    let value = |key: &str| {
+        text.split(',')
+            .find_map(|pair| pair.strip_prefix(&format!("{key}:")))
+            .map_or_else(|| panic!("{key} in {text}"), num)
+    };
+    (value("vid"), value("pid"))
+}
+
+/// Whether the record is of the Bluetooth Magic Trackpad 2, or of a device C never identified. The
+/// identity is the one C was configuring with (`vid`, `pid`) or had read at start (`attr_vid`,
+/// `attr_pid`), else the first non-zero one of its state after the operation (a start reads it) and
+/// before it.
+pub fn is_bluetooth_trackpad(r: &Rec) -> bool {
+    let identity = [("vid", "pid"), ("attr_vid", "attr_pid")]
+        .into_iter()
+        .find_map(|(vid, pid)| Some((num(r.opt(vid)?), num(r.opt(pid)?))))
+        .or_else(|| {
+            ["st_out", "st_in"]
+                .into_iter()
+                .filter_map(|key| r.opt(key))
+                .map(state_identity)
+                .find(|identity| *identity != (0, 0))
+        });
+    identity.is_none_or(|identity| identity == BLUETOOTH_TRACKPAD)
+}
+
+/// The values the rest of C's identity and its input layout (`ver` .. `y`) may hold in a replayed
+/// state: those of the Bluetooth Magic Trackpad 2 (version 0x0100, header 4, finger record 9,
+/// button byte 1, the trackpad's X and Y bounds), zero before C identified the device, or 77, the
+/// oracle's marker for a layout `ConfigureMultiTouch` overwrites.
+const C_CONSTANTS: [(&str, &[&str]); 7] = [
+    ("ver", &["0x0000", "0x0100"]),
+    ("hdr", &["0", "4", "77"]),
+    ("fsz", &["0", "9", "77"]),
+    ("fdelta", &["0", "77"]),
+    ("bdelta", &["0", "1", "77"]),
+    ("x", &["0/0/0", "77/77/77", "250/-3678/3934"]),
+    ("y", &["0/0/0", "77/77/77", "250/-2479/2586"]),
+];
+
 /// Parses an `st_in` / `st_out` value (README 2.1).
+///
+/// The port has no field for C's identity and input layout: they are constants of the Bluetooth
+/// Magic Trackpad 2. The state must still hold its identity or none, and each other field one of
+/// its [`C_CONSTANTS`], so a record of another device cannot be replayed as this one.
 pub fn parse_state(text: &str) -> DeviceSnapshot {
+    assert!(
+        matches!(state_identity(text), (0, 0) | BLUETOOTH_TRACKPAD),
+        "not the Bluetooth Magic Trackpad 2: {text}"
+    );
     let mut state = DeviceSnapshot::default();
     // C's `IsHidIoDetourCompleted` and `HidIoTarget != NULL` together are the port's open data source.
     let (mut detour, mut target) = (false, false);
@@ -108,23 +161,17 @@ pub fn parse_state(text: &str) -> DeviceSnapshot {
         let (key, value) = pair
             .split_once(':')
             .unwrap_or_else(|| panic!("bad state {pair}"));
-        let axis = |value: &str| {
-            let bounds: Vec<i32> = value.split('/').map(|item| num(item) as i32).collect();
-            Bcm5974Param {
-                min: bounds[1],
-                max: bounds[2],
-            }
-        };
+        if key == "vid" || key == "pid" {
+            continue;
+        }
+        if let Some((_, allowed)) = C_CONSTANTS.iter().find(|(k, _)| *k == key) {
+            assert!(
+                allowed.contains(&value),
+                "{key}:{value} is not the Bluetooth Magic Trackpad 2's, in {text}"
+            );
+            continue;
+        }
         match key {
-            "vid" => state.vendor_id = num(value) as u16,
-            "pid" => state.product_id = num(value) as u16,
-            "ver" => state.version_number = num(value) as u16,
-            "hdr" => state.input_header_size = num(value) as usize,
-            "fsz" => state.input_finger_size = num(value) as usize,
-            "fdelta" => state.input_finger_delta = num(value) as usize,
-            "bdelta" => state.input_button_delta = num(value) as usize,
-            "x" => state.x = axis(value),
-            "y" => state.y = axis(value),
             "cfg" => state.device_configured = value == "1",
             "detour" => detour = value == "1",
             "target" => target = value == "1",
@@ -169,24 +216,9 @@ pub fn ev_args(e: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The state of a started device on the given transport (what `SelfManagedIoInit` leaves).
-pub fn started(vid: u16, hdr: usize) -> DeviceSnapshot {
+/// The state of a started device: configured, its data source open.
+pub fn started() -> DeviceSnapshot {
     DeviceSnapshot {
-        vendor_id: vid,
-        product_id: 0x0265,
-        version_number: 0x0100,
-        input_header_size: hdr,
-        input_finger_size: 9,
-        input_finger_delta: 0,
-        input_button_delta: 1,
-        x: Bcm5974Param {
-            min: -3678,
-            max: 3934,
-        },
-        y: Bcm5974Param {
-            min: -2479,
-            max: 2586,
-        },
         device_configured: true,
         source_open: true,
         ptp_input_on: true,

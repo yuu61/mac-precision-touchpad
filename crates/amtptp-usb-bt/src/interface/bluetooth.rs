@@ -5,10 +5,9 @@ pub use crate::application::bluetooth::{
 };
 pub use crate::infrastructure::bth;
 pub use crate::infrastructure::magic_trackpad::{
-    Bcm5974Param, FINGER_RECORD_LEN, HID_PID_MAGIC_TRACKPAD_2, HID_VID_APPLE_BT, HID_VID_APPLE_USB,
-    HID_XFER_PACKET_LEN, HID_XFER_PACKET_SIZE, InputLayout, ModeSwitch, Transport, TransportParams,
-    XFER_REPORT_BUFFER_LEN_OFFSET, XFER_REPORT_BUFFER_OFFSET, XFER_REPORT_ID_OFFSET, contact_count,
-    decode_raw_packet, is_apple_vendor, multitouch_report_id, parse_finger,
+    BUTTON_OFFSET, FINGER_RECORD_LEN, HEADER_LEN, HID_PID_MAGIC_TRACKPAD_2, HID_XFER_PACKET_LEN,
+    HID_XFER_PACKET_SIZE, MODE_SWITCH, ModeSwitch, XFER_REPORT_BUFFER_LEN_OFFSET,
+    XFER_REPORT_BUFFER_OFFSET, XFER_REPORT_ID_OFFSET, decode_raw_packet, parse_finger,
 };
 pub mod config;
 mod descriptor;
@@ -24,10 +23,7 @@ pub use amtptp_core::hid::ioctl::InternalIoctl;
 pub use amtptp_core::hid::read_tracker::{
     LowerReadOrigin, PostSendAction, ReadTicket, ReadTracker, SuspendedReads,
 };
-pub use descriptor::{
-    DEVICE_VERSION, HID_DESCRIPTOR, MT2_AXES, REPORT_DESCRIPTOR, device_attributes,
-    hid_descriptor_for, report_descriptor_for,
-};
+pub use descriptor::{DEVICE_ATTRIBUTES, DEVICE_VERSION, HID_DESCRIPTOR, REPORT_DESCRIPTOR};
 pub use feature::{check_xfer_length, decode_set_feature, get_feature_report};
 pub use input::{REPORT_BUFFER_SIZE, build_report, classify_lower_read, finish_tracked_report};
 pub use status::{

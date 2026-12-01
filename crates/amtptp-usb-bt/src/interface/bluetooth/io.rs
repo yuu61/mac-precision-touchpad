@@ -47,15 +47,6 @@ use crate::application::bluetooth::{DeviceState, LowerReadClass, ReadAction, Swi
 use crate::infrastructure::bth::{PADDED_REPORT_LEN, PaddedReport, unpad_report};
 use crate::infrastructure::magic_trackpad::{ModeSwitch, decode_raw_packet};
 
-/// `WDF_DEVICE_FAILED_ACTION` of [`FilterIo::fail_device`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FailedAction {
-    /// `WdfDeviceFailedAttemptRestart`: a lower read could not be built.
-    AttemptRestart,
-    /// `WdfDeviceFailedNoRestart`: the lower device is not an Apple trackpad.
-    NoRestart,
-}
-
 /// The framework calls of the filter that the read pipeline does not already name. The lower reads
 /// and the mode switch go to the data source, the vendor collection that `AmtPtpBthFilter` declares
 /// ([`LowerReads::Target`]).
@@ -77,8 +68,8 @@ pub trait FilterIo: LowerReads {
     /// synchronously. Only called at `PASSIVE_LEVEL`.
     fn send_mode_switch(&mut self, target: Self::Target, report: ModeSwitch) -> NtStatus;
 
-    /// `WdfDeviceSetFailed`.
-    fn fail_device(&mut self, action: FailedAction);
+    /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`: a lower read could not be built.
+    fn fail_device(&mut self);
 }
 
 /// Why a lower read was not registered.
@@ -171,10 +162,10 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
                 io.start_recovery_timer(TRANSPORT_RETRY_DUE_TIME);
             }
         }
-        Issued::Failed(IssueFailure::Memory(_)) => io.fail_device(FailedAction::AttemptRestart),
+        Issued::Failed(IssueFailure::Memory(_)) => io.fail_device(),
         Issued::Failed(IssueFailure::Format(_)) => {
             if state.power().unchanged_since(seen) {
-                io.fail_device(FailedAction::AttemptRestart);
+                io.fail_device();
             }
         }
         Issued::Sent | Issued::Refused(_) => {}
@@ -291,14 +282,13 @@ pub fn lower_read_completed<Io: FilterIo>(
         information,
         packet,
     } = completed;
-    let layout = state.input_layout();
     let (length, first_byte) = unpadded(status, information, packet);
-    let class = classify_lower_read(state.vendor_id(), &layout, status, length, first_byte);
+    let class = classify_lower_read(status, length, first_byte);
     let frame = if let LowerReadClass::Report {
         length: report_length,
     } = class
     {
-        Some(decode_raw_packet(&layout, report_length, packet))
+        Some(decode_raw_packet(report_length, packet))
     } else {
         None
     };
@@ -335,7 +325,6 @@ pub fn lower_read_completed<Io: FilterIo>(
         None => ReadCompletion::Stale,
         Some((action, delivered)) => {
             match action {
-                ReadAction::FailDevice => io.fail_device(FailedAction::NoRestart),
                 ReadAction::Retry => io.enqueue_recovery_work_item(),
                 ReadAction::ArmTimer => io.start_recovery_timer(TRANSPORT_RETRY_DUE_TIME),
                 ReadAction::Drop | ReadAction::Deliver(_) => {}
