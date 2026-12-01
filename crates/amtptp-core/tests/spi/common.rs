@@ -1,7 +1,10 @@
 //! Shared fixture parsing for the C-oracle replay tests (see `tests/spi/fixtures/README.md`).
 
-use core::fmt::Write as _;
 use std::collections::BTreeMap;
+
+#[path = "../support/fixture.rs"]
+mod format;
+pub use format::{Tally, hex, to_hex};
 
 /// One fixture line: `key=value` fields, split at the first `=`.
 #[derive(Debug, Clone)]
@@ -61,48 +64,13 @@ impl Record {
     }
 }
 
-pub fn hex(s: &str) -> Vec<u8> {
-    if s == "-" {
-        return Vec::new();
-    }
-    assert!(s.len().is_multiple_of(2), "odd hex length");
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2).expect("ASCII hex bytes"), 16).expect("hex"))
-        .collect()
-}
-
-pub fn to_hex(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return "-".to_owned();
-    }
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(hex, "{byte:02x}").expect("formatting hex into a String");
-    }
-    hex
-}
-
 /// Loads `tests/spi/fixtures/<name>` and parses every non-empty line.
 pub fn load(name: &str) -> Vec<Record> {
-    let path = format!("{}/tests/spi/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    text.lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| {
-            let mut fields = BTreeMap::new();
-            for tok in l.split(' ') {
-                let (k, v) = tok
-                    .split_once('=')
-                    .unwrap_or_else(|| panic!("{name}:{}: bad token `{tok}`", i + 1));
-                let prev = fields.insert(k.to_owned(), v.to_owned());
-                assert!(prev.is_none(), "{name}:{}: duplicate key {k}", i + 1);
-            }
-            Record {
-                line: i + 1,
-                fields,
-            }
+    format::records(env!("CARGO_MANIFEST_DIR"), "spi", name)
+        .into_iter()
+        .map(|(line, fields)| Record {
+            line,
+            fields: fields.into_iter().collect(),
         })
         .collect()
 }
@@ -140,24 +108,4 @@ pub fn wdf_failures(r: &Record) -> Vec<(String, String)> {
             (f.to_owned(), s.to_owned())
         })
         .collect()
-}
-
-/// Counts records by a named outcome and checks the totals at the end.
-#[derive(Default, Debug)]
-pub struct Tally {
-    pub counts: BTreeMap<&'static str, usize>,
-}
-
-impl Tally {
-    pub fn add(&mut self, bucket: &'static str) {
-        *self.counts.entry(bucket).or_default() += 1;
-    }
-
-    pub fn get(&self, bucket: &str) -> usize {
-        self.counts.get(bucket).copied().unwrap_or(0)
-    }
-
-    pub fn total(&self) -> usize {
-        self.counts.values().sum()
-    }
 }

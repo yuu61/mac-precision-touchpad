@@ -9,12 +9,14 @@ mod hashes;
 
 use std::collections::BTreeMap;
 
-use amtptp_core::hid::common::{MAX_FINGERS, PTP_COLLECTION_WINDOWS};
+#[path = "../support/legacy_descriptor.rs"]
+mod legacy_descriptor;
+use legacy_descriptor::{undo_shared_fixes, undo_spi_contact_id_fix};
+
+use amtptp_core::hid::common::PTP_COLLECTION_WINDOWS;
 use amtptp_core::hid::descriptor::{
-    Axes, FINGER_COLLECTION_SPI_LEN, FINGER_COLLECTION_U32_ID_LEN, FINGER_SEPARATOR_LEN,
-    GLOBAL_RESET, REPORT_DESCRIPTOR_SPI_LEN, REPORT_DESCRIPTOR_U32_ID_LEN,
-    SPI_CONTACT_ID_LOGICAL_MAX, SPI_CONTACT_ID_MAX_OFFSETS, TOUCHPAD_TLC_HEADER_LEN, TlcUsage,
-    report_descriptor_spi, report_descriptor_u32_id,
+    Axes, FINGER_COLLECTION_SPI_LEN, FINGER_COLLECTION_U32_ID_LEN, REPORT_DESCRIPTOR_SPI_LEN,
+    REPORT_DESCRIPTOR_U32_ID_LEN, TlcUsage, report_descriptor_spi, report_descriptor_u32_id,
 };
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT_LEN, HQA_BLOB, HQA_REPORT_LEN, INPUT_MODE_REPORT_LEN,
@@ -181,7 +183,7 @@ fn all_sixteen_as_legacy_c() -> Vec<(&'static str, &'static str, Vec<u8>)> {
 /// the three shared descriptor fixes (finger 3/5 `GLOBAL_RESET`, post-Scan-Time `GLOBAL_RESET`, and
 /// `Input Mode` `LOGICAL_MAXIMUM` `3 -> 16`).
 fn to_legacy_c_u32(bytes: &[u8]) -> Vec<u8> {
-    to_legacy_c_common(bytes, FINGER_COLLECTION_U32_ID_LEN)
+    undo_shared_fixes(bytes, FINGER_COLLECTION_U32_ID_LEN)
 }
 
 /// Converts a clean SPI Rust report descriptor into its legacy C counterpart by undoing the SPI
@@ -198,47 +200,10 @@ fn to_legacy_um(bytes: &[u8]) -> Vec<u8> {
 
 fn to_legacy_c_spi(bytes: &[u8]) -> Vec<u8> {
     let mut patched = bytes.to_vec();
-    for offset in SPI_CONTACT_ID_MAX_OFFSETS {
-        assert_eq!(
-            patched[offset - 1],
-            0x25,
-            "Logical Maximum item at {offset}"
-        );
-        assert_eq!(
-            patched[offset], SPI_CONTACT_ID_LOGICAL_MAX,
-            "contact-ID maximum at {offset}"
-        );
-        patched[offset] = 3;
-    }
-    let mut legacy = to_legacy_c_common(&patched, FINGER_COLLECTION_SPI_LEN);
+    undo_spi_contact_id_fix(&mut patched);
+    let mut legacy = undo_shared_fixes(&patched, FINGER_COLLECTION_SPI_LEN);
     legacy.extend_from_slice(LEGACY_SETTINGS_TLC);
     legacy
-}
-
-fn to_legacy_c_common(bytes: &[u8], fc_len: usize) -> Vec<u8> {
-    let step = fc_len + FINGER_SEPARATOR_LEN;
-    let f3_reset = TOUCHPAD_TLC_HEADER_LEN + 2 * step + (fc_len - 1 - GLOBAL_RESET.len());
-    let f5_reset = TOUCHPAD_TLC_HEADER_LEN + 4 * step + (fc_len - 1 - GLOBAL_RESET.len());
-    let tail_start = TOUCHPAD_TLC_HEADER_LEN + 5 * fc_len + 4 * FINGER_SEPARATOR_LEN;
-    // Scan Time ends 19 bytes into TOUCHPAD_TLC_TAIL (`05 0d 55 0c 66 01 10 47 ff ff 00 00 27 ff ff 00 00 09 56 81 02` = 21 bytes).
-    let scan_time_reset = tail_start + 21;
-    let cfg_tlc_start = tail_start + 88;
-    let input_mode_max_offset = cfg_tlc_start + 17;
-
-    assert_eq!(&bytes[f3_reset..f3_reset + 6], &GLOBAL_RESET);
-    assert_eq!(&bytes[f5_reset..f5_reset + 6], &GLOBAL_RESET);
-    assert_eq!(&bytes[scan_time_reset..scan_time_reset + 6], &GLOBAL_RESET);
-    assert_eq!(bytes[input_mode_max_offset - 1], LOGICAL_MAXIMUM);
-    assert_eq!(bytes[input_mode_max_offset], PTP_COLLECTION_WINDOWS);
-
-    let mut out = Vec::with_capacity(bytes.len() - 18);
-    out.extend_from_slice(&bytes[..f3_reset]);
-    out.extend_from_slice(&bytes[f3_reset + 6..f5_reset]);
-    out.extend_from_slice(&bytes[f5_reset + 6..scan_time_reset]);
-    out.extend_from_slice(&bytes[scan_time_reset + 6..input_mode_max_offset]);
-    out.push(MAX_FINGERS);
-    out.extend_from_slice(&bytes[input_mode_max_offset + 1..]);
-    out
 }
 
 fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {

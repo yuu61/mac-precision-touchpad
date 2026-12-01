@@ -376,7 +376,7 @@ fn replay_lifecycle() {
         }
         tally.add(bucket);
     }
-    let total = tally.assert(&[
+    let total = tally.assert_counts(&[
         (SKIP_DRIVER_ENTRY, 3),
         (ADD_EXACT, 5),
         (ADD_P2, 4),

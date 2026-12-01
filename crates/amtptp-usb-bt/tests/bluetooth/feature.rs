@@ -153,7 +153,7 @@ fn replay_feature_reports() {
         rest.ptp_report_button = snap.ptp_report_button;
         assert_eq!(rest, snap);
     }
-    let total = tally.assert(&[
+    let total = tally.assert_counts(&[
         ("exact", 1584 - SWAPPED_06),
         ("P2-fixed: SET reads missing byte 1 as 0 (oob, HF-B23)", 2),
         (P3_SWAPPED, SWAPPED_06),

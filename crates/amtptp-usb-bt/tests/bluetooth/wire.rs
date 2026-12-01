@@ -362,7 +362,7 @@ fn replay_wire() {
         }
         tally.add(want.bucket);
     }
-    let total = tally.assert(&[
+    let total = tally.assert_counts(&[
         (EXACT, 2),
         (FAULT, 2),
         (FAULT_BEFORE_SEND, 6),

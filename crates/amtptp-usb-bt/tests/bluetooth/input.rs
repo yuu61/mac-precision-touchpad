@@ -293,7 +293,7 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
             (None, other) => other,
         });
     }
-    let n = tally.assert(acts);
+    let n = tally.assert_counts(acts);
     assert_eq!(n, total);
     println!(
         "{file}: {n} records, {undef_records} with uninitialised C bytes compared as zero, {ub_records} with ub=int_min_neg"

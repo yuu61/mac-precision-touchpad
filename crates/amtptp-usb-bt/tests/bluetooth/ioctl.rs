@@ -112,7 +112,7 @@ fn replay_ioctl_routing() {
             tally.add("routing (sweep, no ev)");
         }
     }
-    let total = tally.assert(&[
+    let total = tally.assert_counts(&[
         ("routing + ev", 27),
         ("GET_STRING answered from the data source", 1),
         ("routing (sweep, no ev)", 491),

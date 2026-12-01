@@ -6,7 +6,11 @@
 //! started, or after `PrepareHardware` zeroed it: HF-B30) as C answered the started trackpad.
 
 use super::common;
+
+#[path = "../../../amtptp-core/tests/support/legacy_descriptor.rs"]
+mod legacy_descriptor;
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_WRITTEN_LEN;
+use legacy_descriptor::undo_shared_fixes;
 
 use super::model::{completed, device, upper};
 use amtptp_usb_bt::bluetooth as core_;
@@ -14,10 +18,7 @@ use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use amtptp_usb_bt::wellspring::input::MT2_FINGER_LEN;
 use common::*;
 
-use amtptp_core::hid::common::{MAX_FINGERS, PTP_COLLECTION_WINDOWS};
-use amtptp_core::hid::descriptor::{
-    FINGER_COLLECTION_U32_ID_LEN, FINGER_SEPARATOR_LEN, GLOBAL_RESET, TOUCHPAD_TLC_HEADER_LEN,
-};
+use amtptp_core::hid::descriptor::FINGER_COLLECTION_U32_ID_LEN;
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT_LEN, HQA_BLOB, HQA_REPORT_LEN, INPUT_MODE_REPORT_LEN, SELECTIVE_REPORT_LEN,
 };
@@ -36,27 +37,7 @@ const C_REPORT_DESCRIPTOR_LEN: usize = 493;
 const REPORT_DESCRIPTOR_DELTA: usize = core_::REPORT_DESCRIPTOR.len() - C_REPORT_DESCRIPTOR_LEN;
 
 fn to_legacy_c(bytes: &[u8]) -> Vec<u8> {
-    let step = FINGER_COLLECTION_U32_ID_LEN + FINGER_SEPARATOR_LEN;
-    let f3_reset = TOUCHPAD_TLC_HEADER_LEN
-        + 2 * step
-        + (FINGER_COLLECTION_U32_ID_LEN - 1 - GLOBAL_RESET.len());
-    let f5_reset = TOUCHPAD_TLC_HEADER_LEN
-        + 4 * step
-        + (FINGER_COLLECTION_U32_ID_LEN - 1 - GLOBAL_RESET.len());
-    let tail_start =
-        TOUCHPAD_TLC_HEADER_LEN + 5 * FINGER_COLLECTION_U32_ID_LEN + 4 * FINGER_SEPARATOR_LEN;
-    let scan_time_reset = tail_start + 21;
-    let input_mode_max_offset = tail_start + 88 + 17;
-    assert_eq!(bytes[input_mode_max_offset], PTP_COLLECTION_WINDOWS);
-
-    let mut out = Vec::with_capacity(C_REPORT_DESCRIPTOR_LEN);
-    out.extend_from_slice(&bytes[..f3_reset]);
-    out.extend_from_slice(&bytes[f3_reset + 6..f5_reset]);
-    out.extend_from_slice(&bytes[f5_reset + 6..scan_time_reset]);
-    out.extend_from_slice(&bytes[scan_time_reset + 6..input_mode_max_offset]);
-    out.push(MAX_FINGERS);
-    out.extend_from_slice(&bytes[input_mode_max_offset + 1..]);
-    out
+    undo_shared_fixes(bytes, FINGER_COLLECTION_U32_ID_LEN)
 }
 
 /// Value of a `facts` / `layout` key in the Rust port, or `None` for keys that describe private C
@@ -256,7 +237,7 @@ fn replay_descriptors() {
         28 + 27 - 6,
         "keys checked against the port (facts + layout)"
     );
-    let total = tally.assert(&[
+    let total = tally.assert_counts(&[
         ("static facts/layout", 3),
         ("driver-decided", 6),
         ("framework status (stub model, README 5)", 6),
