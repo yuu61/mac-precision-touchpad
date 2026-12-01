@@ -16,6 +16,8 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use amtptp_core::hid::failure_run::FailureRun;
+
 /// The device is between `D0Entry` and `D0Exit`.
 pub(super) const IN_D0: u32 = 1 << 0;
 /// The data source (the vendor collection) is open.
@@ -117,7 +119,7 @@ pub struct PowerState {
     word: AtomicU32,
     /// Lower reads of the current epoch that failed in a row: any other completion, a new epoch and
     /// a successful configuration reset it.
-    read_failures: AtomicU32,
+    read_failures: FailureRun,
 }
 
 impl PowerState {
@@ -129,7 +131,7 @@ impl PowerState {
         let source_open = if source_open { SOURCE_OPEN } else { 0 };
         Self {
             word: AtomicU32::new(configured | source_open),
-            read_failures: AtomicU32::new(0),
+            read_failures: FailureRun::new(),
         }
     }
 
@@ -146,24 +148,12 @@ impl PowerState {
 
     /// A lower read failed: returns how many reads have now failed in a row (saturating).
     pub fn note_read_failure(&self) -> u32 {
-        let mut current = self.read_failures.load(Ordering::Relaxed);
-        loop {
-            let next = current.saturating_add(1);
-            match self.read_failures.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return next,
-                Err(actual) => current = actual,
-            }
-        }
+        self.read_failures.note_failure()
     }
 
     /// A lower read completed without failing: the run of failures ends.
     pub fn note_read_completion(&self) {
-        self.read_failures.store(0, Ordering::Relaxed);
+        self.read_failures.reset();
     }
 
     /// Applies `f` to the word until it holds; returns the word it replaced.

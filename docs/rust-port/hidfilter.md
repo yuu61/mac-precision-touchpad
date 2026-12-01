@@ -69,7 +69,7 @@ The port reads the trackpad as an ordinary HID client instead:
 | HF-B17 | FIXED (P2) | A NULL WDM device object makes AddDevice return `STATUS_UNSUCCESSFUL`. C returns SUCCESS with a half-built device. |
 | HF-B18 | MOOT (static layout) | C divided by zero when `InputFingerSize` was 0 (Apple VID with a PID other than 0x0265, read issued by the timer). The input layout is a constant since audit S2 (`magic_trackpad::HEADER_LEN`, `FINGER_RECORD_LEN`). |
 | HF-B19 | FIXED (dead field) | `QUEUE_CONTEXT.DeviceIoTarget` (always NULL) is dropped. |
-| HF-B20 | FIXED (Step 2) | `PtpInputOn` (`SET_FEATURE` 0x04), `PtpReportTouch` (Surface Switch, bit 0) and `PtpReportButton` (Button Switch, bit 1) start on, are restored by PrepareHardware, and gate the input report (`DeviceState::effective_reporting`). Clearing `PtpInputOn` or `PtpReportTouch` resets `ContactTracker`. |
+| HF-B20 | FIXED (Step 2) | `PtpInputOn` (`SET_FEATURE` 0x04), `PtpReportTouch` (Surface Switch, bit 0) and `PtpReportButton` (Button Switch, bit 1) start on, are restored by PrepareHardware, and gate the input report (`ReportingState::effective` in `amtptp_core::application`, shared with SPI and USB since audit S4). Clearing `PtpInputOn` or `PtpReportTouch` resets `ContactTracker`. |
 | HF-B21 | PRESERVED (P1) | GET/SET_FEATURE never set `Information`. |
 | HF-B22 | FIXED (Step 2) | The attributes response zeroes all 22 reserved bytes. |
 | HF-B23 | PRESERVED for `reportBufferLen >= 2`; FIXED (P2/P3) below | SET_FEATURE still ignores `reportBufferLen` otherwise. If byte 1 lies outside the report buffer, 0x04 reads it as 0 (mouse mode, P2) and 0x06 changes nothing (P3). |

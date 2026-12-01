@@ -1,8 +1,7 @@
 //! Lower-read classification and conversion of decoded input to a 50-byte PTP report.
 
-use amtptp_core::application::report_input;
+use amtptp_core::application::{Reporting, report_input};
 use amtptp_core::domain::{Contact, ContactMatching, ContactTracker};
-use amtptp_core::hid::feature::SelectiveReportBits;
 use amtptp_core::hid::input::{PTP_REPORT_LEN, PtpReport};
 use amtptp_core::hid::status::{NtStatus, nt_success};
 
@@ -52,7 +51,7 @@ pub fn finish_tracked_report(
     decoded: &[Contact],
     button_pressed: bool,
     scan_time: u16,
-    selective: SelectiveReportBits,
+    reporting: Reporting,
     contacts: &mut ContactTracker,
 ) -> [u8; PTP_REPORT_LEN] {
     let frame = report_input(
@@ -60,7 +59,7 @@ pub fn finish_tracked_report(
         ContactMatching::HardwareId,
         decoded,
         u8::from(button_pressed),
-        selective.into(),
+        reporting,
     );
     PtpReport::from_frame(&frame, scan_time).to_bytes()
 }
@@ -71,12 +70,12 @@ pub fn build_report(
     length: usize,
     buffer: &[u8],
     scan_time: u16,
-    selective: SelectiveReportBits,
+    reporting: Reporting,
     contacts: &mut ContactTracker,
 ) -> [u8; PTP_REPORT_LEN] {
     let (decoded, count, button_pressed) = decode_raw_packet(length, buffer);
     let slice = decoded.get(..count).unwrap_or_default();
-    finish_tracked_report(slice, button_pressed, scan_time, selective, contacts)
+    finish_tracked_report(slice, button_pressed, scan_time, reporting, contacts)
 }
 
 #[cfg(test)]

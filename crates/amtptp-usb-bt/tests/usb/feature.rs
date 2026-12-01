@@ -4,12 +4,13 @@
 use super::common;
 
 use super::fake::{FakeHw, normalize_ops};
+use amtptp_core::application::Reporting;
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_REPORTMODE};
-use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, SelectiveReportBits};
+use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
 use amtptp_usb_bt::usb::feature::{GetFeaturePacket, SetFeaturePacket, get_feature, set_feature};
 use amtptp_usb_bt::usb::hid::{InternalIoctl, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle;
-use amtptp_usb_bt::usb::state::{DeviceState, InputGates};
+use amtptp_usb_bt::usb::state::DeviceState;
 use amtptp_usb_bt::usb::status::{Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
 use common::{Record, Tally, hex, kv, load, num, status, status_str, to_hex};
 
@@ -18,7 +19,7 @@ struct Outcome {
     completion: Completion,
     buf_out: Vec<u8>,
     wsm_out: bool,
-    gates_out: InputGates,
+    gates_out: Reporting,
     wire: String,
     ops: Vec<String>,
 }
@@ -108,7 +109,7 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
         completion,
         buf_out: buf,
         wsm_out: state.wellspring_mode_on(),
-        gates_out: state.input_gates(),
+        gates_out: state.reporting(),
         wire,
         ops,
     }
@@ -116,14 +117,14 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
 
 /// The gates after the record. C never changed them (spec B15); the port applies a successful
 /// `SET_FEATURE` 0x06 that carries byte 1 (P3): bit 0 Surface Switch, bit 1 Button Switch.
-fn expected_gates(r: &Record, st_out: &std::collections::BTreeMap<String, String>) -> InputGates {
-    let c_gates = InputGates {
-        report_touch: st_out["touch"] == "1",
-        report_button: st_out["button"] == "1",
+fn expected_gates(r: &Record, st_out: &std::collections::BTreeMap<String, String>) -> Reporting {
+    let c_gates = Reporting {
+        surface: st_out["touch"] == "1",
+        button: st_out["button"] == "1",
     };
     assert_eq!(
         c_gates,
-        InputGates::ON,
+        Reporting::POWER_ON,
         "{}: C never changes the gates",
         r.id()
     );
@@ -136,11 +137,7 @@ fn expected_gates(r: &Record, st_out: &std::collections::BTreeMap<String, String
     if !applies {
         return c_gates;
     }
-    let bits = SelectiveReportBits::from_byte(hex(r.req("buf_in"))[1]);
-    InputGates {
-        report_touch: bits.surface_report,
-        report_button: bits.button_report,
-    }
+    switches_from_byte(hex(r.req("buf_in"))[1])
 }
 
 fn check(r: &Record, o: &Outcome) {

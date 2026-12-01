@@ -201,17 +201,14 @@ fn trace_set_feature(report_id: u8, report_buffer: &[u8]) {
                 bool8("PtpInputOn", &ptp_input_on)
             );
         }
-        Ok(FeatureChange::SelectiveReporting {
-            button_report,
-            surface_report,
-        }) => {
+        Ok(FeatureChange::SelectiveReporting(switches)) => {
             tlg::write_event!(
                 PROVIDER,
                 "SelectiveReporting",
                 level(Informational),
                 keyword(KW_HID),
-                bool8("ButtonReport", &button_report),
-                bool8("SurfaceReport", &surface_report)
+                bool8("ButtonReport", &switches.button),
+                bool8("SurfaceReport", &switches.surface)
             );
         }
         Ok(FeatureChange::None) => {}

@@ -181,8 +181,8 @@ fn set_feature<Io: UpperRequests>(
     };
     match decoded {
         Ok(change) => {
-            state.apply_feature_change(change);
-            if !state.effective_reporting().surface_report {
+            state.reporting().apply(change);
+            if !state.reporting().effective().surface {
                 io.with_delivery(|_, delivery| delivery.contacts.reset());
             }
             STATUS_SUCCESS

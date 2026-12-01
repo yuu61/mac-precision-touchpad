@@ -25,7 +25,7 @@ fn reset_contacts<Io: FilterIo>(io: &mut Io) {
 /// the restart reported success (HF-B30). The port's identity is a constant.
 pub fn prepare_hardware<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> NtStatus {
     state.power().forget_configuration();
-    state.reset_selective_reporting();
+    state.reporting().reset();
     reset_contacts(io);
     STATUS_SUCCESS
 }

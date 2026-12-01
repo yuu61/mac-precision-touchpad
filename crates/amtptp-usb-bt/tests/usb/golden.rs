@@ -8,6 +8,7 @@ use super::common;
 use amtptp_core::hid::feature::HQA_REPORT;
 
 use super::fake::FakeHw;
+use amtptp_core::application::Reporting;
 use amtptp_core::domain::ContactTracker;
 use amtptp_usb_bt::usb::config::{FALLBACK_CONFIG, config_for_pid};
 use amtptp_usb_bt::usb::feature::{GetFeaturePacket, SetFeaturePacket, get_feature, set_feature};
@@ -17,7 +18,7 @@ use amtptp_usb_bt::usb::hid::{
 };
 use amtptp_usb_bt::usb::input::{PacketAction, parse_packet, process_packet};
 use amtptp_usb_bt::usb::lifecycle;
-use amtptp_usb_bt::usb::state::{DeviceState, InputGates, UsbDeviceIds};
+use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 use amtptp_usb_bt::usb::status::{Completion, STATUS_INVALID_BUFFER_SIZE};
 use amtptp_usb_bt::usb::wellspring::{
     ControlTransfer as _, set_wellspring_mode, wellspring_read_setup, wellspring_write_setup,
@@ -107,7 +108,7 @@ fn golden_a_header_only_button() {
         let r = report(parse_packet(
             config_for_pid(pid),
             &packet,
-            InputGates::ON,
+            Reporting::POWER_ON,
             0,
             &mut ContactTracker::new(),
         ));
@@ -128,7 +129,7 @@ fn golden_b_two_fingers_fallback() {
         let r = report(parse_packet(
             config_for_pid(pid),
             &packet,
-            InputGates::ON,
+            Reporting::POWER_ON,
             0,
             &mut ContactTracker::new(),
         ));
@@ -148,7 +149,7 @@ fn golden_b_prime_13_inch() {
         let r = report(parse_packet(
             config_for_pid(pid),
             &packet,
-            InputGates::ON,
+            Reporting::POWER_ON,
             0,
             &mut ContactTracker::new(),
         ));
@@ -165,7 +166,7 @@ fn six_fingers_are_limited_to_five_contacts() {
     let PacketAction::Deliver(bytes) = parse_packet(
         &FALLBACK_CONFIG,
         &packet,
-        InputGates::ON,
+        Reporting::POWER_ON,
         0,
         &mut ContactTracker::new(),
     ) else {
@@ -180,7 +181,7 @@ fn golden_d_bad_length_dropped() {
         parse_packet(
             &FALLBACK_CONFIG,
             &[0_u8; 47],
-            InputGates::ON,
+            Reporting::POWER_ON,
             0,
             &mut ContactTracker::new(),
         ),
@@ -226,7 +227,7 @@ fn selective_reporting_shapes_the_input_report() {
     }
     let _logs = hw.take_logs();
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(state.input_gates(), InputGates::ON);
+    assert_eq!(state.reporting(), Reporting::POWER_ON);
 }
 
 #[test]
@@ -251,10 +252,10 @@ fn d0_entry_switches_the_mode_after_selective_reporting_off() {
     };
     assert_eq!(set_switches(&mut hw, 0x00), Completion::status(0));
     assert_eq!(
-        state.input_gates(),
-        InputGates {
-            report_touch: false,
-            report_button: false,
+        state.reporting(),
+        Reporting {
+            surface: false,
+            button: false,
         }
     );
     let _outcome = lifecycle::d0_exit(&state, &mut hw);
@@ -542,10 +543,10 @@ fn feature_reports_5_5_and_5_6() {
         );
         assert_eq!(c, Completion::status(0));
         assert_eq!(
-            state.input_gates(),
-            InputGates {
-                report_touch: bits & 1 != 0,
-                report_button: bits & 2 != 0,
+            state.reporting(),
+            Reporting {
+                surface: bits & 1 != 0,
+                button: bits & 2 != 0,
             },
             "switch byte {bits}"
         );
@@ -562,7 +563,7 @@ fn feature_reports_5_5_and_5_6() {
         &mut hw,
     );
     assert_eq!(c, Completion::status(0));
-    assert_eq!(state.input_gates(), InputGates::ON);
+    assert_eq!(state.reporting(), Reporting::POWER_ON);
 }
 
 #[test]

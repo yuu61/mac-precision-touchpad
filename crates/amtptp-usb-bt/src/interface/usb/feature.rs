@@ -20,20 +20,12 @@
 //! Neither handler ever sets `Information`: every completion has `Information = 0`, even on success
 //! (spec B13, preserved).
 
-use amtptp_core::hid::common::{
-    PTP_COLLECTION_MOUSE, PTP_COLLECTION_WINDOWS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH,
-    REPORTID_PTPHQA, REPORTID_REPORTMODE,
-};
-use amtptp_core::hid::feature::{
-    DeviceCapsReport, INPUT_MODE_OFFSET, SelectiveReportBits, write_hqa_report,
-};
+use amtptp_core::application::FeatureChange;
+use amtptp_core::hid::feature::{self, ShortInputMode, get_feature_report};
 
 use crate::usb::mode::AppliedMode;
 use crate::usb::state::DeviceState;
-use crate::usb::status::{
-    Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
-    STATUS_SUCCESS,
-};
+use crate::usb::status::{Completion, NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 use crate::usb::wellspring::{ControlTransfer, set_wellspring_mode};
 
 use amtptp_core::hid::hidport::check_xfer_length;
@@ -41,7 +33,7 @@ pub use amtptp_core::hid::hidport::{
     HID_XFER_PACKET_LEN, XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
 };
 
-/// `AmtPtpReportFeatures`.
+/// `AmtPtpReportFeatures`: [`get_feature_report`], the rule the three drivers share.
 ///
 /// - 0x07 (device caps): `reportBufferLen < 3` → `STATUS_INVALID_BUFFER_SIZE`; else writes `07 05 00`
 ///   to bytes 0..3 → success.
@@ -61,33 +53,20 @@ pub fn get_feature<'a, F: FnOnce() -> Option<GetFeaturePacket<'a>>>(
     let Some(packet) = packet() else {
         return Completion::status(STATUS_INVALID_DEVICE_REQUEST);
     };
-    let written = match packet.report_id {
-        REPORTID_DEVICE_CAPS => DeviceCapsReport::PTP.write_to(packet.report_buffer),
-        REPORTID_PTPHQA => write_hqa_report(packet.report_buffer),
-        _ => return Completion::status(STATUS_NOT_SUPPORTED),
-    };
-    match written {
-        Ok(()) => Completion::status(STATUS_SUCCESS),
-        Err(amtptp_core::hid::BufferTooSmall) => Completion::status(STATUS_INVALID_BUFFER_SIZE),
-    }
+    Completion::status(get_feature_report(packet.report_id, packet.report_buffer))
 }
 
-/// The input mode byte `PTP_DEVICE_INPUT_MODE_REPORT.Mode` of a `SET_FEATURE` 0x04 report.
+/// Decodes `SET_FEATURE` for `report_id` with `report` (the `reportBufferLen` bytes at
+/// `reportBuffer`): [`feature::decode_set_feature`] with the USB rule for a short report 0x04, which
+/// fails with `STATUS_INVALID_BUFFER_SIZE` (the C reads `reportBuffer[1]` with no length check, spec
+/// B14). Report 0x06 is read from byte 1 of the 2-byte report; the C read it from `reportBuffer[2]`
+/// through a 3-byte struct, only traced it and ignored it (spec B15).
 ///
-/// The C reads `reportBuffer[1]` with no length check (spec B14). When the report is shorter than 2
-/// bytes that byte is outside the report, and this returns 0 instead (port policy P2 "treat as 0"), which
-/// makes the request fail with `STATUS_NOT_SUPPORTED` like an explicit mode 0.
-#[must_use]
-pub fn input_mode(report: &[u8]) -> u8 {
-    report.get(INPUT_MODE_OFFSET).copied().unwrap_or(0)
-}
-
-/// The switches of `SET_FEATURE` 0x06: byte 1 of the 2-byte report ([`SelectiveReportBits::from_report`];
-/// `None` without byte 1). The C read them from `reportBuffer[2]` through a 3-byte struct, only traced
-/// them and ignored them (spec B15).
-#[must_use]
-pub const fn selective_report_bits(report: &[u8]) -> Option<SelectiveReportBits> {
-    SelectiveReportBits::from_report(report)
+/// # Errors
+/// `STATUS_NOT_SUPPORTED` for an ID other than 0x04 and 0x06, `STATUS_INVALID_BUFFER_SIZE` for a report
+/// 0x04 without its mode byte.
+pub const fn decode_set_feature(report_id: u8, report: &[u8]) -> Result<FeatureChange, NtStatus> {
+    feature::decode_set_feature(report_id, report, ShortInputMode::Rejected)
 }
 
 /// `AmtPtpSetFeatures`.
@@ -104,8 +83,7 @@ pub const fn selective_report_bits(report: &[u8]) -> Option<SelectiveReportBits>
 ///     C): the trackpad is not powered, and `D0Entry` switches it to raw frames;
 ///   - any other value → `STATUS_SUCCESS` with no action.
 /// - 0x06 (selective reporting) → `STATUS_SUCCESS`; `PtpReportTouch` = Surface Switch (bit 0) and
-///   `PtpReportButton` = Button Switch (bit 1) of [`selective_report_bits`]. A report without
-///   byte 1 changes nothing.
+///   `PtpReportButton` = Button Switch (bit 1) of byte 1. A report without byte 1 changes nothing.
 /// - any other ID → `STATUS_NOT_SUPPORTED`.
 ///
 /// Must run at `PASSIVE_LEVEL` (synchronous control transfers). `input_buffer_length` is
@@ -123,47 +101,46 @@ pub fn set_feature<'a, T: ControlTransfer + ?Sized, F: FnOnce() -> Option<SetFea
     let Some(packet) = packet() else {
         return Completion::status(STATUS_INVALID_DEVICE_REQUEST);
     };
-    match packet.report_id {
+    match decode_set_feature(packet.report_id, packet.report_buffer) {
         // The check of the mode flag and the switch are one serialized step, so a concurrent
         // D0Entry/D0Exit cannot run between them.
-        REPORTID_REPORTMODE => {
-            let Some(&mode) = packet.report_buffer.get(INPUT_MODE_OFFSET) else {
-                return Completion::status(STATUS_INVALID_BUFFER_SIZE);
+        Ok(FeatureChange::InputMode { ptp_input_on }) => io.serialized(|io| {
+            let before = state.mode();
+            state.update_mode(|mode| mode.raw_requested = ptp_input_on);
+            let target = if ptp_input_on {
+                AppliedMode::Raw
+            } else {
+                AppliedMode::Mouse
             };
-            io.serialized(|io| {
-                let requested = match mode {
-                    PTP_COLLECTION_WINDOWS => true,
-                    PTP_COLLECTION_MOUSE => false,
-                    _ => return Completion::status(STATUS_SUCCESS),
-                };
-                let before = state.mode();
-                state.update_mode(|mode| mode.raw_requested = requested);
-                let target = if requested {
-                    AppliedMode::Raw
-                } else {
-                    AppliedMode::Mouse
-                };
-                if !before.in_d0 || before.applied == target {
-                    Completion::status(STATUS_SUCCESS)
-                } else {
-                    Completion::status(set_wellspring_mode(state, io, requested))
-                }
-            })
-        }
-        REPORTID_FUNCSWITCH => {
-            if let Some(bits) = selective_report_bits(packet.report_buffer) {
-                state.set_selective_reporting(bits);
+            if !before.in_d0 || before.applied == target {
+                Completion::status(STATUS_SUCCESS)
+            } else {
+                Completion::status(set_wellspring_mode(state, io, ptp_input_on))
             }
+        }),
+        Ok(FeatureChange::SelectiveReporting(switches)) => {
+            state.set_reporting(switches);
             Completion::status(STATUS_SUCCESS)
         }
-        _ => Completion::status(STATUS_NOT_SUPPORTED),
+        Ok(FeatureChange::None) => Completion::status(STATUS_SUCCESS),
+        Err(status) => Completion::status(status),
     }
+}
+
+/// Whether the contacts the host last saw are stale after a `SET_FEATURE`: the trackpad no longer
+/// sends raw frames, or surface reports are off. The glue then forgets the tracked contacts.
+#[must_use]
+pub fn contacts_stale(state: &DeviceState) -> bool {
+    !state.mode().delivers_frames() || !state.reporting().surface
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usb::status::STATUS_BUFFER_TOO_SMALL;
+    use crate::usb::status::{
+        STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED,
+    };
+    use amtptp_core::application::Reporting;
     use amtptp_core::hid::feature::HQA_REPORT;
 
     #[test]
@@ -223,17 +200,30 @@ mod tests {
     }
 
     #[test]
-    fn input_mode_and_trace_bits() {
-        assert_eq!(input_mode(&[0x04, 0x03]), 3);
-        assert_eq!(input_mode(&[0x04]), 0);
-        assert_eq!(input_mode(&[]), 0);
-        assert_eq!(selective_report_bits(&[0x06]), None);
+    fn short_input_mode_is_rejected() {
         assert_eq!(
-            selective_report_bits(&[0x06, 0x01]),
-            Some(SelectiveReportBits {
-                surface_report: true,
-                button_report: false
-            })
+            decode_set_feature(0x04, &[0x04, 0x03]),
+            Ok(FeatureChange::InputMode { ptp_input_on: true })
+        );
+        assert_eq!(
+            decode_set_feature(0x04, &[0x04]),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
+        assert_eq!(
+            decode_set_feature(0x04, &[]),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
+        assert_eq!(decode_set_feature(0x06, &[0x06]), Ok(FeatureChange::None));
+        assert_eq!(
+            decode_set_feature(0x06, &[0x06, 0x01]),
+            Ok(FeatureChange::SelectiveReporting(Reporting {
+                surface: true,
+                button: false
+            }))
+        );
+        assert_eq!(
+            decode_set_feature(0x09, &[0x09, 0]),
+            Err(STATUS_NOT_SUPPORTED)
         );
     }
 }

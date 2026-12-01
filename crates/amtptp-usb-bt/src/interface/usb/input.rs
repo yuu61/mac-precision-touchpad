@@ -8,7 +8,7 @@ use amtptp_core::hid::input::{PTP_REPORT_LEN, PtpReport};
 
 use crate::bcm5974::input::{decode_usb_contacts, usb_button_pressed, usb_frame_contacts};
 use crate::usb::config::{Firmware, TrackpadType, UsbModel};
-use crate::usb::state::{DeviceState, InputGates};
+use crate::usb::state::DeviceState;
 
 pub use crate::bcm5974::input::TRACKPAD_FINGER_LEN;
 
@@ -23,16 +23,16 @@ pub enum PacketAction {
 }
 
 /// Builds a tracked report from a raw packet (`packet.len()` = `NumBytesTransferred`), with the
-/// given config row, gates, `ScanTime` and [`ContactTracker`].
+/// given config row, reporting switches, `ScanTime` and [`ContactTracker`].
 #[must_use]
 pub fn parse_packet(
     cfg: &UsbModel,
     packet: &[u8],
-    gates: InputGates,
+    reporting: Reporting,
     scan_time: u16,
     contacts: &mut ContactTracker,
 ) -> PacketAction {
-    action(parse_frame(cfg, packet, gates, contacts, || scan_time))
+    action(parse_frame(cfg, packet, reporting, contacts, || scan_time))
 }
 
 const fn action(report: Option<PtpReport>) -> PacketAction {
@@ -45,13 +45,13 @@ const fn action(report: Option<PtpReport>) -> PacketAction {
 fn parse_frame<F: FnOnce() -> u16>(
     cfg: &UsbModel,
     packet: &[u8],
-    gates: InputGates,
+    reporting: Reporting,
     contacts: &mut ContactTracker,
     scan_time: F,
 ) -> Option<PtpReport> {
     let format = cfg.profile.tp_type;
     let raw_count = usb_frame_contacts(format, packet)?;
-    let count = if gates.report_touch { raw_count } else { 0 };
+    let count = if reporting.surface { raw_count } else { 0 };
     let (decoded, count) = decode_usb_contacts(
         &cfg.profile,
         packet,
@@ -68,10 +68,7 @@ fn parse_frame<F: FnOnce() -> u16>(
         matching,
         decoded.get(..count).unwrap_or_default(),
         u8::from(usb_button_pressed(format, packet)),
-        Reporting {
-            surface: gates.report_touch,
-            button: gates.report_button,
-        },
+        reporting,
     );
     Some(PtpReport::from_frame(&frame, scan_time()))
 }
@@ -89,7 +86,7 @@ pub fn needs_mode_recovery(state: &DeviceState, packet: &[u8]) -> bool {
     state.can_recover_mode() && !is_valid_packet(state, packet)
 }
 
-/// The report of `packet` with the device's selected config, input gates and reporting clock
+/// The report of `packet` with the device's selected config, reporting switches and reporting clock
 /// (`scan_time` samples it), or `None` if the packet is not a frame of the device's format.
 pub fn frame_report<F: FnOnce() -> u16>(
     state: &DeviceState,
@@ -100,13 +97,13 @@ pub fn frame_report<F: FnOnce() -> u16>(
     parse_frame(
         state.config(),
         packet,
-        state.input_gates(),
+        state.reporting(),
         contacts,
         scan_time,
     )
 }
 
-/// Parses a packet using the device's selected config, mode gate, input gates, reporting clock and
+/// Parses a packet using the device's selected config, mode gate, reporting switches, reporting clock and
 /// [`ContactTracker`]. When the host gets no frames (`SET_FEATURE` 0x04 mouse mode, after `D0Exit`;
 /// [`crate::usb::mode::ModeState::delivers_frames`]), `contacts` is reset and the packet is discarded
 /// without dequeuing a pending `READ_REPORT`.
@@ -135,9 +132,13 @@ mod tests {
         let mut contacts = ContactTracker::new();
         let mut packet = [0_u8; 46];
         packet[31] = 1;
-        let PacketAction::Deliver(r) =
-            parse_packet(&FALLBACK_CONFIG, &packet, InputGates::ON, 0, &mut contacts)
-        else {
+        let PacketAction::Deliver(r) = parse_packet(
+            &FALLBACK_CONFIG,
+            &packet,
+            Reporting::POWER_ON,
+            0,
+            &mut contacts,
+        ) else {
             panic!("expected a report");
         };
         let mut expect = [0_u8; 50];
@@ -151,23 +152,23 @@ mod tests {
         let cfg = config_for_pid(0x027a);
         let mut contacts = ContactTracker::new();
         assert_eq!(
-            parse_packet(cfg, &[0; 45], InputGates::ON, 0, &mut contacts),
+            parse_packet(cfg, &[0; 45], Reporting::POWER_ON, 0, &mut contacts),
             PacketAction::Discard
         );
         assert_eq!(
-            parse_packet(cfg, &[0; 47], InputGates::ON, 0, &mut contacts),
+            parse_packet(cfg, &[0; 47], Reporting::POWER_ON, 0, &mut contacts),
             PacketAction::Discard
         );
         assert!(matches!(
-            parse_packet(cfg, &[0; 226], InputGates::ON, 0, &mut contacts),
+            parse_packet(cfg, &[0; 226], Reporting::POWER_ON, 0, &mut contacts),
             PacketAction::Deliver(_)
         ));
-        let gates = InputGates {
-            report_touch: false,
-            report_button: true,
+        let reporting = Reporting {
+            surface: false,
+            button: true,
         };
         assert!(matches!(
-            parse_packet(cfg, &[0; 226], gates, 0, &mut contacts),
+            parse_packet(cfg, &[0; 226], reporting, 0, &mut contacts),
             PacketAction::Deliver(_)
         ));
     }

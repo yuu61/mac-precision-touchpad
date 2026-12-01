@@ -22,7 +22,7 @@ pub const REPORTID_FUNCSWITCH: u8 = 0x06;
 pub const REPORTID_DEVICE_CAPS: u8 = 0x07;
 
 /// Digitizers usage 0x57, *Surface Switch*: the first usage of report 0x06 (bit 0, see
-/// [`crate::hid::feature::SelectiveReportBits`]). The C header `HidCommon.h` called it `BUTTON_SWITCH`.
+/// [`crate::hid::feature::switches_from_byte`]). The C header `HidCommon.h` called it `BUTTON_SWITCH`.
 pub const SURFACE_SWITCH: u8 = 0x57;
 /// Digitizers usage 0x58, *Button Switch*: the second usage of report 0x06 (bit 1). The C header called it
 /// `SURFACE_SWITCH`.

@@ -2,9 +2,7 @@
 
 mod power;
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
-use amtptp_core::hid::feature::{SelectiveReportBits, SelectiveReportState};
+use amtptp_core::application::{Reporting, ReportingState};
 use amtptp_core::hid::scan_time::ScanClock;
 use amtptp_core::hid::status::NtStatus;
 
@@ -63,27 +61,6 @@ pub enum LowerReadClass {
     },
 }
 
-/// The device-state change a `SET_FEATURE` asks for. The input report honours `PtpInputOn` and the two
-/// selective-reporting switches (HF-B20).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FeatureChange {
-    /// Nothing changes (input mode other than 0 or 3).
-    None,
-    /// `PtpInputOn` = `ptp_input_on` (mode 3 = TRUE, mode 0 = FALSE).
-    InputMode {
-        /// New `PtpInputOn`.
-        ptp_input_on: bool,
-    },
-    /// `PtpReportTouch` = bit 0 (Surface Switch), `PtpReportButton` = bit 1 (Button Switch) of report
-    /// byte 1.
-    SelectiveReporting {
-        /// New `PtpReportButton`.
-        button_report: bool,
-        /// New `PtpReportTouch`.
-        surface_report: bool,
-    },
-}
-
 /// A plain copy of every [`DeviceState`] field, for tracing and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeviceSnapshot {
@@ -94,7 +71,7 @@ pub struct DeviceSnapshot {
     /// `HidIoTarget != NULL` (the HIDCLASS detour is gone, `bth`).
     pub source_open: bool,
     /// `PtpInputOn`: written by `SET_FEATURE` 0x04 (`0x03` = TRUE, `0x00` = FALSE); gates PTP input
-    /// reporting via [`DeviceState::effective_reporting`].
+    /// reporting ([`ReportingState::effective`]).
     pub ptp_input_on: bool,
     /// `PtpReportTouch`: the Surface Switch of `SET_FEATURE` 0x06; the input report honours it (P3 fix of
     /// HF-B20: C never read it).
@@ -127,8 +104,7 @@ pub struct DeviceSnapshot {
 pub struct DeviceState {
     /// The power word ([`power`]).
     power: PowerState,
-    ptp_input_on: AtomicBool,
-    reporting: SelectiveReportState,
+    reporting: ReportingState,
     scan_clock: ScanClock,
 }
 
@@ -182,7 +158,7 @@ impl DeviceState {
     }
 
     /// All fields zero / FALSE except `ptp_input_on` and the two selective-reporting switches, which
-    /// start on (`true` / [`SelectiveReportBits::POWER_ON`]) so PTP reports flow as soon as the
+    /// start on (`true` / [`Reporting::POWER_ON`]) so PTP reports flow as soon as the
     /// multitouch mode switch completes unless the host explicitly switches to mouse mode (`0x04 = 0`)
     /// or disables switches (`0x06`).
     #[must_use]
@@ -191,8 +167,8 @@ impl DeviceState {
             device_configured: false,
             source_open: false,
             ptp_input_on: true,
-            ptp_report_touch: SelectiveReportBits::POWER_ON.surface_report,
-            ptp_report_button: SelectiveReportBits::POWER_ON.button_report,
+            ptp_report_touch: Reporting::POWER_ON.surface,
+            ptp_report_button: Reporting::POWER_ON.button,
             qpc_frequency: 0,
         })
     }
@@ -203,11 +179,13 @@ impl DeviceState {
     pub const fn with(s: &DeviceSnapshot) -> Self {
         Self {
             power: PowerState::new(s.device_configured, s.source_open),
-            ptp_input_on: AtomicBool::new(s.ptp_input_on),
-            reporting: SelectiveReportState::new(SelectiveReportBits {
-                surface_report: s.ptp_report_touch,
-                button_report: s.ptp_report_button,
-            }),
+            reporting: ReportingState::with(
+                s.ptp_input_on,
+                Reporting {
+                    surface: s.ptp_report_touch,
+                    button: s.ptp_report_button,
+                },
+            ),
             scan_clock: ScanClock::with_frequency(s.qpc_frequency),
         }
     }
@@ -234,13 +212,13 @@ impl DeviceState {
 
     /// Reads every field (each with its own relaxed load).
     pub fn snapshot(&self) -> DeviceSnapshot {
-        let reporting = self.reporting.load();
+        let switches = self.reporting.switches();
         DeviceSnapshot {
             device_configured: self.device_configured(),
             source_open: self.source_open(),
-            ptp_input_on: self.ptp_input_on.load(Ordering::Relaxed),
-            ptp_report_touch: reporting.surface_report,
-            ptp_report_button: reporting.button_report,
+            ptp_input_on: self.reporting.input_on(),
+            ptp_report_touch: switches.surface,
+            ptp_report_button: switches.button,
             qpc_frequency: self.qpc_frequency(),
         }
     }
@@ -255,51 +233,10 @@ impl DeviceState {
         self.scan_clock.restart(value);
     }
 
-    /// The selective-reporting switches configured by `SET_FEATURE` 0x06.
-    pub fn selective_reporting(&self) -> SelectiveReportBits {
-        self.reporting.load()
-    }
-
-    /// Effective input gates combining `ptp_input_on` (`SET_FEATURE` 0x04) with
-    /// [`Self::selective_reporting`] (`SET_FEATURE` 0x06).
-    pub fn effective_reporting(&self) -> SelectiveReportBits {
-        if self.ptp_input_on.load(Ordering::Relaxed) {
-            self.selective_reporting()
-        } else {
-            SelectiveReportBits {
-                surface_report: false,
-                button_report: false,
-            }
-        }
-    }
-
-    /// Back to power-on enabled state (`ptp_input_on = true` and [`SelectiveReportBits::POWER_ON`];
-    /// `PrepareHardware`).
-    pub fn reset_selective_reporting(&self) {
-        self.ptp_input_on.store(true, Ordering::Relaxed);
-        self.apply_feature_change(FeatureChange::SelectiveReporting {
-            button_report: SelectiveReportBits::POWER_ON.button_report,
-            surface_report: SelectiveReportBits::POWER_ON.surface_report,
-        });
-    }
-
-    /// Applies a decoded `SET_FEATURE` ([`crate::bluetooth::decode_set_feature`]).
-    pub fn apply_feature_change(&self, change: FeatureChange) {
-        match change {
-            FeatureChange::None => {}
-            FeatureChange::InputMode { ptp_input_on } => {
-                self.ptp_input_on.store(ptp_input_on, Ordering::Relaxed);
-            }
-            FeatureChange::SelectiveReporting {
-                button_report,
-                surface_report,
-            } => {
-                self.reporting.store(SelectiveReportBits {
-                    surface_report,
-                    button_report,
-                });
-            }
-        }
+    /// `PtpInputOn` and the selective-reporting switches that `SET_FEATURE` writes
+    /// ([`crate::bluetooth::decode_set_feature`]); `PrepareHardware` resets them.
+    pub const fn reporting(&self) -> &ReportingState {
+        &self.reporting
     }
 }
 

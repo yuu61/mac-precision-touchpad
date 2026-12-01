@@ -1,7 +1,7 @@
 //! Magic Trackpad transport state, input decoding and HID report handling.
 pub use crate::application::bluetooth::{
-    DeviceSnapshot, DeviceState, FeatureChange, LowerReadClass, Power, PowerState, ReadAction,
-    SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket,
+    DeviceSnapshot, DeviceState, LowerReadClass, Power, PowerState, ReadAction, SwitchCaller,
+    SwitchFinished, SwitchStart, SwitchTicket,
 };
 pub use crate::infrastructure::bth;
 pub use crate::infrastructure::magic_trackpad::{
@@ -16,6 +16,7 @@ mod input;
 pub mod io;
 mod status;
 
+pub use amtptp_core::application::FeatureChange;
 pub use amtptp_core::domain::ContactTracker;
 pub use amtptp_core::hid::delivery::{CompletionQueue, EnqueueOutcome};
 pub use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};

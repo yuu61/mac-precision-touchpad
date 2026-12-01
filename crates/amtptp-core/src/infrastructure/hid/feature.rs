@@ -1,5 +1,5 @@
-//! Feature reports of the PTP descriptors: device caps 0x07, HQA certification 0x08, input mode 0x04,
-//! selective reporting 0x06 and the user-mode-app configuration report 0x09.
+//! Feature reports of the PTP descriptors: device caps 0x07, HQA certification 0x08, input mode 0x04 and
+//! selective reporting 0x06, and the `GET_FEATURE` and `SET_FEATURE` rules the three drivers share.
 //!
 //! Every report is (de)serialized explicitly, byte by byte. The C structs (`PTP_DEVICE_*_REPORT`,
 //! `PTP_USERMODEAPP_CONF_REPORT`) are only used as byte layouts here; there are no packed or bitfield
@@ -14,14 +14,17 @@
 //! Encoders that write into a caller's buffer (`write_to`, [`write_hqa_report`]) write only the bytes of
 //! their report and leave every other byte of the buffer untouched.
 
-use crate::application::Reporting;
+use crate::application::{FeatureChange, Reporting};
 use crate::hid::BufferTooSmall;
 use crate::hid::bytes::{concat, write_prefix};
 use crate::hid::common::{
-    PTP_BUTTON_TYPE_CLICK_PAD, PTP_MAX_CONTACT_POINTS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH,
-    REPORTID_PTPHQA,
+    PTP_BUTTON_TYPE_CLICK_PAD, PTP_COLLECTION_MOUSE, PTP_COLLECTION_WINDOWS,
+    PTP_MAX_CONTACT_POINTS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH, REPORTID_PTPHQA,
+    REPORTID_REPORTMODE,
 };
-use core::sync::atomic::{AtomicU8, Ordering};
+use crate::hid::status::{
+    NtStatus, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+};
 
 // ---------------------------------------------------------------------------------------------------
 // 0x07 device capabilities
@@ -153,94 +156,122 @@ pub const SELECTIVE_REPORT_BITS_OFFSET: usize = 1;
 /// outside the 2-byte report (spec A7.2). The port reads byte 1 everywhere.
 pub const SELECTIVE_REPORT_DEVICE_MODE_STRUCT_LEN: usize = 3;
 
-/// The switch byte of feature report 0x06: bit 0 is the Surface Switch (Digitizers usage 0x57, the first
-/// usage in the descriptor), bit 1 the Button Switch (usage 0x58); bits 2-7 are padding.
+/// Decodes the switch byte of feature report 0x06: bit 0 is the Surface Switch (Digitizers usage 0x57,
+/// the first usage in the descriptor), bit 1 the Button Switch (usage 0x58); bits 2-7 are padding and
+/// ignored.
 ///
 /// The C drivers named the bits the other way round (`ButtonReport` for bit 0, UM-B14); `UsbUm` applied
-/// them swapped, `UsbKm` ignored the report, and `SpiKm` read the wrong byte. All four drivers now decode
-/// the report with this type and start from [`SelectiveReportBits::POWER_ON`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SelectiveReportBits {
-    /// Bit 0, Surface Switch: report surface contacts.
-    pub surface_report: bool,
-    /// Bit 1, Button Switch: report the button state.
-    pub button_report: bool,
-}
-
-impl Default for SelectiveReportBits {
-    fn default() -> Self {
-        Self::POWER_ON
+/// them swapped, `UsbKm` ignored the report, and `SpiKm` read the wrong byte. All drivers now decode the
+/// report with this function and start from [`Reporting::POWER_ON`].
+#[must_use]
+pub const fn switches_from_byte(byte: u8) -> Reporting {
+    Reporting {
+        surface: byte & 0x01 != 0,
+        button: byte & 0x02 != 0,
     }
 }
 
-impl From<SelectiveReportBits> for Reporting {
-    fn from(bits: SelectiveReportBits) -> Self {
-        Self {
-            surface: bits.surface_report,
-            button: bits.button_report,
-        }
+/// Encodes the switch byte of feature report 0x06 with the padding bits zero.
+#[must_use]
+pub const fn switches_to_byte(switches: Reporting) -> u8 {
+    (switches.surface as u8) | ((switches.button as u8) << 1)
+}
+
+/// Decodes the switch byte at [`SELECTIVE_REPORT_BITS_OFFSET`]. Returns `None` if `report` is shorter
+/// than 2 bytes. Byte 0 is not checked.
+#[must_use]
+pub const fn switches_from_report(report: &[u8]) -> Option<Reporting> {
+    match report.first_chunk::<SELECTIVE_REPORT_LEN>() {
+        Some(&[_, byte]) => Some(switches_from_byte(byte)),
+        None => None,
     }
 }
 
-impl SelectiveReportBits {
-    /// The state after a cold boot or power reset: report surface contacts and the button state. It is
-    /// not kept across a power reset, so the drivers restore it whenever the device (re)starts
-    /// (`PrepareHardware`).
-    pub const POWER_ON: Self = Self {
-        surface_report: true,
-        button_report: true,
-    };
-
-    /// Decodes bits 0 and 1 of the switch byte. The padding bits are ignored.
-    #[must_use]
-    pub const fn from_byte(byte: u8) -> Self {
-        Self {
-            surface_report: byte & 0x01 != 0,
-            button_report: byte & 0x02 != 0,
-        }
-    }
-
-    /// Encodes the switch byte with the padding bits zero.
-    #[must_use]
-    pub const fn to_byte(self) -> u8 {
-        (self.surface_report as u8) | ((self.button_report as u8) << 1)
-    }
-
-    /// Decodes the switch byte at [`SELECTIVE_REPORT_BITS_OFFSET`]. Returns `None` if `buf` is shorter than
-    /// 2 bytes. Byte 0 is not checked.
-    #[must_use]
-    pub const fn from_report(buf: &[u8]) -> Option<Self> {
-        match buf.first_chunk::<SELECTIVE_REPORT_LEN>() {
-            Some(&[_, byte]) => Some(Self::from_byte(byte)),
-            None => None,
-        }
-    }
-
-    /// Encodes feature report 0x06 in the descriptor's 2-byte layout: `[0x06, switch byte]`.
-    #[must_use]
-    pub const fn to_report(self) -> [u8; SELECTIVE_REPORT_LEN] {
-        [REPORTID_FUNCSWITCH, self.to_byte()]
-    }
+/// Encodes feature report 0x06 in the descriptor's 2-byte layout: `[0x06, switch byte]`.
+#[must_use]
+pub const fn switches_report(switches: Reporting) -> [u8; SELECTIVE_REPORT_LEN] {
+    [REPORTID_FUNCSWITCH, switches_to_byte(switches)]
 }
 
 // ---------------------------------------------------------------------------------------------------
-/// The surface and button switches published together by one `SET_FEATURE`.
-#[derive(Debug, Default)]
-pub struct SelectiveReportState(AtomicU8);
+// GET_FEATURE and SET_FEATURE
+// ---------------------------------------------------------------------------------------------------
 
-impl SelectiveReportState {
-    /// Initial switch settings.
-    #[must_use]
-    pub const fn new(bits: SelectiveReportBits) -> Self {
-        Self(AtomicU8::new(bits.to_byte()))
+/// The report `GET_FEATURE` returns for `report_id`: the device capabilities (0x07,
+/// [`DEVICE_CAPS_REPORT`]) or the certification blob (0x08, [`HQA_REPORT`]). Every other ID is `None`,
+/// which the drivers answer with `STATUS_NOT_SUPPORTED`.
+#[must_use]
+pub const fn feature_report(report_id: u8) -> Option<&'static [u8]> {
+    match report_id {
+        REPORTID_DEVICE_CAPS => Some(&DEVICE_CAPS_REPORT),
+        REPORTID_PTPHQA => Some(&HQA_REPORT),
+        _ => None,
     }
-    /// Loads both switches from the same report.
-    pub fn load(&self) -> SelectiveReportBits {
-        SelectiveReportBits::from_byte(self.0.load(Ordering::Relaxed))
+}
+
+/// `GET_FEATURE` for `report_id` into `report_buffer` (the `reportBufferLen` bytes at `reportBuffer`):
+/// the report of [`feature_report`] is written to the start of the buffer, every later byte is left
+/// untouched.
+///
+/// Returns `STATUS_SUCCESS`, `STATUS_INVALID_BUFFER_SIZE` (nothing written) when the buffer is shorter
+/// than the report, or `STATUS_NOT_SUPPORTED` for another ID.
+pub fn get_feature_report(report_id: u8, report_buffer: &mut [u8]) -> NtStatus {
+    let Some(report) = feature_report(report_id) else {
+        return STATUS_NOT_SUPPORTED;
+    };
+    match write_prefix(report_buffer, report) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(BufferTooSmall) => STATUS_INVALID_BUFFER_SIZE,
     }
-    /// Publishes both switches together.
-    pub fn store(&self, bits: SelectiveReportBits) {
-        self.0.store(bits.to_byte(), Ordering::Relaxed);
+}
+
+/// What a `SET_FEATURE` 0x04 report too short to hold its mode byte does. The C drivers read the byte
+/// past the end of the report; the ports differ (audit D-2 is open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortInputMode {
+    /// The missing byte reads as 0, mouse mode (SPI and Bluetooth, port policy P2).
+    Mouse,
+    /// The request fails with `STATUS_INVALID_BUFFER_SIZE` (USB).
+    Rejected,
+}
+
+/// Decodes `SET_FEATURE` for `report_id` with `report` (the `reportBufferLen` bytes at `reportBuffer`).
+///
+/// - 0x04 (input mode): byte 1 is the mode; 0 is mouse mode, 3 PTP mode, every other value changes
+///   nothing. A report without byte 1 is handled as `short_input_mode` says.
+/// - 0x06 (selective reporting): the switch byte ([`switches_from_report`]); a report without it
+///   changes nothing (P3 fix: C read past the report).
+///
+/// # Errors
+/// `STATUS_NOT_SUPPORTED` for every other ID, and `STATUS_INVALID_BUFFER_SIZE` for a short report 0x04
+/// with [`ShortInputMode::Rejected`].
+pub const fn decode_set_feature(
+    report_id: u8,
+    report: &[u8],
+    short_input_mode: ShortInputMode,
+) -> Result<FeatureChange, NtStatus> {
+    match report_id {
+        REPORTID_REPORTMODE => {
+            let mode = match report.first_chunk::<INPUT_MODE_REPORT_LEN>() {
+                Some(&[_, mode]) => mode,
+                None => match short_input_mode {
+                    ShortInputMode::Mouse => PTP_COLLECTION_MOUSE,
+                    ShortInputMode::Rejected => return Err(STATUS_INVALID_BUFFER_SIZE),
+                },
+            };
+            Ok(match mode {
+                PTP_COLLECTION_MOUSE => FeatureChange::InputMode {
+                    ptp_input_on: false,
+                },
+                PTP_COLLECTION_WINDOWS => FeatureChange::InputMode { ptp_input_on: true },
+                _ => FeatureChange::None,
+            })
+        }
+        REPORTID_FUNCSWITCH => Ok(match switches_from_report(report) {
+            Some(switches) => FeatureChange::SelectiveReporting(switches),
+            None => FeatureChange::None,
+        }),
+        _ => Err(STATUS_NOT_SUPPORTED),
     }
 }
 
@@ -306,42 +337,87 @@ mod tests {
     }
 
     #[test]
-    fn selective_bits() {
+    fn switch_byte() {
         for byte in 0..=u8::MAX {
-            let bits = SelectiveReportBits::from_byte(byte);
-            assert_eq!(bits.surface_report, byte & 1 == 1);
-            assert_eq!(bits.button_report, byte & 2 == 2);
-            assert_eq!(bits.to_byte(), byte & 3);
+            let switches = switches_from_byte(byte);
+            assert_eq!(switches.surface, byte & 1 == 1);
+            assert_eq!(switches.button, byte & 2 == 2);
+            assert_eq!(switches_to_byte(switches), byte & 3);
         }
         // `06 03` -> both on; `06 01` -> surface only (usage 0x57 is bit 0); `06 02` -> button only.
         assert_eq!(
-            SelectiveReportBits::from_report(&[0x06, 0x03]),
-            Some(SelectiveReportBits::POWER_ON)
+            switches_from_report(&[0x06, 0x03]),
+            Some(Reporting::POWER_ON)
         );
-        assert_eq!(
-            SelectiveReportBits::from_report(&[0x06, 0x01]),
-            Some(SelectiveReportBits {
-                surface_report: true,
-                button_report: false
-            })
-        );
-        assert_eq!(
-            SelectiveReportBits::from_report(&[0x06, 0x02]),
-            Some(SelectiveReportBits {
-                surface_report: false,
-                button_report: true
-            })
-        );
-        assert_eq!(SelectiveReportBits::from_report(&[0x06]), None);
+        let surface_only = Reporting {
+            surface: true,
+            button: false,
+        };
+        let button_only = Reporting {
+            surface: false,
+            button: true,
+        };
+        assert_eq!(switches_from_report(&[0x06, 0x01]), Some(surface_only));
+        assert_eq!(switches_from_report(&[0x06, 0x02]), Some(button_only));
+        assert_eq!(switches_from_report(&[0x06]), None);
+        assert_eq!(switches_report(button_only), [0x06, 0x02]);
+        assert_eq!(switches_report(Reporting::POWER_ON), [0x06, 0x03]);
     }
 
     #[test]
-    fn selective_report_encode() {
-        let bits = SelectiveReportBits {
-            surface_report: false,
-            button_report: true,
+    fn get_feature_writes_the_report_prefix() {
+        let mut b = [0xAA_u8; 4];
+        assert_eq!(get_feature_report(7, &mut b), STATUS_SUCCESS);
+        assert_eq!(b, [7, 5, 0, 0xAA]);
+        let mut b = [0xAA_u8; 2];
+        assert_eq!(get_feature_report(7, &mut b), STATUS_INVALID_BUFFER_SIZE);
+        assert_eq!(b, [0xAA; 2]);
+        let mut b = [0xAA_u8; HQA_REPORT_LEN];
+        assert_eq!(get_feature_report(8, &mut b), STATUS_SUCCESS);
+        assert_eq!(b, HQA_REPORT);
+        let mut b = [0xAA_u8; HQA_REPORT_LEN - 1];
+        assert_eq!(get_feature_report(8, &mut b), STATUS_INVALID_BUFFER_SIZE);
+        for id in [4_u8, 6, 9] {
+            assert_eq!(get_feature_report(id, &mut [0; 8]), STATUS_NOT_SUPPORTED);
+            assert_eq!(feature_report(id), None);
+        }
+    }
+
+    #[test]
+    fn set_feature_decoding() {
+        use ShortInputMode::{Mouse, Rejected};
+        let ptp = Ok(FeatureChange::InputMode { ptp_input_on: true });
+        let mouse = Ok(FeatureChange::InputMode {
+            ptp_input_on: false,
+        });
+        let button_only = Reporting {
+            surface: false,
+            button: true,
         };
-        assert_eq!(bits.to_report(), [0x06, 0x02]);
-        assert_eq!(SelectiveReportBits::default().to_report(), [0x06, 0x03]);
+        for short in [Mouse, Rejected] {
+            assert_eq!(decode_set_feature(4, &[4, 3], short), ptp);
+            assert_eq!(decode_set_feature(4, &[4, 0, 9], short), mouse);
+            assert_eq!(
+                decode_set_feature(4, &[4, 5], short),
+                Ok(FeatureChange::None)
+            );
+            assert_eq!(
+                decode_set_feature(6, &[6, 2], short),
+                Ok(FeatureChange::SelectiveReporting(button_only))
+            );
+            assert_eq!(decode_set_feature(6, &[6], short), Ok(FeatureChange::None));
+            for id in [7_u8, 8, 9] {
+                assert_eq!(
+                    decode_set_feature(id, &[id, 0], short),
+                    Err(STATUS_NOT_SUPPORTED)
+                );
+            }
+        }
+        assert_eq!(decode_set_feature(4, &[4], Mouse), mouse);
+        assert_eq!(decode_set_feature(4, &[], Mouse), mouse);
+        assert_eq!(
+            decode_set_feature(4, &[4], Rejected),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
     }
 }

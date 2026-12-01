@@ -9,19 +9,15 @@
 //! 3. GET: calls [`get_feature`] and copies [`GetFeatureReply::write`] to the start of `reportBuffer`.
 //!    It never builds a slice of `reportBufferLen` bytes;
 //!    SET: builds a slice of `min(reportBufferLen, SET_FEATURE_READ_LEN)` bytes (or `None` for a NULL
-//!    `reportBuffer`) and calls [`PtpSettings::set_feature`];
+//!    `reportBuffer`) and calls [`crate::spi::io::set_feature`] ([`set_feature`]);
 //! 4. completes with the returned status **without** calling `WdfRequestSetInformation`: Information stays
 //!    0 on every path (preserved, SPI-B4).
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
-use crate::hid::common::{
-    PTP_COLLECTION_MOUSE, PTP_COLLECTION_WINDOWS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH,
-    REPORTID_PTPHQA, REPORTID_REPORTMODE,
-};
+use crate::application::ReportingState;
+use crate::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
 use crate::hid::feature::{
-    DEVICE_CAPS_REPORT, DEVICE_CAPS_REPORT_LEN, HQA_REPORT, HQA_REPORT_LEN, INPUT_MODE_OFFSET,
-    SELECTIVE_REPORT_BITS_OFFSET, SelectiveReportBits, SelectiveReportState,
+    INPUT_MODE_OFFSET, SELECTIVE_REPORT_BITS_OFFSET, ShortInputMode, decode_set_feature,
+    feature_report,
 };
 use crate::hid::hidport::check_xfer_length;
 
@@ -67,15 +63,10 @@ pub struct GetFeatureReply {
     pub write: &'static [u8],
 }
 
-/// The bytes C writes for `GET_FEATURE` 0x07: `07 05 00` (5 contacts, click pad).
-pub static DEVICE_CAPS_REPLY: [u8; DEVICE_CAPS_REPORT_LEN] = DEVICE_CAPS_REPORT;
-
-/// `AmtPtpReportFeatures` after [`check_xfer_packet`] passed.
-///
-/// - 0x07: `reportBufferLen < 3` gives `STATUS_INVALID_BUFFER_SIZE`; otherwise `07 05 00` is written.
-/// - 0x08: `reportBufferLen < 257` gives `STATUS_INVALID_BUFFER_SIZE`; otherwise the report ID and
-///   256-byte certification blob are written.
-/// - Every other ID: `STATUS_NOT_SUPPORTED`.
+/// `AmtPtpReportFeatures` after [`check_xfer_packet`] passed: the report of
+/// [`feature_report`] (device caps 0x07, `07 05 00`; certification 0x08, the report ID and the 256-byte
+/// blob), `STATUS_INVALID_BUFFER_SIZE` when `reportBufferLen` is shorter than it, `STATUS_NOT_SUPPORTED`
+/// for every other ID.
 ///
 /// `report_buffer_present` is false when `reportBuffer` is NULL. C would dereference it once the length
 /// check passed; the port answers `STATUS_INVALID_DEVICE_REQUEST` instead (P2, not reachable from
@@ -86,32 +77,20 @@ pub fn get_feature(
     report_buffer_len: u32,
     report_buffer_present: bool,
 ) -> GetFeatureReply {
-    let (required, bytes): (usize, &'static [u8]) = match report_id {
-        REPORTID_DEVICE_CAPS => (DEVICE_CAPS_REPORT_LEN, &DEVICE_CAPS_REPLY),
-        REPORTID_PTPHQA => (HQA_REPORT_LEN, &HQA_REPORT),
-        _ => {
-            return GetFeatureReply {
-                status: STATUS_NOT_SUPPORTED,
-                write: &[],
-            };
-        }
+    let failed = |status| GetFeatureReply { status, write: &[] };
+    let Some(report) = feature_report(report_id) else {
+        return failed(STATUS_NOT_SUPPORTED);
     };
     // `reportBufferLen < ReportSize` with ULONG vs size_t: compare in u64 (lossless widening).
-    if u64::from(report_buffer_len) < required as u64 {
-        return GetFeatureReply {
-            status: STATUS_INVALID_BUFFER_SIZE,
-            write: &[],
-        };
+    if u64::from(report_buffer_len) < report.len() as u64 {
+        return failed(STATUS_INVALID_BUFFER_SIZE);
     }
     if !report_buffer_present {
-        return GetFeatureReply {
-            status: STATUS_INVALID_DEVICE_REQUEST,
-            write: &[],
-        };
+        return failed(STATUS_INVALID_DEVICE_REQUEST);
     }
     GetFeatureReply {
         status: STATUS_SUCCESS,
-        write: bytes,
+        write: report,
     }
 }
 
@@ -120,155 +99,58 @@ pub fn get_feature(
 pub const SET_FEATURE_READ_LEN: usize = SELECTIVE_REPORT_BITS_OFFSET + 1;
 const _: () = assert!(INPUT_MODE_OFFSET < SET_FEATURE_READ_LEN);
 
-/// Byte `offset` of a SET report as the port reads it (P2 for SPI-B2):
-/// - at or past `reportBufferLen` the byte reads as 0 (C read past the end of the report);
-/// - inside `reportBufferLen` with a NULL `reportBuffer`: `STATUS_INVALID_DEVICE_REQUEST` (C dereferenced
-///   NULL);
-/// - otherwise the byte itself (0 if the glue passed a shorter slice than promised).
-fn set_report_byte(
+/// `AmtPtpSetFeatures` after [`check_xfer_packet`] passed: decodes the report
+/// ([`decode_set_feature`], a report 0x04 without its mode byte reads as mouse mode) and applies it to
+/// `reporting`. `reportBufferLen` is not validated (C does not validate it either, SPI-B4).
+///
+/// `report` holds up to [`SET_FEATURE_READ_LEN`] bytes, bounded by `reportBufferLen`, from
+/// `reportBuffer`, or `None` when `reportBuffer` is NULL. A byte inside `reportBufferLen` that the glue
+/// did not pass reads as 0. Byte 1 of report 0x04 or 0x06 inside `reportBufferLen` with a NULL buffer
+/// returns `STATUS_INVALID_DEVICE_REQUEST` (P2: C dereferenced NULL).
+///
+/// Differences from C: report 0x06 is read from byte 1 with Surface = bit 0 and Button = bit 1, and a
+/// report without byte 1 (`reportBufferLen < 2`) changes nothing (P3 fix of SPI-B2: C read byte 2, past
+/// the 2-byte report, so the real report turned both switches off).
+pub fn set_feature(
+    reporting: &ReportingState,
+    report_id: u8,
     report_buffer_len: u32,
     report: Option<&[u8]>,
-    offset: usize,
-) -> Result<u8, NtStatus> {
-    if offset as u64 >= u64::from(report_buffer_len) {
-        return Ok(0);
+) -> NtStatus {
+    if report_id != REPORTID_REPORTMODE && report_id != REPORTID_FUNCSWITCH {
+        return STATUS_NOT_SUPPORTED;
     }
+    // `min(reportBufferLen, 2)`: the bytes inside the report that the decoder may read.
+    let len = usize::try_from(report_buffer_len)
+        .unwrap_or(usize::MAX)
+        .min(SET_FEATURE_READ_LEN);
+    let mut bytes = [0_u8; SET_FEATURE_READ_LEN];
     match report {
-        Some(bytes) => Ok(bytes.get(offset).copied().unwrap_or(0)),
-        None => Err(STATUS_INVALID_DEVICE_REQUEST),
-    }
-}
-
-/// `PtpInputOn`, `PtpReportButton` and `PtpReportTouch`, written by `SET_FEATURE` 0x04/0x06. The input
-/// report honours both `PtpInputOn` (`SET_FEATURE` 0x04) and the two selective-reporting switches
-/// (`SET_FEATURE` 0x06) via [`PtpSettings::effective_reporting`]. Atomics, because `SET_FEATURE` can run
-/// concurrently at `DISPATCH_LEVEL` (SPI-B15).
-#[derive(Debug)]
-pub struct PtpSettings {
-    input_on: AtomicBool,
-    reporting: SelectiveReportState,
-}
-
-impl Default for PtpSettings {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PtpSettings {
-    /// Power-on defaults: `PtpInputOn` TRUE (`SelfManagedIoInit` immediately switches the SPI trackpad
-    /// into multitouch mode) and both selective-reporting switches on ([`SelectiveReportBits::POWER_ON`]).
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            input_on: AtomicBool::new(true),
-            reporting: SelectiveReportState::new(SelectiveReportBits::POWER_ON),
-        }
-    }
-
-    /// The selective-reporting switches configured by `SET_FEATURE` 0x06.
-    pub fn selective_reporting(&self) -> SelectiveReportBits {
-        self.reporting.load()
-    }
-
-    /// Effective input gates combining `PtpInputOn` (`SET_FEATURE` 0x04) with
-    /// [`Self::selective_reporting`] (`SET_FEATURE` 0x06). When `PtpInputOn` is FALSE (mouse mode),
-    /// both surface and button reporting are suppressed on the PTP collection.
-    pub fn effective_reporting(&self) -> SelectiveReportBits {
-        if self.input_on() {
-            self.selective_reporting()
-        } else {
-            SelectiveReportBits {
-                surface_report: false,
-                button_report: false,
+        Some(report) => {
+            for (dst, src) in bytes.iter_mut().zip(report.iter().take(len)) {
+                *dst = *src;
             }
         }
+        None if len > INPUT_MODE_OFFSET => return STATUS_INVALID_DEVICE_REQUEST,
+        None => {}
     }
-
-    /// Resets `PtpInputOn` and both selective-reporting switches back to power-on enabled state
-    /// (`PrepareHardware`).
-    pub fn reset_selective_reporting(&self) {
-        self.input_on.store(true, Ordering::Relaxed);
-        self.store_selective_reporting(SelectiveReportBits::POWER_ON);
-    }
-
-    fn store_selective_reporting(&self, bits: SelectiveReportBits) {
-        self.reporting.store(bits);
-    }
-
-    /// `PtpInputOn`.
-    pub fn input_on(&self) -> bool {
-        self.input_on.load(Ordering::Relaxed)
-    }
-
-    /// `PtpReportButton`.
-    pub fn report_button(&self) -> bool {
-        self.reporting.load().button_report
-    }
-
-    /// `PtpReportTouch`.
-    pub fn report_touch(&self) -> bool {
-        self.reporting.load().surface_report
-    }
-
-    /// `AmtPtpSetFeatures` after [`check_xfer_packet`] passed. `reportBufferLen` is not validated (C does
-    /// not validate it either, SPI-B4).
-    ///
-    /// - 0x04 (input mode): mode = byte 1. 0 sets `PtpInputOn` FALSE, 3 sets it TRUE, other values change
-    ///   nothing. `STATUS_SUCCESS`.
-    /// - 0x06 (function switch): byte 1, the descriptor's layout ([`SelectiveReportBits::from_byte`]:
-    ///   `PtpReportTouch` = bit 0, Surface Switch; `PtpReportButton` = bit 1, Button Switch).
-    ///   `STATUS_SUCCESS`. A report without byte 1 (`reportBufferLen < 2`) changes nothing (P3 fix of
-    ///   SPI-B2: C read byte 2, past the 2-byte report, so the real report turned both switches off).
-    /// - Every other ID: `STATUS_NOT_SUPPORTED`.
-    ///
-    /// `report` holds up to [`SET_FEATURE_READ_LEN`] bytes, bounded by `reportBufferLen`, from
-    /// `reportBuffer`, or `None` when `reportBuffer` is NULL. Byte rule (P2): a byte at or past
-    /// `reportBufferLen` reads as 0 (C read past the report); a byte inside it with a NULL buffer returns
-    /// `STATUS_INVALID_DEVICE_REQUEST` (C dereferenced NULL). For report 0x04 with `reportBufferLen < 2`
-    /// the mode therefore reads as 0 (mouse).
-    pub fn set_feature(
-        &self,
-        report_id: u8,
-        report_buffer_len: u32,
-        report: Option<&[u8]>,
-    ) -> NtStatus {
-        match report_id {
-            REPORTID_REPORTMODE => {
-                let mode = match set_report_byte(report_buffer_len, report, INPUT_MODE_OFFSET) {
-                    Ok(b) => b,
-                    Err(status) => return status,
-                };
-                match mode {
-                    PTP_COLLECTION_MOUSE => self.input_on.store(false, Ordering::Relaxed),
-                    PTP_COLLECTION_WINDOWS => self.input_on.store(true, Ordering::Relaxed),
-                    _ => {}
-                }
-                STATUS_SUCCESS
-            }
-            REPORTID_FUNCSWITCH => {
-                if u64::from(report_buffer_len) <= SELECTIVE_REPORT_BITS_OFFSET as u64 {
-                    return STATUS_SUCCESS;
-                }
-                let byte = match set_report_byte(
-                    report_buffer_len,
-                    report,
-                    SELECTIVE_REPORT_BITS_OFFSET,
-                ) {
-                    Ok(b) => b,
-                    Err(status) => return status,
-                };
-                self.store_selective_reporting(SelectiveReportBits::from_byte(byte));
-                STATUS_SUCCESS
-            }
-            _ => STATUS_NOT_SUPPORTED,
+    match decode_set_feature(
+        report_id,
+        bytes.get(..len).unwrap_or_default(),
+        ShortInputMode::Mouse,
+    ) {
+        Ok(change) => {
+            reporting.apply(change);
+            STATUS_SUCCESS
         }
+        Err(status) => status,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::Reporting;
 
     #[test]
     fn null_report_buffer_paths() {
@@ -278,50 +160,55 @@ mod tests {
             STATUS_INVALID_DEVICE_REQUEST
         );
         assert_eq!(get_feature(7, 0, false).status, STATUS_INVALID_BUFFER_SIZE);
-        let s = PtpSettings::new();
-        assert_eq!(s.set_feature(4, 2, None), STATUS_INVALID_DEVICE_REQUEST);
-        assert_eq!(s.set_feature(6, 2, None), STATUS_INVALID_DEVICE_REQUEST);
+        let s = ReportingState::new();
+        assert_eq!(set_feature(&s, 4, 2, None), STATUS_INVALID_DEVICE_REQUEST);
+        assert_eq!(set_feature(&s, 6, 2, None), STATUS_INVALID_DEVICE_REQUEST);
+        assert_eq!(set_feature(&s, 9, 2, None), STATUS_NOT_SUPPORTED);
         // Nothing inside reportBufferLen is read.
-        assert_eq!(s.set_feature(6, 1, None), STATUS_SUCCESS);
-        assert_eq!(s.selective_reporting(), SelectiveReportBits::POWER_ON);
-        assert_eq!(s.set_feature(4, 0, None), STATUS_SUCCESS);
+        assert_eq!(set_feature(&s, 6, 1, None), STATUS_SUCCESS);
+        assert_eq!(s.switches(), Reporting::POWER_ON);
+        assert_eq!(set_feature(&s, 4, 0, None), STATUS_SUCCESS);
+        assert!(!s.input_on());
+    }
+
+    #[test]
+    fn get_feature_reports() {
+        assert_eq!(get_feature(7, 3, true).write, [7, 5, 0]);
+        assert_eq!(get_feature(8, 257, true).write.len(), 257);
+        assert_eq!(get_feature(8, 256, true).status, STATUS_INVALID_BUFFER_SIZE);
+        assert_eq!(get_feature(9, 4, true).status, STATUS_NOT_SUPPORTED);
     }
 
     #[test]
     fn selective_reporting_reads_byte_one() {
-        let s = PtpSettings::new();
-        assert_eq!(s.selective_reporting(), SelectiveReportBits::POWER_ON);
+        let s = ReportingState::new();
         for byte in 0..4_u8 {
-            assert_eq!(s.set_feature(6, 2, Some(&[6, byte])), STATUS_SUCCESS);
+            assert_eq!(set_feature(&s, 6, 2, Some(&[6, byte])), STATUS_SUCCESS);
             assert_eq!(
-                s.selective_reporting(),
-                SelectiveReportBits {
-                    surface_report: byte & 1 != 0,
-                    button_report: byte & 2 != 0,
+                s.switches(),
+                Reporting {
+                    surface: byte & 1 != 0,
+                    button: byte & 2 != 0,
                 }
             );
         }
-        s.reset_selective_reporting();
-        assert_eq!(s.selective_reporting(), SelectiveReportBits::POWER_ON);
+        // A byte the glue did not pass reads as 0.
+        assert_eq!(set_feature(&s, 6, 2, Some(&[6])), STATUS_SUCCESS);
+        assert_eq!(s.switches(), Reporting::OFF);
+        s.reset();
+        assert_eq!(s.switches(), Reporting::POWER_ON);
     }
 
     #[test]
-    fn set_mode_short_report_reads_zero_and_gates_effective_reporting() {
-        let s = PtpSettings::new();
-        assert!(s.input_on());
-        assert_eq!(s.effective_reporting(), SelectiveReportBits::POWER_ON);
+    fn short_mode_report_reads_as_mouse_mode_and_gates_reporting() {
+        let s = ReportingState::new();
+        assert_eq!(s.effective(), Reporting::POWER_ON);
         // reportBufferLen 1: byte 1 is past the report and reads as 0 = mouse mode.
-        assert_eq!(s.set_feature(4, 1, Some(&[4])), STATUS_SUCCESS);
+        assert_eq!(set_feature(&s, 4, 1, Some(&[4])), STATUS_SUCCESS);
         assert!(!s.input_on());
-        assert_eq!(
-            s.effective_reporting(),
-            SelectiveReportBits {
-                surface_report: false,
-                button_report: false,
-            }
-        );
-        assert_eq!(s.set_feature(4, 2, Some(&[4, 3])), STATUS_SUCCESS);
+        assert_eq!(s.effective(), Reporting::OFF);
+        assert_eq!(set_feature(&s, 4, 2, Some(&[4, 3])), STATUS_SUCCESS);
         assert!(s.input_on());
-        assert_eq!(s.effective_reporting(), SelectiveReportBits::POWER_ON);
+        assert_eq!(s.effective(), Reporting::POWER_ON);
     }
 }

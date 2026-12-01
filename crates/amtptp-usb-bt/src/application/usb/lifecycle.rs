@@ -223,7 +223,7 @@ pub fn prepare_hardware<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H
         return status;
     }
 
-    state.set_input_gates_on();
+    state.reset_reporting();
     status
 }
 

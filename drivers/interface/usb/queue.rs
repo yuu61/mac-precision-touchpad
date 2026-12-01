@@ -13,6 +13,7 @@ use core::ptr;
 use core::slice;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
+use amtptp_core::hid::feature::{INPUT_MODE_OFFSET, switches_from_report};
 use amtptp_core::hid::pipeline::park_upper_read;
 use amtptp_usb_bt::usb::feature::{self, GetFeaturePacket, SetFeaturePacket};
 use amtptp_usb_bt::usb::hid::{self, HID_DEVICE_ATTRIBUTES_LEN, InternalIoctl};
@@ -335,7 +336,8 @@ unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> 
         usize("ReportBufferLen", &length)
     );
     if report_id == REPORTID_REPORTMODE {
-        let mode = feature::input_mode(report_buffer);
+        // The raw byte, 0 when the report is too short (the core then fails the request).
+        let mode = report_buffer.get(INPUT_MODE_OFFSET).copied().unwrap_or(0);
         tlg::write_event!(
             PROVIDER,
             "SetInputMode",
@@ -345,7 +347,7 @@ unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> 
         );
     }
     if report_id == REPORTID_FUNCSWITCH
-        && let Some(bits) = feature::selective_report_bits(report_buffer)
+        && let Some(switches) = switches_from_report(report_buffer)
     {
         // The core applies these switches to the input gates.
         tlg::write_event!(
@@ -353,8 +355,8 @@ unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> 
             "SelectiveReporting",
             level(Informational),
             keyword(KW_QUEUE),
-            bool8("ButtonReport", &bits.button_report),
-            bool8("SurfaceReport", &bits.surface_report)
+            bool8("ButtonReport", &switches.button),
+            bool8("SurfaceReport", &switches.surface)
         );
     }
     Some(SetFeaturePacket {
@@ -502,8 +504,7 @@ unsafe extern "C" fn evt_io_passive_device_control(
                 &context.state,
                 &mut io,
             );
-            if !context.state.mode().delivers_frames() || !context.state.input_gates().report_touch
-            {
+            if feature::contacts_stale(&context.state) {
                 // SAFETY: live device context; spinlock created in `create_device`; no WDF calls.
                 unsafe { context.reset_contacts() };
             }

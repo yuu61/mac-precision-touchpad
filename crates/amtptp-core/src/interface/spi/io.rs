@@ -20,6 +20,7 @@ use crate::hid::pipeline::{
 };
 use crate::hid::read_tracker::LowerReadOrigin;
 use crate::spi::device::SpiTrackpadInfo;
+use crate::spi::feature;
 use crate::spi::runtime::DeviceRuntime;
 use crate::spi::session::{ClaimRefused, ReadFailure, ReplenishAction, SpiSession};
 use crate::spi::status::{NtStatus, nt_success};
@@ -130,7 +131,7 @@ pub fn note_read_failure<Io: SpiIo>(io: &mut Io, action: ReplenishAction) {
     }
 }
 
-/// `IOCTL_HID_SET_FEATURE`: updates the PTP flags ([`DeviceRuntime::set_feature`]). While surface
+/// `IOCTL_HID_SET_FEATURE`: updates the PTP flags ([`feature::set_feature`]). While surface
 /// reports are off the host is sent no contacts, so the contacts it last saw are forgotten too.
 pub fn set_feature<Io: SpiIo>(
     io: &mut Io,
@@ -139,8 +140,8 @@ pub fn set_feature<Io: SpiIo>(
     report_buffer_len: u32,
     report: Option<&[u8]>,
 ) -> NtStatus {
-    let status = runtime.set_feature(report_id, report_buffer_len, report);
-    if !runtime.ptp_settings().effective_reporting().surface_report {
+    let status = feature::set_feature(runtime.reporting(), report_id, report_buffer_len, report);
+    if !runtime.reporting().effective().surface {
         io.with_pipeline(|_, pipeline| pipeline.delivery.contacts.reset());
     }
     status

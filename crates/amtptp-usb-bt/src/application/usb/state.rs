@@ -20,7 +20,7 @@
 //! | `DeviceInfo` | [`DeviceState::config_index`] / [`DeviceState::config`] |
 //! | `InterruptPipe` | [`DeviceState::interrupt_pipe`] (pipe index) |
 //! | `IsWellspringModeOn` | [`DeviceState::wellspring_mode_on`], part of [`DeviceState::mode`] |
-//! | `PtpReportTouch`, `PtpReportButton` | [`DeviceState::input_gates`] (always TRUE in the real driver) |
+//! | `PtpReportTouch`, `PtpReportButton` | [`DeviceState::reporting`] (TRUE unless `SET_FEATURE` 0x06 turns them off) |
 //! | Reporting clock | [`DeviceState::qpc_frequency`] plus the reporting-session origin |
 //! | `PtpInputOn` | dropped: never read or written |
 
@@ -28,7 +28,8 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use super::mode::{AppliedMode, MAX_MODE_RECOVERIES, ModeState, RecoveryClaim};
 
-use amtptp_core::hid::feature::{SelectiveReportBits, SelectiveReportState};
+use amtptp_core::application::{FeatureChange, Reporting, ReportingState};
+use amtptp_core::hid::failure_run::FailureRun;
 use amtptp_core::hid::scan_time::ScanClock;
 
 use crate::infrastructure::usb::{
@@ -47,28 +48,6 @@ pub struct UsbDeviceIds {
     pub product_id: u16,
     /// `bcdDevice`. Not used (the HID `VersionNumber` is the constant 1).
     pub bcd_device: u16,
-}
-
-/// `PtpReportTouch` / `PtpReportButton`: gates of contact and button parsing in the reader completion.
-///
-/// Both are set at device creation and at the end of every successful `PrepareHardware` (the power-on
-/// state of selective reporting), and `SET_FEATURE` 0x06 sets them from the Surface and Button Switches
-/// (P3 fix of spec B15: C never changed them).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InputGates {
-    /// `PtpReportTouch`: parse contacts (and apply the more-than-5-fingers `DATA_ERROR` check).
-    pub report_touch: bool,
-    /// `PtpReportButton`: report the button byte. (C also gated the `D0Entry` mode switch on it; the port
-    /// switches the mode unconditionally.)
-    pub report_button: bool,
-}
-
-impl InputGates {
-    /// Both gates on: the only state the real driver is ever in.
-    pub const ON: Self = Self {
-        report_touch: true,
-        report_button: true,
-    };
 }
 
 /// A plain copy of every [`DeviceState`] field, for tests, tracing and for restoring a state.
@@ -109,8 +88,10 @@ pub struct DeviceState {
     interrupt_pipe_slot: AtomicU16,
     /// [`ModeState`], written only under the mode lock ([`crate::usb::wellspring::ControlTransfer`]).
     mode: AtomicU8,
-    reporting: SelectiveReportState,
-    reader_failures: AtomicU32,
+    /// `PtpReportTouch` / `PtpReportButton`, the switches of `SET_FEATURE` 0x06. The input mode of
+    /// `SET_FEATURE` 0x04 switches the trackpad itself ([`ModeState`]), so `PtpInputOn` stays TRUE.
+    reporting: ReportingState,
+    reader_failures: FailureRun,
     /// The mode-recovery work item is queued or running, or the recovery budget is spent (not in C).
     mode_recovery_pending: AtomicBool,
     /// Mode recoveries since `D0Entry` or the last valid frame (not in C).
@@ -133,8 +114,8 @@ impl DeviceState {
             usb_device_traits: AtomicU32::new(0),
             interrupt_pipe_slot: AtomicU16::new(0),
             mode: AtomicU8::new(ModeState::INITIAL.to_bits()),
-            reporting: SelectiveReportState::new(SelectiveReportBits::from_byte(0)),
-            reader_failures: AtomicU32::new(0),
+            reporting: ReportingState::with(true, Reporting::OFF),
+            reader_failures: FailureRun::new(),
             mode_recovery_pending: AtomicBool::new(false),
             mode_recoveries: AtomicU32::new(0),
             scan_clock: ScanClock::new(),
@@ -172,16 +153,16 @@ impl DeviceState {
                 AppliedMode::Mouse
             };
         });
-        self.reporting.store(SelectiveReportBits {
-            surface_report: s.report_touch,
-            button_report: s.report_button,
+        self.set_reporting(Reporting {
+            surface: s.report_touch,
+            button: s.report_button,
         });
         self.scan_clock.restart(s.qpc_frequency);
     }
 
     /// A plain copy of every field.
     pub fn snapshot(&self) -> DeviceStateSnapshot {
-        let reporting = self.reporting.load();
+        let reporting = self.reporting();
         DeviceStateSnapshot {
             usb_device_created: self.usb_device_created(),
             ids: self.usb_device_ids(),
@@ -189,8 +170,8 @@ impl DeviceState {
             usb_device_traits: self.usb_device_traits(),
             interrupt_pipe: self.interrupt_pipe(),
             wellspring_mode_on: self.wellspring_mode_on(),
-            report_touch: reporting.surface_report,
-            report_button: reporting.button_report,
+            report_touch: reporting.surface,
+            report_button: reporting.button,
             qpc_frequency: self.qpc_frequency(),
         }
     }
@@ -198,18 +179,19 @@ impl DeviceState {
     /// `AmtPtpDeviceUsbKmCreateDevice` after a successful `WdfDeviceCreate` (Device.c:106-107):
     /// `PtpReportButton = TRUE; PtpReportTouch = TRUE`.
     pub fn on_device_create(&self) {
-        self.set_input_gates_on();
+        self.reset_reporting();
     }
 
-    /// Sets both input gates (`CreateDevice` and the end of `PrepareHardware`): selective reporting's
+    /// Turns both switches on (`CreateDevice` and the end of `PrepareHardware`): selective reporting's
     /// power-on state.
-    pub(crate) fn set_input_gates_on(&self) {
-        self.set_selective_reporting(SelectiveReportBits::POWER_ON);
+    pub(crate) fn reset_reporting(&self) {
+        self.reporting.reset();
     }
 
     /// `SET_FEATURE` 0x06: `PtpReportTouch` = Surface Switch, `PtpReportButton` = Button Switch.
-    pub(crate) fn set_selective_reporting(&self, bits: SelectiveReportBits) {
-        self.reporting.store(bits);
+    pub(crate) fn set_reporting(&self, switches: Reporting) {
+        self.reporting
+            .apply(FeatureChange::SelectiveReporting(switches));
     }
 
     /// Whether `WdfUsbTargetDeviceCreate` has succeeded (`UsbDevice != NULL`).
@@ -385,36 +367,27 @@ impl DeviceState {
 
     /// Resets the consecutive continuous-reader failure counter (`D0Entry` and valid packets).
     pub fn reset_reader_failures(&self) {
-        self.reader_failures.store(0, RELAXED);
+        self.reader_failures.reset();
     }
 
     /// The continuous-reader failures since `D0Entry` or the last valid packet.
     pub fn reader_failures(&self) -> u32 {
-        self.reader_failures.load(RELAXED)
+        self.reader_failures.count()
     }
 
     /// Increments and returns the consecutive continuous-reader failure count (saturating).
     pub fn note_reader_failure(&self) -> u32 {
-        let mut current = self.reader_failures.load(RELAXED);
-        loop {
-            let next = current.saturating_add(1);
-            match self
-                .reader_failures
-                .compare_exchange_weak(current, next, RELAXED, RELAXED)
-            {
-                Ok(_) => return next,
-                Err(actual) => current = actual,
-            }
-        }
+        self.reader_failures.note_failure()
     }
 
-    /// `PtpReportTouch` / `PtpReportButton`.
-    pub fn input_gates(&self) -> InputGates {
-        let reporting = self.reporting.load();
-        InputGates {
-            report_touch: reporting.surface_report,
-            report_button: reporting.button_report,
-        }
+    /// `PtpReportTouch` / `PtpReportButton`: whether the reader completion parses contacts (and applies
+    /// the more-than-5-fingers `DATA_ERROR` check) and reports the button byte. Set at device creation
+    /// and at the end of every successful `PrepareHardware` (the power-on state of selective
+    /// reporting); `SET_FEATURE` 0x06 sets them from the Surface and Button Switches (P3 fix of spec
+    /// B15: C never changed them). C also gated the `D0Entry` mode switch on `PtpReportButton`; the
+    /// port switches the mode unconditionally.
+    pub fn reporting(&self) -> Reporting {
+        self.reporting.switches()
     }
 
     /// Cached QPC frequency in ticks per second.
@@ -432,12 +405,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_is_zero_and_create_sets_gates() {
+    fn new_is_zero_and_create_turns_reporting_on() {
         let s = DeviceState::new();
         assert_eq!(s.snapshot(), DeviceStateSnapshot::default());
         assert_eq!(s.config().identification, 0xFFFF);
         s.on_device_create();
-        assert_eq!(s.input_gates(), InputGates::ON);
+        assert_eq!(s.reporting(), Reporting::POWER_ON);
     }
 
     #[test]

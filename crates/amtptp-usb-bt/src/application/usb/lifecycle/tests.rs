@@ -163,13 +163,13 @@ fn reader_configuration_failure_fails_prepare_hardware() {
         pipe(UsbPipeType::Bulk, 0x02),
     ]);
     hw.reader_status = STATUS_INSUFFICIENT_RESOURCES;
-    let gates = state.input_gates();
+    let gates = state.reporting();
     assert_eq!(
         prepare_hardware(&state, &mut hw),
         STATUS_INSUFFICIENT_RESOURCES
     );
     assert_eq!(state.interrupt_pipe(), Some(1));
-    assert_eq!(state.input_gates(), gates);
+    assert_eq!(state.reporting(), gates);
 }
 
 /// A restart selects the configuration again (new pipe objects), so the reader is configured again

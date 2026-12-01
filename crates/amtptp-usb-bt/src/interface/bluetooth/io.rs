@@ -310,7 +310,7 @@ pub fn lower_read_completed<Io: FilterIo>(
                         fingers.get(..*count).unwrap_or_default(),
                         *button_pressed,
                         scan_time,
-                        state.effective_reporting(),
+                        state.reporting().effective(),
                         contacts,
                     ))
                 },

@@ -2,13 +2,37 @@
 
 use crate::domain::{Contact, ContactMatching, ContactTracker, TrackedContacts};
 
-/// The independently controlled surface and button reports.
+/// The independently controlled surface and button reports: the Surface and Button Switches of
+/// `SET_FEATURE` 0x06 (selective reporting), and what an input report includes once the input mode
+/// of `SET_FEATURE` 0x04 is applied ([`super::ReportingState::effective`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reporting {
-    /// Include surface contacts in the frame.
+    /// Include surface contacts in the frame (Surface Switch, bit 0 of report 0x06).
     pub surface: bool,
-    /// Include the button state in the frame.
+    /// Include the button state in the frame (Button Switch, bit 1 of report 0x06).
     pub button: bool,
+}
+
+impl Reporting {
+    /// The state after a cold boot or power reset: report surface contacts and the button state. The
+    /// device does not keep it across a power reset, so the drivers restore it whenever the device
+    /// (re)starts (`PrepareHardware`).
+    pub const POWER_ON: Self = Self {
+        surface: true,
+        button: true,
+    };
+
+    /// Neither: what the input report carries in mouse mode.
+    pub const OFF: Self = Self {
+        surface: false,
+        button: false,
+    };
+}
+
+impl Default for Reporting {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 /// Contacts and button state ready for the output adapter.

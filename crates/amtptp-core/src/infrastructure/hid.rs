@@ -9,7 +9,7 @@
 //! - [`descriptor`]: `const fn` report-descriptor builders for all four drivers.
 //! - [`hidport`]: `HID_DESCRIPTOR` (9 bytes) and `HID_DEVICE_ATTRIBUTES` (32 bytes) byte codecs.
 //! - [`feature`]: feature reports: device caps 0x07, HQA 0x08, input mode 0x04, selective reporting 0x06,
-//!   and the user-mode-app configuration report 0x09.
+//!   and the `GET_FEATURE`/`SET_FEATURE` rules the drivers share.
 //! - [`input`]: input report 0x05 in its two wire shapes: 9-byte contacts (50 bytes) and SPI 5-byte
 //!   contacts (30 bytes).
 //! - [`read_tracker`]: the lower reads a driver has in flight, and the epoch that makes a read issued
@@ -17,6 +17,7 @@
 //! - [`delivery`]: the order in which upper reads complete.
 //! - [`pipeline`]: the read pipeline built from the two, and the framework calls it makes.
 //! - [`scan_time`]: the per-session Scan Time clock.
+//! - [`failure_run`]: a count of failures in a row.
 //!
 //! All wire formats are encoded and decoded explicitly as little-endian bytes. There are no packed or
 //! bitfield structs and no `unsafe`.
@@ -51,6 +52,7 @@ mod bytes;
 pub mod common;
 pub mod delivery;
 pub mod descriptor;
+pub mod failure_run;
 pub mod feature;
 pub mod hidport;
 pub mod input;

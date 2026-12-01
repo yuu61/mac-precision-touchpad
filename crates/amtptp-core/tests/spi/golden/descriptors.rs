@@ -5,7 +5,7 @@ use amtptp_core::hid::descriptor::{
     FINGER_COLLECTION_SPI_LEN, FINGER_SEPARATOR_LEN, GLOBAL_RESET, SPI_CONTACT_ID_LOGICAL_MAX,
     SPI_CONTACT_ID_MAX_OFFSETS, TOUCHPAD_TLC_HEADER_LEN,
 };
-use amtptp_core::hid::feature::HQA_BLOB;
+use amtptp_core::hid::feature::{DEVICE_CAPS_REPORT, HQA_BLOB};
 use amtptp_core::spi::descriptors::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR_F1, REPORT_DESCRIPTOR_F1_TOUCHSCREEN, REPORT_DESCRIPTOR_F2,
     REPORT_DESCRIPTOR_F2_TOUCHSCREEN, REPORT_DESCRIPTOR_F3A, REPORT_DESCRIPTOR_F3A_TOUCHSCREEN,
@@ -15,7 +15,6 @@ use amtptp_core::spi::descriptors::{
 use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, DeviceConfig, Family, ReportType, family_for_product, lookup_trackpad,
 };
-use amtptp_core::spi::feature::DEVICE_CAPS_REPLY;
 use amtptp_core::spi::status::STATUS_SUCCESS;
 use core::fmt::Write as _;
 
@@ -248,7 +247,7 @@ fn hqa_blob_hash() {
         sha256(&HQA_BLOB),
         "b57b851d567808906f61a0122273da05c972140f1007355390aaf5dda8a072af"
     );
-    assert_eq!(DEVICE_CAPS_REPLY, [0x07, 0x05, 0x00]);
+    assert_eq!(DEVICE_CAPS_REPORT, [0x07, 0x05, 0x00]);
 }
 
 #[test]

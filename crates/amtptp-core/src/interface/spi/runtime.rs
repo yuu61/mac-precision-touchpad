@@ -2,6 +2,7 @@
 //! clock and the PTP flags. Where the device is in its power cycle is under the lock
 //! ([`crate::spi::session`]).
 
+use crate::application::ReportingState;
 pub use crate::domain::ContactTracker;
 use crate::hid::input::SPI_PTP_REPORT_LEN;
 pub use crate::hid::read_tracker::{
@@ -10,7 +11,6 @@ pub use crate::hid::read_tracker::{
 use crate::hid::scan_time::ScanClock;
 
 use crate::spi::device::SpiTrackpadInfo;
-use crate::spi::feature::PtpSettings;
 use crate::spi::input::{
     SpiPacket, check_declared_fingers, lower_read_length, report_bytes, valid_prefix,
 };
@@ -25,7 +25,7 @@ pub const D0_EXIT_DRAIN_STATUS: NtStatus = STATUS_CANCELLED;
 #[derive(Debug)]
 pub struct DeviceRuntime {
     scan_clock: ScanClock,
-    ptp: PtpSettings,
+    reporting: ReportingState,
 }
 
 impl Default for DeviceRuntime {
@@ -40,7 +40,7 @@ impl DeviceRuntime {
     pub const fn new() -> Self {
         Self {
             scan_clock: ScanClock::new(),
-            ptp: PtpSettings::new(),
+            reporting: ReportingState::new(),
         }
     }
 
@@ -55,9 +55,10 @@ impl DeviceRuntime {
         self.scan_clock.restart(frequency);
     }
 
-    /// The PTP flags (`PtpInputOn`, `PtpReportButton`, `PtpReportTouch`).
-    pub const fn ptp_settings(&self) -> &PtpSettings {
-        &self.ptp
+    /// The PTP flags (`PtpInputOn`, `PtpReportButton`, `PtpReportTouch`) that `SET_FEATURE` writes
+    /// ([`crate::spi::feature::set_feature`]).
+    pub const fn reporting(&self) -> &ReportingState {
+        &self.reporting
     }
 
     /// Validates and decodes a completed lower read (`NT_SUCCESS(lower_status)` already verified by
@@ -82,19 +83,9 @@ impl DeviceRuntime {
             &packet,
             trackpad,
             scan_time,
-            self.ptp.effective_reporting(),
+            self.reporting.effective(),
             contacts,
         ))
-    }
-
-    /// `SET_FEATURE` (see [`PtpSettings::set_feature`]).
-    pub fn set_feature(
-        &self,
-        report_id: u8,
-        report_buffer_len: u32,
-        report: Option<&[u8]>,
-    ) -> NtStatus {
-        self.ptp.set_feature(report_id, report_buffer_len, report)
     }
 }
 

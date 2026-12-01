@@ -5,10 +5,10 @@
 //! `Fingers[10]` @46, 30 bytes each. `SPI_TRACKPAD_FINGER` is 15 signed 16-bit fields; the report uses
 //! `X` @4, `Y` @6, `TouchMajor` @18, `TouchMinor` @20 and `Pressure` @26.
 
+use crate::application::Reporting;
 use crate::application::report_input;
 use crate::domain::{Contact, ContactMatching, ContactTracker};
 use crate::hid::common::PTP_CONTACT_SLOTS;
-use crate::hid::feature::SelectiveReportBits;
 use crate::hid::input::{SPI_PTP_REPORT_LEN, SpiPtpReport};
 
 use crate::spi::device::SpiTrackpadInfo;
@@ -179,16 +179,16 @@ const fn bounded_offset(value: i32, minimum: i32, logical_max: i32) -> u16 {
 /// span and maintaining persistent `ContactID`s (`0..=4`) plus 1-frame `TipSwitch = 0` liftoff
 /// reports via `contacts`.
 ///
-/// When `!selective.surface_report`, `contacts` is reset and no contacts are emitted.
+/// When `!reporting.surface`, `contacts` is reset and no contacts are emitted.
 #[must_use]
 pub fn build_report(
     packet: &SpiPacket<'_>,
     trackpad: &SpiTrackpadInfo,
     scan_time: u16,
-    selective: SelectiveReportBits,
+    reporting: Reporting,
     contacts: &mut ContactTracker,
 ) -> SpiPtpReport {
-    let raw_count = if selective.surface_report {
+    let raw_count = if reporting.surface {
         usize::from(packet.num_of_fingers()).min(SPI_MAX_FINGERS)
     } else {
         0
@@ -216,7 +216,7 @@ pub fn build_report(
         ContactMatching::Position,
         decoded.get(..raw_count).unwrap_or_default(),
         packet.click_occurred(),
-        selective.into(),
+        reporting,
     );
     SpiPtpReport::from_frame(&frame, scan_time)
 }
@@ -227,10 +227,10 @@ pub fn report_bytes(
     packet: &SpiPacket<'_>,
     trackpad: &SpiTrackpadInfo,
     scan_time: u16,
-    selective: SelectiveReportBits,
+    reporting: Reporting,
     contacts: &mut ContactTracker,
 ) -> [u8; SPI_PTP_REPORT_LEN] {
-    build_report(packet, trackpad, scan_time, selective, contacts).to_bytes()
+    build_report(packet, trackpad, scan_time, reporting, contacts).to_bytes()
 }
 
 /// The valid prefix of a lower read buffer: the first `min(length, buffer.len())` bytes, where `length`
