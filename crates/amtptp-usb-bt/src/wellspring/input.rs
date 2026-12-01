@@ -104,11 +104,22 @@ pub(crate) fn decode_mt2_contacts(
     (decoded, count)
 }
 
-/// Reads the button state from a USB frame.
+/// The Magic Trackpad 2's button: bit 0 of its button byte, as in Linux hid-magicmouse. The USB and the
+/// Bluetooth paths both read it this way.
+#[must_use]
+pub const fn mt2_button_pressed(byte: u8) -> bool {
+    byte & 1 != 0
+}
+
+/// Reads the button state from a USB frame: any non-zero button byte on the Wellspring formats (as in
+/// Linux bcm5974), bit 0 on the Magic Trackpad 2 ([`mt2_button_pressed`]).
 pub(crate) fn usb_button_pressed(format: TrackpadType, packet: &[u8]) -> bool {
     packet
         .get(format.button() as usize)
-        .is_some_and(|&byte| byte != 0)
+        .is_some_and(|&byte| match format {
+            TrackpadType::Type5 => mt2_button_pressed(byte),
+            TrackpadType::Type2 | TrackpadType::Type3 | TrackpadType::Type4 => byte != 0,
+        })
 }
 
 /// Decodes a TYPE1–4 contact from the start of a finger block after any format-specific prefix.
@@ -194,6 +205,25 @@ const fn bounded_offset(value: i32, minimum: i32, logical_max: i32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_rule_per_format() {
+        // The Magic Trackpad 2 reads bit 0; the Wellspring formats any non-zero byte.
+        for (byte, mt2, wellspring) in [
+            (0x00, false, false),
+            (0x01, true, true),
+            (0x02, false, true),
+            (0x81, true, true),
+            (0xFE, false, true),
+        ] {
+            let mut packet = [0_u8; 32];
+            packet[TrackpadType::Type5.button() as usize] = byte;
+            assert_eq!(usb_button_pressed(TrackpadType::Type5, &packet), mt2);
+            let mut packet = [0_u8; 32];
+            packet[TrackpadType::Type2.button() as usize] = byte;
+            assert_eq!(usb_button_pressed(TrackpadType::Type2, &packet), wellspring);
+        }
+    }
     use crate::wellspring::config::{Bcm5974Param, TrackpadType};
 
     const TEST_CFG: Bcm5974Config = Bcm5974Config {

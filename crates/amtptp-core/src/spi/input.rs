@@ -212,7 +212,9 @@ pub fn build_report(
         contacts,
         ContactMatching::Position,
         decoded.get(..raw_count).unwrap_or_default(),
-        packet.click_occurred(),
+        // Bit 0 only: the descriptor declares Button 1 there and padding above it, so HIDCLASS read only
+        // that bit of the byte C copied whole.
+        packet.click_occurred() & 1,
         reporting,
     );
     SpiPtpReport::from_frame(&frame, scan_time)

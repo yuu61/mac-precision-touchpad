@@ -9,8 +9,8 @@
 //! The bit positions follow MSVC, which allocates bitfields from the least significant bit.
 //!
 //! The encoders never normalize a value. `ContactCount` and `IsButtonClicked` are written as raw bytes; the
-//! drivers bound `ContactCount` to the five slots, but `SpiKm` copies `IsButtonClicked` straight from the
-//! Apple packet, so it can be anything up to 255. Padding bits and unused
+//! drivers bound `ContactCount` to the five slots, and `SpiKm` passes bit 0 of the Apple `ClickOccurred`
+//! byte as `IsButtonClicked` (C copied the whole byte). Padding bits and unused
 //! contact slots are always zero: the C drivers leave them as uninitialized stack bytes, and the port
 //! zero-initializes them (policy P2).
 
