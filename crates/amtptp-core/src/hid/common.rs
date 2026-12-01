@@ -12,7 +12,7 @@
 /// the ID of Apple's own downstream feature report.
 pub(crate) const REPORTID_STANDARDMOUSE: u8 = 0x02;
 /// `REPORTID_MULTITOUCH`: the PTP input report (contacts, scan time, contact count, button).
-pub(crate) const REPORTID_MULTITOUCH: u8 = 0x05;
+pub const REPORTID_MULTITOUCH: u8 = 0x05;
 /// `REPORTID_REPORTMODE`: the input-mode feature report in the Windows configuration TLC.
 pub const REPORTID_REPORTMODE: u8 = 0x04;
 /// `REPORTID_PTPHQA`: the 257-byte PTP certification (HQA) feature report.
@@ -38,7 +38,7 @@ pub const MAX_FINGERS: u8 = 16;
 /// feature report 0x07.
 pub(crate) const PTP_MAX_CONTACT_POINTS: u8 = PTP_CONTACT_SLOTS as u8;
 /// [`PTP_MAX_CONTACT_POINTS`] as a `usize` for array lengths.
-pub(crate) const PTP_CONTACT_SLOTS: usize = crate::domain::MAX_CONTACTS;
+pub const PTP_CONTACT_SLOTS: usize = crate::domain::MAX_CONTACTS;
 
 /// `PTP_BUTTON_TYPE_CLICK_PAD` (0): the pad type every driver reports in feature report 0x07.
 pub(crate) const PTP_BUTTON_TYPE_CLICK_PAD: u8 = 0;
@@ -49,9 +49,9 @@ pub(crate) const PTP_COLLECTION_MOUSE: u8 = 0;
 pub const PTP_COLLECTION_WINDOWS: u8 = 3;
 
 /// `PTP_CONTACT_CONFIDENCE_BIT` (1): the mask of the Confidence bit in a contact's flag byte.
-pub(crate) const PTP_CONTACT_CONFIDENCE_BIT: u8 = 1;
+pub const PTP_CONTACT_CONFIDENCE_BIT: u8 = 1;
 /// `PTP_CONTACT_TIPSWITCH_BIT` (2): the mask of the Tip Switch bit in a contact's flag byte.
-pub(crate) const PTP_CONTACT_TIPSWITCH_BIT: u8 = 2;
+pub const PTP_CONTACT_TIPSWITCH_BIT: u8 = 2;
 
 /// `DEVICE_VID` (0x8910): the substitute vendor ID that `UsbUm`, `SpiKm` and `HidFilter` report in
 /// `HID_DEVICE_ATTRIBUTES`. It avoids a hardware-ID collision with Apple's own HID collections (commit

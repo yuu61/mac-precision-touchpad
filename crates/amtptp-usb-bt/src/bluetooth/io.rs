@@ -33,7 +33,7 @@ pub use power::{
     self_managed_io_init, self_managed_io_restart, source_closed, source_opened, source_reopened,
 };
 
-use amtptp_core::hid::input::PTP_REPORT_LEN;
+use crate::ptp::report::PTP_REPORT_LEN;
 use amtptp_core::hid::status::{NtStatus, nt_success};
 use amtptp_core::io::pipeline::{
     self, Clock as _, CompletedRead, Delivered, DeliveryStep, IssueFailure, Issued, LowerReads,

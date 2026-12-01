@@ -8,9 +8,11 @@
 //! The filter has no string table: `IOCTL_HID_GET_STRING` is answered from the data source's
 //! strings.
 
+use crate::ptp::descriptor::{
+    HID_DESCRIPTOR_U32_ID, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id,
+};
 use amtptp_core::hid::common::DEVICE_VID;
-use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
-use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_U32_ID, HidDeviceAttributes};
+use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HidDeviceAttributes};
 
 use crate::wellspring::config::MAGIC_TRACKPAD_2_AXES;
 use crate::wellspring::config::MAGIC_TRACKPAD_2_PID as HID_PID_MAGIC_TRACKPAD_2;

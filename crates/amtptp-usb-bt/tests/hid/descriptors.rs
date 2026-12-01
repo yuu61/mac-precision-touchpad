@@ -9,29 +9,31 @@ mod hashes;
 
 use std::collections::BTreeMap;
 
-#[path = "../support/legacy_descriptor.rs"]
+#[path = "../../../amtptp-core/tests/support/legacy_descriptor.rs"]
 mod legacy_descriptor;
 use legacy_descriptor::{undo_shared_fixes, undo_spi_contact_id_fix};
 
 use amtptp_core::hid::common::PTP_COLLECTION_WINDOWS;
 use amtptp_core::hid::descriptor::{
-    Axes, FINGER_COLLECTION_SPI_LEN, FINGER_COLLECTION_U32_ID_LEN, REPORT_DESCRIPTOR_SPI_LEN,
-    REPORT_DESCRIPTOR_U32_ID_LEN, TlcUsage, report_descriptor_spi, report_descriptor_u32_id,
+    Axes, FINGER_COLLECTION_SPI_LEN, REPORT_DESCRIPTOR_SPI_LEN, TlcUsage, report_descriptor_spi,
 };
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT_LEN, HQA_BLOB, HQA_REPORT_LEN, INPUT_MODE_REPORT_LEN,
     SELECTIVE_REPORT_DEVICE_MODE_STRUCT_LEN, SELECTIVE_REPORT_LEN,
 };
-use amtptp_core::hid::hidport::{HID_DESCRIPTOR_SPI, HID_DESCRIPTOR_U32_ID, hid_descriptor};
-use amtptp_core::hid::input::{
-    PTP_CONTACT_LEN, PTP_REPORT_LEN, SPI_PTP_CONTACT_LEN, SPI_PTP_REPORT_LEN,
-};
+use amtptp_core::hid::hidport::{HID_DESCRIPTOR_SPI, hid_descriptor};
+use amtptp_core::hid::input::{SPI_PTP_CONTACT_LEN, SPI_PTP_REPORT_LEN};
 use amtptp_core::hid::item::{
     BEGIN_COLLECTION, END_COLLECTION, FEATURE, INPUT, LOGICAL_MAXIMUM, LOGICAL_MAXIMUM_2,
     LOGICAL_MAXIMUM_3, LOGICAL_MINIMUM, PHYSICAL_MAXIMUM, PHYSICAL_MAXIMUM_2, PHYSICAL_MAXIMUM_3,
     REPORT_COUNT, REPORT_COUNT_2, REPORT_ID, REPORT_SIZE, UNIT, UNIT_2, UNIT_EXPONENT, USAGE,
     USAGE_PAGE, USAGE_PAGE_1,
 };
+use amtptp_usb_bt::ptp::descriptor::{
+    FINGER_COLLECTION_U32_ID_LEN, HID_DESCRIPTOR_U32_ID, REPORT_DESCRIPTOR_U32_ID_LEN,
+    report_descriptor_u32_id,
+};
+use amtptp_usb_bt::ptp::report::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
 
 // ---- per-family axis values (crosscut spec A4; they belong to the core crates) ----
 

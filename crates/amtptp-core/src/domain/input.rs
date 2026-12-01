@@ -42,6 +42,20 @@ pub struct InputFrame {
     pub(crate) button: u8,
 }
 
+impl InputFrame {
+    /// The tracked contacts.
+    #[must_use]
+    pub const fn contacts(&self) -> &TrackedContacts {
+        &self.contacts
+    }
+
+    /// The button value, 0 when button reporting is off.
+    #[must_use]
+    pub const fn button(&self) -> u8 {
+        self.button
+    }
+}
+
 /// Applies the reporting settings to one set of contact observations.
 ///
 /// The input adapter supplies the button value in its own representation. The value is

@@ -7,7 +7,7 @@ use crate::hid::BufferTooSmall;
 /// If `dst` is shorter than `src`, nothing is written and an empty slice is returned. Every caller in
 /// this crate writes into an array whose length is checked at compile time against the sum of the parts.
 /// The short case is therefore unreachable, and this function never needs to panic.
-pub(crate) const fn put<'a>(dst: &'a mut [u8], src: &[u8]) -> &'a mut [u8] {
+pub const fn put<'a>(dst: &'a mut [u8], src: &[u8]) -> &'a mut [u8] {
     match dst.split_at_mut_checked(src.len()) {
         Some((head, tail)) => {
             head.copy_from_slice(src);
@@ -19,7 +19,8 @@ pub(crate) const fn put<'a>(dst: &'a mut [u8], src: &[u8]) -> &'a mut [u8] {
 
 /// Copies the `N`-byte array at the front of `src` and returns the copy and the rest of `src`.
 /// Returns `None` if `src` is shorter than `N`.
-pub(crate) const fn take<const N: usize>(src: &[u8]) -> Option<([u8; N], &[u8])> {
+#[must_use]
+pub const fn take<const N: usize>(src: &[u8]) -> Option<([u8; N], &[u8])> {
     match src.split_first_chunk::<N>() {
         Some((head, tail)) => Some((*head, tail)),
         None => None,

@@ -1,10 +1,10 @@
 //! Decode USB interrupt packets into the five-slot PTP report. The reader completion that
 //! delivers it is in [`crate::usb::reader`].
 
+use crate::ptp::report::{PTP_REPORT_LEN, PtpReport};
 use amtptp_core::domain::ContactMatching;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::{Reporting, report_input};
-use amtptp_core::hid::input::{PTP_REPORT_LEN, PtpReport};
 
 use crate::usb::config::UsbModel;
 use crate::usb::state::DeviceState;

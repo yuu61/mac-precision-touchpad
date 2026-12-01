@@ -11,8 +11,8 @@ use amtptp_core::hid::feature::{
 use amtptp_core::hid::hidport::HID_DESCRIPTOR_LEN;
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::hid::hidport::HID_XFER_PACKET_LEN;
-use amtptp_core::hid::input::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
 use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_usb_bt::ptp::report::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
 use amtptp_usb_bt::usb::config::{CONFIG_TABLE, UsbModel, config_for_pid, reader_transfer_length};
 use amtptp_usb_bt::usb::hid::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl,

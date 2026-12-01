@@ -1,6 +1,8 @@
 //! Apple USB and Bluetooth trackpad protocols and driver logic:
 //!
 //! - [`wellspring`]: the Wellspring and Magic Trackpad 2 hardware formats.
+//! - [`ptp`]: the 9-byte-contact PTP report descriptor and input report the USB driver and the
+//!   Bluetooth HID filter share.
 //! - [`usb`]: the logic of the USB driver (`AmtPtpDeviceUsbKm`).
 //! - [`bluetooth`]: the logic of the Bluetooth filters (`AmtPtpHidFilter`, `AmtPtpBthFilter`).
 
@@ -18,5 +20,6 @@
 )]
 
 pub mod bluetooth;
+pub mod ptp;
 pub mod usb;
 pub mod wellspring;

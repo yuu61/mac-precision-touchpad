@@ -1,9 +1,10 @@
 //! `const fn` builders for the PTP report descriptors of the touchpad drivers (and of the C drivers they
 //! replaced).
 //!
-//! Every report descriptor follows one template. Only these things vary:
-//! - the contact shape inside each finger collection: a 9-byte contact with a 32-bit contact ID (`UsbKm`,
-//!   `HidFilter`, and the former UMDF `UsbUm`), or a 5-byte contact with a 3-bit contact ID (`SpiKm`);
+//! Every report descriptor follows one template ([`report_descriptor`]). Only these things vary:
+//! - the first part ("head") of each finger collection, which carries the contact shape: a 5-byte contact
+//!   with a 3-bit contact ID (`SpiKm`, [`FINGER_HEAD_SPI`]), or the 9-byte contact with a 32-bit contact ID
+//!   of `UsbKm`, `HidFilter` and the former UMDF `UsbUm`, which `amtptp-usb-bt` defines;
 //! - the touchpad TLC usage (Touch Pad 0x05, or Touch Screen 0x04 for `SpiKm`'s touchscreen variant);
 //! - four 16-bit axis values ([`Axes`]);
 //!
@@ -19,11 +20,11 @@
 //!
 //! | Driver | Builder | Length |
 //! |---|---|---|
-//! | `UsbKm` (T2) | [`report_descriptor_u32_id`] | 511 |
-//! | `HidFilter` (MT2) | [`report_descriptor_u32_id`] | 511 |
+//! | `SpiKm` | [`report_descriptor_spi`] | 496 |
+//! | `UsbKm` (T2), `HidFilter` (MT2) | `amtptp_usb_bt::ptp::descriptor::report_descriptor_u32_id` | 511 |
 //!
-//! Every function here is a `const fn`, so a core crate can write
-//! `pub const REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] = report_descriptor_u32_id(AXES);`.
+//! Every function here is a `const fn`, so a crate can write
+//! `pub const REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_SPI_LEN] = report_descriptor_spi(usage, AXES);`.
 //! All length arithmetic is checked at compile time.
 
 use crate::hid::bytes::put;
@@ -37,8 +38,6 @@ use crate::hid::item::{
     REPORT_COUNT, REPORT_COUNT_2, REPORT_ID, REPORT_SIZE, UNIT, UNIT_2, UNIT_EXPONENT, USAGE,
     USAGE_PAGE, USAGE_PAGE_1,
 };
-
-pub(crate) use crate::hid::bytes::concat;
 
 /// The four per-family 16-bit values in each finger collection. They are encoded little-endian in the
 /// order X logical max, X physical max, Y physical max, Y logical max, which is the order they appear in
@@ -75,80 +74,49 @@ impl TlcUsage {
     }
 }
 
-/// Length of the first part of a 9-byte-contact finger collection, up to and including the
-/// 32-bit Contact Identifier.
-pub const FINGER_HEAD_U32_ID_LEN: usize = 33;
 /// Length of the first part of an SPI 5-byte-contact finger collection, up to and including the 3 padding
 /// bits.
 pub const FINGER_HEAD_SPI_LEN: usize = 30;
-/// Length of the X/Y item block shared by both contact shapes ([`axis_items`]).
-pub(crate) const AXIS_ITEMS_LEN: usize = 30;
-/// Length of the `45 00 55 00 65 00` reset at the end of a `*_FINGER_COLLECTION_1`.
-pub(crate) const GLOBAL_RESET_LEN: usize = 6;
+/// Length of the X/Y item block of every finger collection ([`axis_items`]).
+const AXIS_ITEMS_LEN: usize = 30;
+/// Length of the `45 00 55 00 65 00` reset at the end of every finger collection.
+const GLOBAL_RESET_LEN: usize = 6;
 
-/// Length of `finger_collection_u32_id` (9-byte contact with [`GLOBAL_RESET`]).
-pub const FINGER_COLLECTION_U32_ID_LEN: usize =
-    FINGER_HEAD_U32_ID_LEN + AXIS_ITEMS_LEN + GLOBAL_RESET_LEN + 1;
-/// Length of `finger_collection_spi` (SPI 5-byte contact with [`GLOBAL_RESET`]).
-pub const FINGER_COLLECTION_SPI_LEN: usize =
-    FINGER_HEAD_SPI_LEN + AXIS_ITEMS_LEN + GLOBAL_RESET_LEN + 1;
+/// Length of a finger collection whose first part is `head_len` bytes: the head, the axis items,
+/// [`GLOBAL_RESET`] and `END_COLLECTION`.
+#[must_use]
+pub const fn finger_collection_len(head_len: usize) -> usize {
+    head_len + AXIS_ITEMS_LEN + GLOBAL_RESET_LEN + 1
+}
+
+/// Length of an SPI finger collection (5-byte contact, with [`GLOBAL_RESET`]).
+pub const FINGER_COLLECTION_SPI_LEN: usize = finger_collection_len(FINGER_HEAD_SPI_LEN);
 
 /// Length of `touchpad_tlc_header`.
 pub const TOUCHPAD_TLC_HEADER_LEN: usize = 10;
 /// Length of `FINGER_SEPARATOR`.
 pub const FINGER_SEPARATOR_LEN: usize = 4;
 /// Length of [`TOUCHPAD_TLC_TAIL`].
-pub(crate) const TOUCHPAD_TLC_TAIL_LEN: usize = 88;
-
-/// Length of [`touchpad_tlc_u32_id`]: header, five reset-terminated finger collections with 4 separators,
-/// and the tail.
-pub(crate) const TOUCHPAD_TLC_U32_ID_LEN: usize = TOUCHPAD_TLC_HEADER_LEN
-    + 5 * FINGER_COLLECTION_U32_ID_LEN
-    + 4 * FINGER_SEPARATOR_LEN
-    + TOUCHPAD_TLC_TAIL_LEN;
-/// Length of [`touchpad_tlc_spi`].
-pub(crate) const TOUCHPAD_TLC_SPI_LEN: usize = TOUCHPAD_TLC_HEADER_LEN
-    + 5 * FINGER_COLLECTION_SPI_LEN
-    + 4 * FINGER_SEPARATOR_LEN
-    + TOUCHPAD_TLC_TAIL_LEN;
-
+const TOUCHPAD_TLC_TAIL_LEN: usize = 88;
 /// Length of [`WINDOWS_CONFIGURATION_TLC`].
-pub(crate) const WINDOWS_CONFIGURATION_TLC_LEN: usize = 47;
+const WINDOWS_CONFIGURATION_TLC_LEN: usize = 47;
 
-/// Length of [`report_descriptor_u32_id`] (`UsbKm`, `HidFilter`).
-pub const REPORT_DESCRIPTOR_U32_ID_LEN: usize =
-    TOUCHPAD_TLC_U32_ID_LEN + WINDOWS_CONFIGURATION_TLC_LEN;
+/// Length of the report descriptor [`report_descriptor`] builds from a `head_len`-byte head: the touchpad
+/// TLC (header, five finger collections with four separators, tail) and the configuration TLC.
+#[must_use]
+pub const fn report_descriptor_len(head_len: usize) -> usize {
+    TOUCHPAD_TLC_HEADER_LEN
+        + 5 * finger_collection_len(head_len)
+        + 4 * FINGER_SEPARATOR_LEN
+        + TOUCHPAD_TLC_TAIL_LEN
+        + WINDOWS_CONFIGURATION_TLC_LEN
+}
+
 /// Length of [`report_descriptor_spi`] (`SpiKm`).
-pub const REPORT_DESCRIPTOR_SPI_LEN: usize = TOUCHPAD_TLC_SPI_LEN + WINDOWS_CONFIGURATION_TLC_LEN;
+pub const REPORT_DESCRIPTOR_SPI_LEN: usize = report_descriptor_len(FINGER_HEAD_SPI_LEN);
 
-const _: () = assert!(FINGER_COLLECTION_U32_ID_LEN == 70);
 const _: () = assert!(FINGER_COLLECTION_SPI_LEN == 67);
-const _: () = assert!(TOUCHPAD_TLC_U32_ID_LEN == 464);
-const _: () = assert!(TOUCHPAD_TLC_SPI_LEN == 449);
-const _: () = assert!(REPORT_DESCRIPTOR_U32_ID_LEN == 511);
 const _: () = assert!(REPORT_DESCRIPTOR_SPI_LEN == 496);
-
-/// Head of a 9-byte-contact finger collection, from `BEGIN_COLLECTION` to the 32-bit Contact
-/// Identifier: Confidence:1, Tip Switch:1, 6 constant bits, Contact ID:32 with logical maximum
-/// 0xFFFFFFFF.
-#[rustfmt::skip]
-pub(crate) const FINGER_HEAD_U32_ID: [u8; FINGER_HEAD_U32_ID_LEN] = [
-    BEGIN_COLLECTION, 0x02, // Begin Collection: Logical
-    LOGICAL_MAXIMUM, 0x01, // Logical Maximum: 1
-    USAGE, 0x47, // Usage: Confidence
-    USAGE, 0x42, // Usage: Tip switch
-    REPORT_COUNT, 0x02, // Report Count: 2
-    REPORT_SIZE, 0x01, // Report Size: 1
-    INPUT, 0x02, // Input: (Data, Var, Abs)
-    REPORT_SIZE, 0x01, // Report Size: 1
-    REPORT_COUNT, 0x06, // Report Count: 6
-    INPUT, 0x03, // Input: (Const, Var, Abs)
-    REPORT_COUNT, 0x01, // Report Count: 1
-    REPORT_SIZE, 0x20, // Report Size: 0x20 (4 bytes)
-    LOGICAL_MAXIMUM_3, 0xff, 0xff, 0xff, 0xff, // Logical Maximum: 0xffffffff
-    USAGE, 0x51, // Usage: Contact Identifier
-    INPUT, 0x02, // Input: (Data, Var, Abs)
-];
 
 /// Logical maximum of the SPI 3-bit Contact Identifier: the highest contact slot index `SpiKm` reports
 /// (4). The C descriptor declared 3, so the fifth contact's ID was out of range (P3 fix).
@@ -158,7 +126,7 @@ pub const SPI_CONTACT_ID_LOGICAL_MAX: u8 = PTP_MAX_CONTACT_POINTS - 1;
 pub(crate) const FINGER_HEAD_SPI_CONTACT_ID_MAX_OFFSET: usize = 19;
 
 /// Offsets of the Contact Identifier's logical-maximum value in an SPI report descriptor, one per finger
-/// collection (all five finger collections end with [`GLOBAL_RESET`]; see `touchpad_tlc_spi`).
+/// collection (all five finger collections end with [`GLOBAL_RESET`]; see [`report_descriptor`]).
 pub const SPI_CONTACT_ID_MAX_OFFSETS: [usize; 5] = {
     let step = FINGER_COLLECTION_SPI_LEN + FINGER_SEPARATOR_LEN;
     let first = TOUCHPAD_TLC_HEADER_LEN + FINGER_HEAD_SPI_CONTACT_ID_MAX_OFFSET;
@@ -174,7 +142,7 @@ pub const SPI_CONTACT_ID_MAX_OFFSETS: [usize; 5] = {
 /// Head of an SPI 5-byte-contact finger collection, from `BEGIN_COLLECTION` to the padding: Confidence:1,
 /// Tip Switch:1, Contact ID:3 with logical maximum [`SPI_CONTACT_ID_LOGICAL_MAX`], and 3 constant bits.
 #[rustfmt::skip]
-pub(crate) const FINGER_HEAD_SPI: [u8; FINGER_HEAD_SPI_LEN] = [
+pub const FINGER_HEAD_SPI: [u8; FINGER_HEAD_SPI_LEN] = [
     BEGIN_COLLECTION, 0x02, // Begin Collection: Logical
     LOGICAL_MAXIMUM, 0x01, // Logical Maximum: 1
     USAGE, 0x47, // Usage: Confidence
@@ -211,7 +179,7 @@ pub const GLOBAL_RESET: [u8; GLOBAL_RESET_LEN] = [
 /// logical), 14 (X physical), 21 (Y physical) and 24 (Y logical).
 #[rustfmt::skip]
 #[must_use]
-pub(crate) const fn axis_items(axes: Axes) -> [u8; AXIS_ITEMS_LEN] {
+const fn axis_items(axes: Axes) -> [u8; AXIS_ITEMS_LEN] {
     let [xl0, xl1] = axes.x_logical_max.to_le_bytes();
     let [xp0, xp1] = axes.x_physical_max.to_le_bytes();
     let [yp0, yp1] = axes.y_physical_max.to_le_bytes();
@@ -233,44 +201,11 @@ pub(crate) const fn axis_items(axes: Axes) -> [u8; AXIS_ITEMS_LEN] {
     ]
 }
 
-/// Builds one finger collection from its head, the axis block and an optional reset, then closes it with
-/// `END_COLLECTION`. `N` must equal `head + 30 + reset + 1`; this is checked at compile time.
-const fn finger_collection<const H: usize, const R: usize, const N: usize>(
-    head: &[u8; H],
-    axes: Axes,
-    reset: &[u8; R],
-) -> [u8; N] {
-    const {
-        assert!(
-            H + AXIS_ITEMS_LEN + R + 1 == N,
-            "finger collection length mismatch"
-        );
-    };
-    let mut out = [0_u8; N];
-    let remaining = put(&mut out, head);
-    let remaining = put(remaining, &axis_items(axes));
-    let remaining = put(remaining, reset);
-    put(remaining, &[END_COLLECTION]);
-    out
-}
-
-/// Finger collection with a 9-byte contact (70 bytes), ending with [`GLOBAL_RESET`].
-#[must_use]
-pub(crate) const fn finger_collection_u32_id(axes: Axes) -> [u8; FINGER_COLLECTION_U32_ID_LEN] {
-    finger_collection(&FINGER_HEAD_U32_ID, axes, &GLOBAL_RESET)
-}
-
-/// Finger collection with an SPI 5-byte contact (67 bytes), ending with [`GLOBAL_RESET`].
-#[must_use]
-pub(crate) const fn finger_collection_spi(axes: Axes) -> [u8; FINGER_COLLECTION_SPI_LEN] {
-    finger_collection(&FINGER_HEAD_SPI, axes, &GLOBAL_RESET)
-}
-
 /// The first 10 bytes of the touchpad TLC: Digitizer page, the [`TlcUsage`] (at byte 3), Application
 /// collection, Report ID 0x05 and Usage Finger for the first finger collection.
 #[rustfmt::skip]
 #[must_use]
-pub(crate) const fn touchpad_tlc_header(usage: TlcUsage) -> [u8; TOUCHPAD_TLC_HEADER_LEN] {
+const fn touchpad_tlc_header(usage: TlcUsage) -> [u8; TOUCHPAD_TLC_HEADER_LEN] {
     [
         USAGE_PAGE, 0x0d, // Usage Page: Digitizer
         USAGE, usage.usage(), // Usage: Touch Pad (0x05) / Touch Screen (0x04)
@@ -282,7 +217,7 @@ pub(crate) const fn touchpad_tlc_header(usage: TlcUsage) -> [u8; TOUCHPAD_TLC_HE
 
 /// The 4 bytes before each finger collection after the first: `Usage Page: Digitizer, Usage: Finger`.
 #[rustfmt::skip]
-pub(crate) const FINGER_SEPARATOR: [u8; FINGER_SEPARATOR_LEN] = [
+const FINGER_SEPARATOR: [u8; FINGER_SEPARATOR_LEN] = [
     USAGE_PAGE, 0x0d, // Usage Page: Digitizer
     USAGE, 0x22, // Usage: Finger
 ];
@@ -293,7 +228,7 @@ pub(crate) const FINGER_SEPARATOR: [u8; FINGER_SEPARATOR_LEN] = [
 /// logical max 0x7F), Button 1 plus 7 padding bits, feature report 0x07 (Maximum Contacts, Pad Type),
 /// vendor feature report 0x08 (256-byte HQA blob), and `END_COLLECTION`.
 #[rustfmt::skip]
-pub(crate) const TOUCHPAD_TLC_TAIL: [u8; TOUCHPAD_TLC_TAIL_LEN] = [
+const TOUCHPAD_TLC_TAIL: [u8; TOUCHPAD_TLC_TAIL_LEN] = [
     USAGE_PAGE, 0x0d, // Usage Page: Digitizer
     UNIT_EXPONENT, 0x0c, // Unit exponent: -4
     UNIT_2, 0x01, 0x10, // Time: Second
@@ -335,54 +270,11 @@ pub(crate) const TOUCHPAD_TLC_TAIL: [u8; TOUCHPAD_TLC_TAIL_LEN] = [
     END_COLLECTION, // End Collection (Application)
 ];
 
-/// Assembles the touchpad TLC: header, five identical reset-terminated finger collections separated by
-/// [`FINGER_SEPARATOR`], and [`TOUCHPAD_TLC_TAIL`].
-const fn touchpad_tlc<const F: usize, const N: usize>(usage: TlcUsage, fc: &[u8; F]) -> [u8; N] {
-    const {
-        assert!(
-            TOUCHPAD_TLC_HEADER_LEN + 5 * F + 4 * FINGER_SEPARATOR_LEN + TOUCHPAD_TLC_TAIL_LEN == N,
-            "touchpad TLC length mismatch"
-        );
-    };
-    let mut out = [0_u8; N];
-    let rest = put(&mut out, &touchpad_tlc_header(usage));
-    let rest = put(rest, fc); // finger 1
-    let rest = put(rest, &FINGER_SEPARATOR);
-    let rest = put(rest, fc); // finger 2
-    let rest = put(rest, &FINGER_SEPARATOR);
-    let rest = put(rest, fc); // finger 3
-    let rest = put(rest, &FINGER_SEPARATOR);
-    let rest = put(rest, fc); // finger 4
-    let rest = put(rest, &FINGER_SEPARATOR);
-    let rest = put(rest, fc); // finger 5
-    put(rest, &TOUCHPAD_TLC_TAIL);
-    out
-}
-
-/// The touchpad TLC with 9-byte contacts (464 bytes), e.g. `AAPL_WELLSPRING_3_PTP_TLC`,
-/// `AAPL_WELLSPRING_T2_PTP_TLC` or `AAPL_MAGIC_TRACKPAD2_PTP_TLC`. Inside each finger collection the axis
-/// value bytes are at offsets 36, 47, 54 and 57.
-#[must_use]
-pub(crate) const fn touchpad_tlc_u32_id(
-    usage: TlcUsage,
-    axes: Axes,
-) -> [u8; TOUCHPAD_TLC_U32_ID_LEN] {
-    touchpad_tlc(usage, &finger_collection_u32_id(axes))
-}
-
-/// The touchpad TLC with SPI 5-byte contacts (449 bytes), e.g. `AAPL_SPI_SERIES1_PTP_TLC` (with
-/// [`TlcUsage::TouchPad`]) or `AAPL_SPI_SERIES1_TOUCHSCREEN_TLC` (with [`TlcUsage::TouchScreen`]). Inside
-/// each finger collection the axis value bytes are at offsets 33, 44, 51 and 54.
-#[must_use]
-pub(crate) const fn touchpad_tlc_spi(usage: TlcUsage, axes: Axes) -> [u8; TOUCHPAD_TLC_SPI_LEN] {
-    touchpad_tlc(usage, &finger_collection_spi(axes))
-}
-
 /// `AAPL_PTP_WINDOWS_CONFIGURATION_TLC` (47 bytes), identical in all four drivers. It holds the Digitizer
 /// Configuration TLC with feature report 0x04 (Input Mode; logical max [`PTP_COLLECTION_WINDOWS`] = 3)
 /// and feature report 0x06 (two 1-bit switches, Surface 0x57 then Button 0x58, plus 6 padding bits).
 #[rustfmt::skip]
-pub(crate) const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] = [
+const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] = [
     USAGE_PAGE, 0x0d, // Usage Page: Digitizer
     USAGE, 0x0e, // Usage: Configuration
     BEGIN_COLLECTION, 0x01, // Begin Collection: Application
@@ -410,24 +302,47 @@ pub(crate) const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] 
     END_COLLECTION, // End Collection
 ];
 
-/// Touchpad TLC (9-byte contacts, Touch Pad usage) followed by `WINDOWS_CONFIGURATION_TLC`: 511 bytes.
-///
-/// `UsbKm` and `HidFilter` use it.
+/// A report descriptor of the template: the touchpad TLC with `usage` (its header; five finger
+/// collections, each `head`, the axis items of `axes`, [`GLOBAL_RESET`] and `END_COLLECTION`, with
+/// `FINGER_SEPARATOR` between them; [`TOUCHPAD_TLC_TAIL`]), then [`WINDOWS_CONFIGURATION_TLC`]. `N` must
+/// be `report_descriptor_len(H)` ([`report_descriptor_len`]); this is checked at compile time.
 #[must_use]
-pub const fn report_descriptor_u32_id(axes: Axes) -> [u8; REPORT_DESCRIPTOR_U32_ID_LEN] {
-    concat(
-        &touchpad_tlc_u32_id(TlcUsage::TouchPad, axes),
-        &WINDOWS_CONFIGURATION_TLC,
-    )
+pub const fn report_descriptor<const H: usize, const N: usize>(
+    usage: TlcUsage,
+    head: &[u8; H],
+    axes: Axes,
+) -> [u8; N] {
+    const {
+        assert!(
+            report_descriptor_len(H) == N,
+            "report descriptor length mismatch"
+        );
+    };
+    let items = axis_items(axes);
+    let mut out = [0_u8; N];
+    let mut rest = put(&mut out, &touchpad_tlc_header(usage));
+    let mut finger = 0;
+    while finger < 5 {
+        if finger > 0 {
+            rest = put(rest, &FINGER_SEPARATOR);
+        }
+        rest = put(rest, head);
+        rest = put(rest, &items);
+        rest = put(rest, &GLOBAL_RESET);
+        rest = put(rest, &[END_COLLECTION]);
+        finger += 1;
+    }
+    rest = put(rest, &TOUCHPAD_TLC_TAIL);
+    put(rest, &WINDOWS_CONFIGURATION_TLC);
+    out
 }
 
-/// Touchpad TLC (SPI 5-byte contacts, with the given usage), `WINDOWS_CONFIGURATION_TLC` (496 bytes).
-///
-/// `SpiKm` `AmtPtpSpiFamily{1,2,3a,3b}ReportDescriptor` (with [`TlcUsage::TouchPad`]) and
-/// `...TouchscreenReportDescriptor` (with [`TlcUsage::TouchScreen`]) use it.
+/// The `SpiKm` report descriptor (496 bytes): `AmtPtpSpiFamily{1,2,3a,3b}ReportDescriptor` with
+/// [`TlcUsage::TouchPad`] and `...TouchscreenReportDescriptor` with [`TlcUsage::TouchScreen`]. Inside each
+/// finger collection the axis value bytes are at offsets 33, 44, 51 and 54.
 #[must_use]
 pub const fn report_descriptor_spi(usage: TlcUsage, axes: Axes) -> [u8; REPORT_DESCRIPTOR_SPI_LEN] {
-    concat(&touchpad_tlc_spi(usage, axes), &WINDOWS_CONFIGURATION_TLC)
+    report_descriptor(usage, &FINGER_HEAD_SPI, axes)
 }
 
 #[cfg(test)]
@@ -441,14 +356,16 @@ mod tests {
         y_logical_max: 0x7788,
     };
 
+    /// The start of finger collection `index` in a descriptor whose finger collections are `len` bytes.
+    const fn finger_start(index: usize, len: usize) -> usize {
+        TOUCHPAD_TLC_HEADER_LEN + index * (len + FINGER_SEPARATOR_LEN)
+    }
+
     #[test]
     fn axis_value_offsets_match_spec() {
-        let fc = finger_collection_u32_id(AXES);
-        assert_eq!(&fc[36..38], &[0x22, 0x11]);
-        assert_eq!(&fc[47..49], &[0x44, 0x33]);
-        assert_eq!(&fc[54..56], &[0x66, 0x55]);
-        assert_eq!(&fc[57..59], &[0x88, 0x77]);
-        let fc = finger_collection_spi(AXES);
+        let d = report_descriptor_spi(TlcUsage::TouchPad, AXES);
+        let fc = &d[finger_start(0, FINGER_COLLECTION_SPI_LEN)..];
+        assert!(fc.len() > 55);
         assert_eq!(&fc[33..35], &[0x22, 0x11]);
         assert_eq!(&fc[44..46], &[0x44, 0x33]);
         assert_eq!(&fc[51..53], &[0x66, 0x55]);
@@ -456,35 +373,27 @@ mod tests {
     }
 
     #[test]
-    fn every_finger_collection_ends_with_global_reset() {
-        let a = finger_collection_u32_id(AXES);
-        assert_eq!(&a[63..69], &GLOBAL_RESET);
-        assert_eq!(a[69], END_COLLECTION);
-        let b = finger_collection_spi(AXES);
-        assert_eq!(&b[60..66], &GLOBAL_RESET);
-        assert_eq!(b[66], END_COLLECTION);
-    }
-
-    #[test]
-    fn finger_collection_offsets_inside_tlc() {
-        let t = touchpad_tlc_u32_id(TlcUsage::TouchPad, AXES);
-        let fc = finger_collection_u32_id(AXES);
-        for idx in 0..5 {
-            let start = TOUCHPAD_TLC_HEADER_LEN
-                + idx * (FINGER_COLLECTION_U32_ID_LEN + FINGER_SEPARATOR_LEN);
-            assert_eq!(&t[start..start + FINGER_COLLECTION_U32_ID_LEN], &fc);
+    fn five_identical_finger_collections_end_with_global_reset() {
+        let d = report_descriptor_spi(TlcUsage::TouchScreen, AXES);
+        let first = finger_start(0, FINGER_COLLECTION_SPI_LEN);
+        let fc = &d[first..first + FINGER_COLLECTION_SPI_LEN];
+        assert!(fc.len() > 66);
+        assert_eq!(&fc[..FINGER_HEAD_SPI_LEN], &FINGER_HEAD_SPI);
+        assert_eq!(&fc[60..66], &GLOBAL_RESET);
+        assert_eq!(fc[66], END_COLLECTION);
+        for idx in 1..5 {
+            let start = finger_start(idx, FINGER_COLLECTION_SPI_LEN);
+            assert_eq!(&d[start - FINGER_SEPARATOR_LEN..start], &FINGER_SEPARATOR);
+            assert_eq!(&d[start..start + FINGER_COLLECTION_SPI_LEN], fc);
         }
-        assert_eq!(&t[376..], &TOUCHPAD_TLC_TAIL);
-
-        let t = touchpad_tlc_spi(TlcUsage::TouchScreen, AXES);
-        let fc = finger_collection_spi(AXES);
-        for idx in 0..5 {
-            let start =
-                TOUCHPAD_TLC_HEADER_LEN + idx * (FINGER_COLLECTION_SPI_LEN + FINGER_SEPARATOR_LEN);
-            assert_eq!(&t[start..start + FINGER_COLLECTION_SPI_LEN], &fc);
-        }
-        assert_eq!(&t[361..], &TOUCHPAD_TLC_TAIL);
-        assert_eq!(t[3], 0x04);
+        let tail = finger_start(5, FINGER_COLLECTION_SPI_LEN) - FINGER_SEPARATOR_LEN;
+        assert_eq!(tail, 361);
+        assert_eq!(&d[tail..tail + TOUCHPAD_TLC_TAIL_LEN], &TOUCHPAD_TLC_TAIL);
+        assert_eq!(
+            &d[tail + TOUCHPAD_TLC_TAIL_LEN..],
+            &WINDOWS_CONFIGURATION_TLC
+        );
+        assert_eq!(d[3], 0x04);
     }
 
     #[test]
@@ -540,7 +449,6 @@ mod tests {
             assert_eq!(depth, 0);
             tlcs
         }
-        assert_eq!(walk(&report_descriptor_u32_id(AXES)), 2);
         assert_eq!(walk(&report_descriptor_spi(TlcUsage::TouchPad, AXES)), 2);
     }
 }

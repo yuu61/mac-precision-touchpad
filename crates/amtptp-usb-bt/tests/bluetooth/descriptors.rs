@@ -18,15 +18,15 @@ use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use amtptp_usb_bt::wellspring::input::MT2_FINGER_LEN;
 use common::*;
 
-use amtptp_core::hid::descriptor::FINGER_COLLECTION_U32_ID_LEN;
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT_LEN, HQA_BLOB, HQA_REPORT_LEN, INPUT_MODE_REPORT_LEN, SELECTIVE_REPORT_LEN,
 };
 use amtptp_core::hid::hidport::{
     HID_DEVICE_ATTRIBUTES_LEN, HID_XFER_PACKET_LEN, HidDeviceAttributes,
 };
-use amtptp_core::hid::input::{PTP_CONTACT_LEN, PTP_REPORT_LEN, PtpContact, PtpReport};
 use amtptp_core::hid::ioctl;
+use amtptp_usb_bt::ptp::descriptor::FINGER_COLLECTION_U32_ID_LEN;
+use amtptp_usb_bt::ptp::report::{PTP_CONTACT_LEN, PTP_REPORT_LEN, PtpContact, PtpReport};
 
 const TOTAL: usize = 99;
 const REMOVED_IDENTITY: &str =

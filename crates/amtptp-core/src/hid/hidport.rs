@@ -7,7 +7,7 @@
 
 use crate::hid::BufferTooSmall;
 use crate::hid::bytes::{put, take, write_prefix};
-use crate::hid::descriptor::{REPORT_DESCRIPTOR_SPI_LEN, REPORT_DESCRIPTOR_U32_ID_LEN};
+use crate::hid::descriptor::REPORT_DESCRIPTOR_SPI_LEN;
 use crate::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL};
 
 /// `HID_HID_DESCRIPTOR_TYPE` (0x21): `bDescriptorType` of the HID descriptor.
@@ -129,12 +129,8 @@ pub const fn hid_descriptor(report_length: u16) -> [u8; HID_DESCRIPTOR_LEN] {
     HidDescriptor::new(report_length).to_bytes()
 }
 
-const _: () = assert!(REPORT_DESCRIPTOR_U32_ID_LEN <= u16::MAX as usize);
 const _: () = assert!(REPORT_DESCRIPTOR_SPI_LEN <= u16::MAX as usize);
 
-/// The HID descriptor of `UsbKm` and `HidFilter` (511-byte report descriptor): `09 21 00 01 00 01 22 ff 01`.
-pub const HID_DESCRIPTOR_U32_ID: [u8; HID_DESCRIPTOR_LEN] =
-    hid_descriptor(REPORT_DESCRIPTOR_U32_ID_LEN as u16); // 511 fits, asserted above
 /// `SpiKm`'s HID descriptor (all 4 families, both variants, 496-byte report descriptor):
 /// `09 21 00 01 00 01 22 f0 01`.
 pub const HID_DESCRIPTOR_SPI: [u8; HID_DESCRIPTOR_LEN] =
@@ -232,10 +228,6 @@ mod tests {
 
     #[test]
     fn hid_descriptors_of_all_drivers() {
-        assert_eq!(
-            HID_DESCRIPTOR_U32_ID,
-            [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0xff, 0x01]
-        );
         assert_eq!(
             HID_DESCRIPTOR_SPI,
             [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0xf0, 0x01]

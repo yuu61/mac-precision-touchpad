@@ -30,7 +30,7 @@ use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE};
 use common::*;
 
 use amtptp_core::hid::common::MAX_FINGERS;
-use amtptp_core::hid::input::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
+use amtptp_usb_bt::ptp::report::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
 
 const OUTMEM_P2: &str = "P2-fixed: upper completed with RetrieveOutputMemory status (HF-B9)";
 const COPY_P2: &str = "P2-fixed: upper completed with CopyFromBuffer status (HF-B9)";

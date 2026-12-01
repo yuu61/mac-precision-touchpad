@@ -32,10 +32,11 @@ and its measurements are in [rust-port/bthfilter.md](rust-port/bthfilter.md) and
 | Module | Licence | Responsibility |
 |---|---|---|
 | `amtptp_core::domain` | MIT | Contacts and the contact tracker (identity, confidence and liftoff across frames), the reporting settings `SET_FEATURE` writes, and the use case that applies them to a frame. |
-| `amtptp_core::hid` | MIT | HID wire formats: report descriptors, feature and input reports, IOCTL codes, statuses. |
+| `amtptp_core::hid` | MIT | HID wire formats: the report-descriptor template, feature reports, the SPI input report, IOCTL codes, statuses. |
 | `amtptp_core::io` | MIT | The read pipeline the drivers share: lower reads in flight and the epoch that makes a suspended device's reads stale, the order of upper completions, the Scan Time clock, failure runs. |
 | `amtptp_core::spi` | MIT | The SPI driver's logic. |
 | `amtptp_usb_bt::wellspring` | GPLv2 | Apple's raw packet formats and geometry (Wellspring, T2, Magic Trackpad 2). |
+| `amtptp_usb_bt::ptp` | GPLv2 | The report descriptor and the 50-byte input report with 9-byte contacts and 32-bit contact IDs, shared by the USB driver and the Bluetooth HID filter. |
 | `amtptp_usb_bt::usb` | GPLv2 | The USB driver's logic: model table, mode state, lifecycle, reader and feature handling. |
 | `amtptp_usb_bt::bluetooth` | GPLv2 | Both Bluetooth filters' logic: device state and power word, read pipeline, source discovery, and in `bth` the SDP augmentation and report padding. |
 

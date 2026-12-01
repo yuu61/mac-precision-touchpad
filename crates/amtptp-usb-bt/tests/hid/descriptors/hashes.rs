@@ -4,10 +4,11 @@ use super::{
     SPI_S1, SPI_SERIES1, SPI_SERIES2, SPI_SERIES3_13, SPI_SERIES3_15, UM_MT2, WELLSPRING3,
     WELLSPRING5, WELLSPRING6, WELLSPRING7A, WELLSPRING8, to_legacy_c_spi, to_legacy_um,
 };
-use amtptp_core::hid::descriptor::{TlcUsage, report_descriptor_spi, report_descriptor_u32_id};
+use amtptp_core::hid::descriptor::{TlcUsage, report_descriptor_spi};
 use amtptp_core::hid::feature::HQA_BLOB;
+use amtptp_usb_bt::ptp::descriptor::report_descriptor_u32_id;
 
-#[path = "../../support/sha256.rs"]
+#[path = "../../../../amtptp-core/tests/support/sha256.rs"]
 mod sha256;
 
 use sha256::sha256;

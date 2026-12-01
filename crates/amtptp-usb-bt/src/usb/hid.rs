@@ -12,11 +12,11 @@
 //! `WdfRequestRetrieveOutputBuffer(Request, 32, ..)` (attributes) and passes `Ok(buffer)` or
 //! `Err(status)`; an `Err` is completed as is (the C returns the retrieval status).
 
+use crate::ptp::descriptor::{HID_DESCRIPTOR_U32_ID, REPORT_DESCRIPTOR_U32_ID_LEN};
 use crate::usb::config::FALLBACK_CONFIG;
 use crate::usb::config::T2_13_CONFIG;
-use amtptp_core::hid::descriptor::REPORT_DESCRIPTOR_U32_ID_LEN;
 use amtptp_core::hid::hidport::{
-    HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_U32_ID, HID_DEVICE_ATTRIBUTES_LEN, HidDeviceAttributes,
+    HID_DESCRIPTOR_LEN, HID_DEVICE_ATTRIBUTES_LEN, HidDeviceAttributes,
 };
 use amtptp_core::hid::ioctl::InternalIoctl;
 

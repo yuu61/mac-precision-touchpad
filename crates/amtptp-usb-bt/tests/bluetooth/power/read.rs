@@ -9,7 +9,6 @@ use crate::model::{
     Bt, class_of, complete_read, completed, count, pending_reads, read_buffer, upper,
 };
 
-use amtptp_core::hid::input::PTP_REPORT_LEN;
 use amtptp_core::hid::ioctl::IOCTL_HID_READ_REPORT;
 use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_SUCCESS,
@@ -22,6 +21,7 @@ use amtptp_usb_bt::bluetooth::io::{
     recovery_work_item, self_managed_io_restart,
 };
 use amtptp_usb_bt::bluetooth::{DeviceState, LowerReadClass};
+use amtptp_usb_bt::ptp::report::PTP_REPORT_LEN;
 
 /// `STATUS_DEVICE_NOT_CONNECTED`: what a lower read fails with once the Bluetooth link is gone.
 const DEVICE_NOT_CONNECTED: NtStatus = 0xC000_009D_u32 as NtStatus;

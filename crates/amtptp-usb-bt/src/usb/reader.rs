@@ -5,7 +5,7 @@
 //! one framework call per method and calls these functions from its callbacks. The host tests
 //! implement the same traits with a recording model, so they run what the driver runs.
 
-use amtptp_core::hid::input::PTP_REPORT_LEN;
+use crate::ptp::report::PTP_REPORT_LEN;
 use amtptp_core::hid::status::{NtStatus, STATUS_CANCELLED, STATUS_UNSUCCESSFUL};
 use amtptp_core::io::pipeline::{
     self, Clock as _, Delivered, DeliveryStep, UpperReads, deliver_to_parked_read,

@@ -233,7 +233,7 @@ Fields: `case code pid rt ver inj outlen completed status info infoset out wdf o
 - `out` is the whole output buffer after the call. Unwritten bytes keep `PRE(i)`.
 
 All 18 report descriptors (9 PIDs × rt 0/1) match the spec §5.1 SHA-256 values and
-`crates/amtptp-core/tests/hid/fixtures/spi.txt`. The HID descriptor is `09210001000122f501` for every PID.
+`crates/amtptp-usb-bt/tests/hid/fixtures/spi.txt`. The HID descriptor is `09210001000122f501` for every PID.
 
 ### ioctl.txt
 

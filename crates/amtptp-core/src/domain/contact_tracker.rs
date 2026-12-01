@@ -53,13 +53,13 @@ impl TrackedContacts {
 
     /// Contacts in slots `0..count`, followed by [`Contact::EMPTY`] in the unused slots.
     #[must_use]
-    pub(crate) const fn contacts(&self) -> &[Contact; MAX_CONTACTS] {
+    pub const fn contacts(&self) -> &[Contact; MAX_CONTACTS] {
         &self.contacts
     }
 
     /// Number of valid entries in [`Self::contacts`].
     #[must_use]
-    pub(crate) const fn count(&self) -> u8 {
+    pub const fn count(&self) -> u8 {
         self.count
     }
 }

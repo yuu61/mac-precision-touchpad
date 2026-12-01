@@ -1,10 +1,10 @@
 //! USB model selection shared by enumeration, mode switching, input decoding and HID descriptors.
 
+use crate::ptp::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
 use crate::wellspring::config::{Bcm5974Config, Bcm5974Param, TrackpadType};
 use crate::wellspring::config::{
     MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, MAGIC_TRACKPAD_2_PID,
 };
-use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
 
 /// The minor-axis tip threshold of the T2 touch controllers: a contact whose doubled `touch_minor`
 /// reaches it is a tip, as is one whose doubled `touch_major` reaches 200 (all models).
