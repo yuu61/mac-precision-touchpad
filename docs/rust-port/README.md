@@ -1,6 +1,6 @@
 # Rust port records
 
-USB devices now share the KMDF driver. The settings app and its vendor report have been retired. The records below document the earlier port. See the [current packaging guide](packaging.md).
+USB devices now share the KMDF driver. The settings app and its vendor report have been retired. The records below document the port and the changes since. For the current structure see [architecture.md](../architecture.md); for building see the [current packaging guide](packaging.md).
 
 The four drivers were rewritten from C (commit 2edb0f2) to Rust. These documents record how
 the port was done and what changed.
@@ -12,7 +12,8 @@ the port was done and what changed.
 | [spikm.md](spikm.md) | AmtPtpDeviceSpiKm (KMDF, SPI): same |
 | [hidfilter.md](hidfilter.md) | AmtPtpHidFilter (KMDF, Bluetooth Magic Trackpad 2): same |
 | [bthfilter.md](bthfilter.md) | AmtPtpBthFilter (KMDF, new: lower filter below HidBth that declares and pads the Magic Trackpad 2 reports, replacing the HIDCLASS detour) |
-| [packaging.md](packaging.md) | Building, packaging and signing; INF changes; framework versions and OS floor |
+| [packaging.md](packaging.md) | Building, packaging and signing; framework versions and OS floor; the one INF |
+| [packaging-history.md](packaging-history.md) | INF and packaging changes during the port (standalone HidFilter INF, UMDF driver, MSBuild pipeline) |
 | [specs/](specs/) | Porting analyses of the C drivers (`usbum.md`, `usbkm.md`, `spikm.md`, `hidfilter.md`) and of the code shared between them (`crosscut.md`). Bug IDs such as `UM-B7` or `HF-B15` refer to the `Bn` items in these analyses. File:line references point into the C tree at commit 2edb0f2. |
 
 ## Behavior policy
@@ -53,8 +54,14 @@ VendorID 0x8910, are unchanged.
   checked against the fixed behavior instead and counted explicitly.
 - The WDF glue under `drivers/` is not covered by those fixtures. It was reviewed against the C
   sources function by function, with every request path (completed or forwarded exactly once)
-  and every callback (IRQL, code section) accounted for.
-- AmtPtpHidFilter and AmtPtpBthFilter have been run on hardware (Bluetooth Magic Trackpad 2,
-  x64); see their records. The same trackpad ran over USB with the former UMDF driver
-  (AmtPtpDeviceUsbUm, removed in c39b7bf). AmtPtpDeviceUsbKm, which took over USB, and
-  AmtPtpDeviceSpiKm have not been run on hardware.
+  and every callback (IRQL, code section) accounted for. Since audit S1 the glue makes one framework
+  call per trait method, and the host crates order those calls (read pipeline, power and PnP
+  callbacks, mode switches); a recording model of the framework
+  (`crates/amtptp-core/tests/support/framework.rs`) checks that order against the C records and
+  panics on calls a driver must not make.
+- The kernel-mode parsers of data the trackpad sends (the SDP attribute list, the interrupt-payload
+  padding and the SDP response framing) also get seeded random input in their unit tests.
+- On hardware (x64): AmtPtpHidFilter and AmtPtpBthFilter with a Bluetooth Magic Trackpad 2, and
+  AmtPtpDeviceUsbKm with the same trackpad over USB (since 2026-11-29); see their records.
+  The former UMDF driver (AmtPtpDeviceUsbUm, removed in c39b7bf) also ran there.
+  AmtPtpDeviceSpiKm has not been run on hardware.

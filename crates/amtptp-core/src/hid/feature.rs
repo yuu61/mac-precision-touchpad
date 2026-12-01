@@ -1,13 +1,14 @@
 //! Feature reports of the PTP descriptors: device caps 0x07, HQA certification 0x08, input mode 0x04 and
 //! selective reporting 0x06, and the `GET_FEATURE` and `SET_FEATURE` rules the three drivers share.
 //!
-//! Every report is (de)serialized explicitly, byte by byte. The C structs (`PTP_DEVICE_*_REPORT`,
-//! `PTP_USERMODEAPP_CONF_REPORT`) are only used as byte layouts here; there are no packed or bitfield
-//! structs.
+//! Every report is (de)serialized explicitly, byte by byte. The C structs (`PTP_DEVICE_*_REPORT`) are only
+//! used as byte layouts here; there are no packed or bitfield structs. (The C UMDF driver's user-mode-app
+//! configuration report 0x09 went with that driver.)
 //!
 //! Conventions shared by all decoders in this module:
 //! - Byte 0 (the report ID) is **not** checked. The C drivers never check it either: the KMDF drivers
-//!   switch on `HID_XFER_PACKET::reportId`, and `UsbUm` takes the ID of a SET from the output buffer length.
+//!   switch on `HID_XFER_PACKET::reportId`, and the former UMDF `UsbUm` took the ID of a SET from the output
+//!   buffer length.
 //! - A buffer that is too short for the bytes the decoder reads gives `None`. What a driver does in that
 //!   case (the C code often reads past the end) is decided by its core crate.
 //!
@@ -124,7 +125,8 @@ pub const HQA_REPORT: [u8; HQA_REPORT_LEN] = concat(&[REPORTID_PTPHQA], &HQA_BLO
 
 /// Writes all 257 bytes of feature report 0x08, leaving any trailing bytes untouched.
 ///
-/// The `Information` value differs per driver (`UsbUm` 257, the KMDF drivers 0) and is the caller's job.
+/// The `Information` value is the caller's job (the KMDF drivers leave it 0; the former UMDF `UsbUm` set
+/// 257).
 ///
 /// # Errors
 /// Returns [`BufferTooSmall`] if the buffer cannot hold the report.

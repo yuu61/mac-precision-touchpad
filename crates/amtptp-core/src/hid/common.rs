@@ -1,11 +1,12 @@
-//! Report IDs, PTP constants and usages shared by all four drivers.
+//! Report IDs, PTP constants and usages shared by the touchpad drivers.
 //!
-//! These come from `HidCommon.h`, which is identical in all four drivers apart from comments and `HidFilter`'s
+//! These come from `HidCommon.h`, which was identical in all four C drivers (`UsbUm`, the former UMDF
+//! USB driver, included) apart from comments and `HidFilter`'s
 //! extra `DEVICE_VID`/`DEVICE_VERSION`, and from the `PTP_*` block of each driver's `Hid.h` (`HidFilter`:
 //! `Metadata/WindowsHID.h`), which is also identical.
 //!
-//! The per-driver `DEVICE_VERSION` is not here: it is 0x01 in UsbUm/UsbKm/SpiKm and 0x100 in `HidFilter`, and
-//! `SpiKm` does not even use it. Each core crate defines its own.
+//! The per-driver `DEVICE_VERSION` is not here: it was 0x01 in the C UsbUm/UsbKm/SpiKm and 0x100 in
+//! `HidFilter`, and `SpiKm` does not even use it. Each core crate defines its own.
 
 /// `REPORTID_STANDARDMOUSE`. It is not declared in any of our report descriptors. `SpiKm` uses 0x02 only as
 /// the ID of Apple's own downstream feature report.

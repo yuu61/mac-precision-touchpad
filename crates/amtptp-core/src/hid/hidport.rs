@@ -2,8 +2,8 @@
 //! `pshpack1`) and `HID_DEVICE_ATTRIBUTES` (32 bytes), plus the `hidport.h` descriptor-type and string-ID
 //! constants.
 //!
-//! wdk-sys generates `hidport.h` only for WDM/KMDF, not for UMDF (WDR#355), so `UsbUm` cannot get these
-//! types from wdk-sys. Every driver can use the codecs here instead.
+//! wdk-sys generates `hidport.h` only for WDM/KMDF, not for UMDF (WDR#355), so the former UMDF driver
+//! (`UsbUm`) could not get these types from wdk-sys; the codecs here serve every driver.
 
 use crate::hid::BufferTooSmall;
 use crate::hid::bytes::{put, take, write_prefix};
@@ -151,7 +151,7 @@ pub const HID_DEVICE_ATTRIBUTES_WRITTEN_LEN: usize = 10;
 
 /// `HID_DEVICE_ATTRIBUTES` without `Size` (always 32 when encoded) and `Reserved`.
 ///
-/// Which values each driver reports is decided in its core crate (UsbUm/SpiKm/HidFilter report
+/// Which values each driver reports is decided in its core crate (`SpiKm` and `HidFilter` report
 /// [`crate::hid::common::DEVICE_VID`]; `UsbKm` reports the USB idVendor).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HidDeviceAttributes {

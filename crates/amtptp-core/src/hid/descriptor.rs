@@ -1,8 +1,9 @@
-//! `const fn` builders for the PTP report descriptors of all four drivers.
+//! `const fn` builders for the PTP report descriptors of the touchpad drivers (and of the C drivers they
+//! replaced).
 //!
 //! Every report descriptor follows one template. Only these things vary:
-//! - the contact shape inside each finger collection: a 9-byte contact with a 32-bit contact ID (`UsbUm`,
-//!   `UsbKm`, `HidFilter`), or a 5-byte contact with a 3-bit contact ID (`SpiKm`);
+//! - the contact shape inside each finger collection: a 9-byte contact with a 32-bit contact ID (`UsbKm`,
+//!   `HidFilter`, and the former UMDF `UsbUm`), or a 5-byte contact with a 3-bit contact ID (`SpiKm`);
 //! - the touchpad TLC usage (Touch Pad 0x05, or Touch Screen 0x04 for `SpiKm`'s touchscreen variant);
 //! - four 16-bit axis values ([`Axes`]);
 //!

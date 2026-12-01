@@ -1,12 +1,13 @@
-//! Windows Precision Touchpad (PTP) HID building blocks shared by the four AmtPtp drivers
-//! (`AmtPtpDeviceUsbKm`, `AmtPtpDeviceSpiKm`, `AmtPtpHidFilter`).
+//! Windows Precision Touchpad (PTP) HID building blocks shared by the three AmtPtp drivers that
+//! present a touchpad to HIDCLASS (`AmtPtpDeviceUsbKm`, `AmtPtpDeviceSpiKm`, `AmtPtpHidFilter`;
+//! `AmtPtpBthFilter` below `HidBth` uses none of them).
 //!
 //! Everything here is hardware-independent and `no_std`. It has no WDK dependency and is host-testable:
 //!
 //! - [`common`]: report IDs, PTP constants and usages from `HidCommon.h` / `Hid.h`.
 //! - [`item`]: HID short-item prefix bytes from `HidCommon.h`.
 //! - [`ioctl`]: `CTL_CODE` as a `const fn` and every HID IOCTL code the drivers handle or send.
-//! - [`descriptor`]: `const fn` report-descriptor builders for all four drivers.
+//! - [`descriptor`]: `const fn` report-descriptor builders for the touchpad drivers.
 //! - [`hidport`]: `HID_DESCRIPTOR` (9 bytes) and `HID_DEVICE_ATTRIBUTES` (32 bytes) byte codecs.
 //! - [`feature`]: feature reports: device caps 0x07, HQA 0x08, input mode 0x04, selective reporting 0x06,
 //!   and the `GET_FEATURE`/`SET_FEATURE` rules the drivers share.

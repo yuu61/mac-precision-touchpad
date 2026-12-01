@@ -58,7 +58,7 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 | [`drivers/`](drivers/) | KMDF workspace with the four driver packages (`usb/`, `spi/`, `bt-hid-filter/`, `bth-filter/`), the shared WDF glue in `wdf-support/` and the shared build script in `build-support/`. |
 | [`packaging/`](packaging/) | INF templates and the PowerShell helper for creating CAB files. |
 | [`tools/`](tools/) | The `xtask` build and packaging utility and the WPR profile in `tracing/` for all four drivers. |
-| [`docs/rust-port/`](docs/rust-port/) | Rust port records and the driver packaging guide. |
+| [`docs/`](docs/) | The [architecture](docs/architecture.md) overview, and in [`rust-port/`](docs/rust-port/) the port records and the driver packaging guide. |
 
 The host crates are organized by subject; every public item has one path.
 

@@ -1,6 +1,6 @@
 //! Input report 0x05 (`PTP_REPORT`) in its two wire shapes.
 //!
-//! - [`PtpReport`], 50 bytes, with 9-byte [`PtpContact`]s (`UsbUm`, `UsbKm`, HidFilter):
+//! - [`PtpReport`], 50 bytes, with 9-byte [`PtpContact`]s (`UsbKm`, `HidFilter`):
 //!   `[0]` 0x05; contact `i` at `1 + 9i`: flags (bit 0 Confidence, bit 1 Tip Switch, bits 2-7 padding),
 //!   `ContactID` u32 LE, X u16 LE, Y u16 LE; `[46..48]` `ScanTime` u16 LE; `[48]` `ContactCount`;
 //!   `[49]` `IsButtonClicked`.
