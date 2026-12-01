@@ -6,7 +6,7 @@ use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::{Reporting, report_input};
 use amtptp_core::hid::input::{PTP_REPORT_LEN, PtpReport};
 
-use crate::usb::config::{Firmware, UsbModel};
+use crate::usb::config::UsbModel;
 use crate::usb::state::DeviceState;
 use crate::wellspring::config::TrackpadType;
 use crate::wellspring::input::{decode_usb_contacts, usb_button_pressed, usb_frame_contacts};
@@ -51,12 +51,7 @@ fn parse_frame<F: FnOnce() -> u16>(
     let format = cfg.profile.tp_type;
     let raw_count = usb_frame_contacts(format, packet)?;
     let count = if reporting.surface { raw_count } else { 0 };
-    let (decoded, count) = decode_usb_contacts(
-        &cfg.profile,
-        packet,
-        count,
-        (cfg.firmware == Firmware::T2).then_some(150),
-    );
+    let (decoded, count) = decode_usb_contacts(&cfg.profile, packet, count, cfg.minor_tip);
     let matching = if format == TrackpadType::Type5 {
         ContactMatching::HardwareId
     } else {

@@ -11,7 +11,6 @@
 //! allocation (it keeps one transfer buffer), so they are not replayed.
 
 use super::common;
-use amtptp_usb_bt::usb::config::Firmware;
 
 use std::collections::BTreeMap;
 
@@ -19,7 +18,7 @@ use super::fake::{FakeHw, normalize_ops};
 use amtptp_core::hid::status::STATUS_INVALID_DEVICE_STATE;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
-use common::{Record, Tally, hex, load, num, status, status_str};
+use common::{Record, Tally, hex, in_c_table, load, num, status, status_str};
 
 /// P3 fix of B10: the `D0Exit` wellspring-OFF transfer failed, which C returned from the callback; the port
 /// returns `STATUS_SUCCESS` (the transfer status itself still matches the C return value).
@@ -217,7 +216,7 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
                 assert_eq!(ops, expected_ops, "{id}: ops");
                 let mut expected = r.req("ctx_out").to_owned();
                 if let Some(state) = &s.state
-                    && state.config().firmware == Firmware::Legacy
+                    && !in_c_table(state.config())
                 {
                     expected = expected.replace(
                         "cfg:0xffff",
@@ -294,7 +293,7 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
     };
     let mut expected = r.req("ctx_out").to_owned();
     if let Some(state) = &s.state
-        && state.config().firmware == Firmware::Legacy
+        && !in_c_table(state.config())
     {
         expected = expected.replace(
             "cfg:0xffff",

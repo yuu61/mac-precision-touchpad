@@ -6,14 +6,9 @@ use crate::wellspring::config::{
 };
 use amtptp_core::hid::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
 
-/// USB firmware behavior shared by each group of product IDs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Firmware {
-    /// Original Wellspring or Magic Trackpad 2 mode recovery and tip detection.
-    Legacy,
-    /// T2 touch controller with an additional minor-axis tip threshold.
-    T2,
-}
+/// The minor-axis tip threshold of the T2 touch controllers: a contact whose doubled `touch_minor`
+/// reaches it is a tip, as is one whose doubled `touch_major` reaches 200 (all models).
+pub const T2_MINOR_TIP: i32 = 150;
 
 /// Geometry, descriptor and contact threshold for a group of USB hardware IDs.
 #[derive(Debug)]
@@ -24,8 +19,9 @@ pub struct UsbModel {
     pub aliases: &'static [u16],
     /// Packet format and sensor bounds.
     pub profile: Bcm5974Config,
-    /// Firmware-specific input behavior.
-    pub firmware: Firmware,
+    /// The doubled `touch_minor` from which a contact is a tip ([`T2_MINOR_TIP`] on the T2 rows),
+    /// or `None` when only `touch_major` decides.
+    pub minor_tip: Option<i32>,
     /// HID report descriptor built from this model's sensor bounds.
     pub descriptor: [u8; REPORT_DESCRIPTOR_U32_ID_LEN],
 }
@@ -38,14 +34,14 @@ impl UsbModel {
         x: (i32, i32),
         y: (i32, i32),
         physical: (u16, u16),
-        firmware: Firmware,
+        minor_tip: Option<i32>,
     ) -> Self {
         let profile = Bcm5974Config {
             tp_type: format,
             x: Bcm5974Param { min: x.0, max: x.1 },
             y: Bcm5974Param { min: y.0, max: y.1 },
         };
-        Self::with_profile(id, aliases, profile, physical, firmware)
+        Self::with_profile(id, aliases, profile, physical, minor_tip)
     }
 
     const fn with_profile(
@@ -53,13 +49,13 @@ impl UsbModel {
         aliases: &'static [u16],
         profile: Bcm5974Config,
         physical: (u16, u16),
-        firmware: Firmware,
+        minor_tip: Option<i32>,
     ) -> Self {
         Self {
             identification: id,
             aliases,
             profile,
-            firmware,
+            minor_tip,
             descriptor: report_descriptor_u32_id(profile.axes(physical)),
         }
     }
@@ -83,7 +79,7 @@ pub const FALLBACK_CONFIG: UsbModel = UsbModel::new(
     (-10000, 10000),
     (-2000, 10000),
     (1300, 850),
-    Firmware::T2,
+    Some(T2_MINOR_TIP),
 );
 /// First 13-inch T2 model and its HID descriptor.
 pub(crate) const T2_13_CONFIG: UsbModel = UsbModel::new(
@@ -93,7 +89,7 @@ pub(crate) const T2_13_CONFIG: UsbModel = UsbModel::new(
     (-6243, 6749),
     (-170, 7685),
     (1352, 836),
-    Firmware::T2,
+    Some(T2_MINOR_TIP),
 );
 /// USB models, indexed once at `PrepareHardware`.
 #[rustfmt::skip]
@@ -103,13 +99,13 @@ pub static CONFIG_TABLE: &[UsbModel] = &[
     UsbModel { identification: 0x027b, ..T2_13_CONFIG },
     UsbModel { identification: 0x027c, aliases: &[], ..FALLBACK_CONFIG },
     UsbModel { identification: 0x027d, aliases: &[], ..FALLBACK_CONFIG },
-    UsbModel::new(0x0236, &[0x0237, 0x0238], Type2, (-4460, 5166), (-75, 6700), (1050, 760), Firmware::Legacy),
-    UsbModel::new(0x0245, &[0x0246, 0x0247], Type2, (-4415, 5050), (-55, 6680), (1050, 810), Firmware::Legacy),
-    UsbModel::new(0x024c, &[0x024d, 0x024e, 0x0249, 0x024a, 0x024b], Type2, (-4620, 5140), (-150, 6600), (1067, 762), Firmware::Legacy),
-    UsbModel::new(0x0252, &[0x0253, 0x0254, 0x0262, 0x0263, 0x0264, 0x0259, 0x025a, 0x025b], Type2, (-4750, 5280), (-150, 6730), (1064, 773), Firmware::Legacy),
-    UsbModel::new(0x0290, &[0x0291, 0x0292], Type3, (-4620, 5140), (-150, 6600), (1045, 750), Firmware::Legacy),
-    UsbModel::new(0x0272, &[0x0273, 0x0274], Type4, (-4828, 5345), (-203, 6803), (1045, 750), Firmware::Legacy),
-    UsbModel::with_profile(MAGIC_TRACKPAD_2_PID, &[], MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, Firmware::Legacy),
+    UsbModel::new(0x0236, &[0x0237, 0x0238], Type2, (-4460, 5166), (-75, 6700), (1050, 760), None),
+    UsbModel::new(0x0245, &[0x0246, 0x0247], Type2, (-4415, 5050), (-55, 6680), (1050, 810), None),
+    UsbModel::new(0x024c, &[0x024d, 0x024e, 0x0249, 0x024a, 0x024b], Type2, (-4620, 5140), (-150, 6600), (1067, 762), None),
+    UsbModel::new(0x0252, &[0x0253, 0x0254, 0x0262, 0x0263, 0x0264, 0x0259, 0x025a, 0x025b], Type2, (-4750, 5280), (-150, 6730), (1064, 773), None),
+    UsbModel::new(0x0290, &[0x0291, 0x0292], Type3, (-4620, 5140), (-150, 6600), (1045, 750), None),
+    UsbModel::new(0x0272, &[0x0273, 0x0274], Type4, (-4828, 5345), (-203, 6803), (1045, 750), None),
+    UsbModel::with_profile(MAGIC_TRACKPAD_2_PID, &[], MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, None),
 ];
 /// Index of the generic fallback row ([`FALLBACK_CONFIG`]) that unknown PIDs get.
 pub(crate) const FALLBACK_CONFIG_INDEX: usize = 0;

@@ -7,7 +7,6 @@
     reason = "Each integration test target uses a different subset of these helpers"
 )]
 
-use amtptp_usb_bt::usb::config::Firmware;
 use std::collections::BTreeMap;
 
 use amtptp_core::hid::descriptor::{
@@ -17,7 +16,7 @@ use amtptp_core::hid::descriptor::{
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
-use amtptp_usb_bt::usb::config::config_index_for_pid;
+use amtptp_usb_bt::usb::config::{UsbModel, config_index_for_pid};
 use amtptp_usb_bt::usb::hid::{self, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
@@ -120,6 +119,13 @@ pub fn kv(s: &str) -> BTreeMap<String, String> {
             (k.to_owned(), v.to_owned())
         })
         .collect()
+}
+
+/// Whether C's `UsbKm` table had a row of its own for this model. It held only the T2 rows, which are
+/// the ones with the minor-axis tip threshold; C answered the other product IDs with its fallback row
+/// (`cfg:0xffff` in the records).
+pub fn in_c_table(model: &UsbModel) -> bool {
+    model.minor_tip.is_some()
 }
 
 pub const C_REPORT_DESCRIPTOR_LEN: usize = 493;
@@ -248,7 +254,7 @@ pub fn replay_descriptor_ioctl(r: &Record) -> &'static str {
                 "{id}: report descriptor"
             );
             let is_t2_13 = matches!(state.config().identification, 0x027a | 0x027b);
-            if state.config().firmware == Firmware::T2 {
+            if in_c_table(state.config()) {
                 assert_eq!(
                     to_legacy_c_u32(&out[..REPORT_DESCRIPTOR_LEN], is_t2_13),
                     expected[..C_REPORT_DESCRIPTOR_LEN],
