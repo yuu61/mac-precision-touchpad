@@ -3,7 +3,7 @@
 //! `DEVICE_CONTEXT` fields `HidVendorID`, `HidProductID`, `HidVersionNumber`, `TrackpadInfo` and
 //! `ReportType`).
 
-use core::sync::atomic::{AtomicI16, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::hid::hidport::{HID_DEVICE_ATTRIBUTES_LEN, HidDeviceAttributes};
 
@@ -244,92 +244,87 @@ impl DeviceConfig {
     }
 }
 
-/// The [`DeviceConfig`] as it lives in the device context: one atomic per field.
+/// The [`DeviceConfig`] as it lives in the device context.
 ///
 /// `PrepareHardware` writes the configuration at `PASSIVE_LEVEL`, and it runs again on every restart of the
 /// same WDFDEVICE (stop/start, rebalance). The IOCTL handlers and the lower-read completion routine read
 /// it at up to `DISPATCH_LEVEL`. They are not quiesced while `PrepareHardware` runs, because the default queue
 /// is not power-managed and `D0Exit` does not cancel in-flight lower reads. C used plain fields, which is a
-/// data race (SPI-B15). Here every field is its own atomic, so each field keeps C's single-variable
-/// semantics (P2). Readers take one [`load`](Self::load) snapshot per request.
+/// data race (SPI-B15).
 ///
-/// `Relaxed` ordering is enough: the values only need to be untorn per field, and the PnP start IRP
-/// completing before hidclass sends its first IOCTL already orders the first write before every read.
+/// The identity (vendor ID, product ID, version) and the matched model are one 64-bit word, so a
+/// reader never sees the product ID of one start with the coordinate range of another. The range is
+/// not stored: it is the model's row of [`SPI_MODELS`], found again by its index. The report type is
+/// a second atomic: it comes from the registry, independently of the device's identity. Readers take
+/// one [`load`](Self::load) snapshot per request.
+///
+/// `Relaxed` ordering is enough: each word only needs to be untorn, and the PnP start IRP completing
+/// before hidclass sends its first IOCTL already orders the first write before every read.
 #[derive(Debug, Default)]
 pub struct SharedDeviceConfig {
-    hid_vendor_id: AtomicU16,
-    hid_product_id: AtomicU16,
-    hid_version_number: AtomicU16,
-    info_vendor_id: AtomicU16,
-    info_product_id: AtomicU16,
-    info_x_min: AtomicI16,
-    info_x_max: AtomicI16,
-    info_y_min: AtomicI16,
-    info_y_max: AtomicI16,
+    /// `VID | PID << 16 | version << 32 | model << 48`, the model being the index into
+    /// [`SPI_MODELS`] or [`NO_MODEL`].
+    identity: AtomicU64,
     report_type: AtomicU32,
 }
+
+/// The model byte of a configuration with no matched model (`TrackpadInfo` all zero).
+const NO_MODEL: u64 = 0xFF;
 
 impl SharedDeviceConfig {
     /// The zero-filled state of a new device context ([`DeviceConfig::new`]).
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            hid_vendor_id: AtomicU16::new(0),
-            hid_product_id: AtomicU16::new(0),
-            hid_version_number: AtomicU16::new(0),
-            info_vendor_id: AtomicU16::new(0),
-            info_product_id: AtomicU16::new(0),
-            info_x_min: AtomicI16::new(0),
-            info_x_max: AtomicI16::new(0),
-            info_y_min: AtomicI16::new(0),
-            info_y_max: AtomicI16::new(0),
+            identity: AtomicU64::new(NO_MODEL << 48),
             report_type: AtomicU32::new(ReportType::PRECISION_TOUCHPAD.0),
         }
     }
 
-    /// A snapshot of every field (each one read atomically).
+    /// A snapshot of the configuration: the identity and its model from one atomic read.
     pub fn load(&self) -> DeviceConfig {
+        let identity = self.identity.load(Ordering::Relaxed);
         DeviceConfig {
-            hid_vendor_id: self.hid_vendor_id.load(Ordering::Relaxed),
-            hid_product_id: self.hid_product_id.load(Ordering::Relaxed),
-            hid_version_number: self.hid_version_number.load(Ordering::Relaxed),
-            trackpad_info: self.trackpad_info(),
+            hid_vendor_id: identity as u16,
+            hid_product_id: (identity >> 16) as u16,
+            hid_version_number: (identity >> 32) as u16,
+            trackpad_info: model_info(identity),
             report_type: ReportType(self.report_type.load(Ordering::Relaxed)),
         }
     }
 
     /// `TrackpadInfo` only (what the lower-read completion routine reads).
     pub fn trackpad_info(&self) -> SpiTrackpadInfo {
-        SpiTrackpadInfo {
-            vendor_id: self.info_vendor_id.load(Ordering::Relaxed),
-            product_id: self.info_product_id.load(Ordering::Relaxed),
-            x_min: self.info_x_min.load(Ordering::Relaxed),
-            x_max: self.info_x_max.load(Ordering::Relaxed),
-            y_min: self.info_y_min.load(Ordering::Relaxed),
-            y_max: self.info_y_max.load(Ordering::Relaxed),
-        }
+        model_info(self.identity.load(Ordering::Relaxed))
     }
 
-    /// Stores every field of `config` (each one atomically). Only `PrepareHardware` calls this.
+    /// Stores `config`. Only `PrepareHardware` calls this. A `trackpad_info` that is not a row of
+    /// [`SPI_MODELS`] (which only a test can build: [`DeviceConfig::identify`] copies rows) is stored
+    /// as no model, all zero.
     pub fn store(&self, config: &DeviceConfig) {
-        self.hid_vendor_id
-            .store(config.hid_vendor_id, Ordering::Relaxed);
-        self.hid_product_id
-            .store(config.hid_product_id, Ordering::Relaxed);
-        self.hid_version_number
-            .store(config.hid_version_number, Ordering::Relaxed);
-        let info = &config.trackpad_info;
-        self.info_vendor_id.store(info.vendor_id, Ordering::Relaxed);
-        self.info_product_id
-            .store(info.product_id, Ordering::Relaxed);
-        self.info_x_min.store(info.x_min, Ordering::Relaxed);
-        self.info_x_max.store(info.x_max, Ordering::Relaxed);
-        self.info_y_min.store(info.y_min, Ordering::Relaxed);
-        self.info_y_max.store(info.y_max, Ordering::Relaxed);
+        let model = SPI_MODELS
+            .iter()
+            .position(|model| model.trackpad == config.trackpad_info)
+            .map_or(NO_MODEL, |index| index as u64);
+        let identity = u64::from(config.hid_vendor_id)
+            | (u64::from(config.hid_product_id) << 16)
+            | (u64::from(config.hid_version_number) << 32)
+            | (model << 48);
+        self.identity.store(identity, Ordering::Relaxed);
         self.report_type
             .store(config.report_type.0, Ordering::Relaxed);
     }
 }
+
+/// The `TrackpadInfo` of the model byte of an identity word: its row of [`SPI_MODELS`], or all zero.
+fn model_info(identity: u64) -> SpiTrackpadInfo {
+    SPI_MODELS
+        .get(((identity >> 48) & 0xFF) as usize)
+        .map_or(SpiTrackpadInfo::ZERO, |model| model.trackpad)
+}
+
+// The model byte holds every index and NO_MODEL.
+const _: () = assert!(SPI_MODEL_COUNT < NO_MODEL as usize);
 
 /// Name of the registry value read from the driver's `Parameters` key (driver-wide, not per device).
 pub const DESIRED_REPORT_TYPE_VALUE_NAME: &str = "DesiredReportType";
@@ -425,6 +420,14 @@ mod tests {
         shared.store(&cfg);
         assert_eq!(shared.load(), cfg);
         assert_eq!(shared.trackpad_info(), cfg.trackpad_info);
+        // A failed re-identification keeps the earlier model next to the new product ID.
+        let stale = DeviceConfig {
+            hid_product_id: 0x9999,
+            hid_version_number: 0xffff,
+            ..cfg
+        };
+        shared.store(&stale);
+        assert_eq!(shared.load(), stale);
         // A raw report type other than 0/1 survives the round trip (it selects no report descriptor).
         let odd = DeviceConfig {
             report_type: ReportType::INVALID,
