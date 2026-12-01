@@ -28,13 +28,11 @@ use core::mem::size_of;
 use wdk_sys::{
     _WDF_EXECUTION_LEVEL, _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_MEMORY_DESCRIPTOR_TYPE,
     _WDF_REQUEST_SEND_OPTIONS_FLAGS, _WDF_SYNCHRONIZATION_SCOPE, _WDF_TRI_STATE,
-    _WDF_USB_BMREQUEST_TYPE, _WdfUsbTargetDeviceSelectConfigType, BOOLEAN, BYTE, LONG, LONGLONG,
-    PFN_WDF_DRIVER_DEVICE_ADD, PFN_WDF_TIMER, PFN_WDF_USB_READER_COMPLETION_ROUTINE,
-    PFN_WDF_WORKITEM, PVOID, ULONG, USHORT, WDF_DEVICE_PNP_CAPABILITIES, WDF_DRIVER_CONFIG,
-    WDF_IO_QUEUE_CONFIG, WDF_IO_QUEUE_DISPATCH_TYPE, WDF_MEMORY_DESCRIPTOR, WDF_OBJECT_ATTRIBUTES,
-    WDF_PNPPOWER_EVENT_CALLBACKS, WDF_REQUEST_PARAMETERS, WDF_REQUEST_SEND_OPTIONS,
-    WDF_TIMER_CONFIG, WDF_USB_BMREQUEST_DIRECTION, WDF_USB_BMREQUEST_RECIPIENT,
-    WDF_USB_BMREQUEST_TYPE, WDF_USB_CONTINUOUS_READER_CONFIG, WDF_USB_CONTROL_SETUP_PACKET,
+    _WdfUsbTargetDeviceSelectConfigType, BOOLEAN, LONGLONG, PFN_WDF_DRIVER_DEVICE_ADD,
+    PFN_WDF_TIMER, PFN_WDF_USB_READER_COMPLETION_ROUTINE, PFN_WDF_WORKITEM, PVOID, ULONG, USHORT,
+    WDF_DRIVER_CONFIG, WDF_IO_QUEUE_CONFIG, WDF_IO_QUEUE_DISPATCH_TYPE, WDF_MEMORY_DESCRIPTOR,
+    WDF_OBJECT_ATTRIBUTES, WDF_PNPPOWER_EVENT_CALLBACKS, WDF_REQUEST_PARAMETERS,
+    WDF_REQUEST_SEND_OPTIONS, WDF_TIMER_CONFIG, WDF_USB_CONTINUOUS_READER_CONFIG,
     WDF_USB_DEVICE_INFORMATION, WDF_USB_DEVICE_SELECT_CONFIG_PARAMS, WDF_USB_PIPE_INFORMATION,
     WDF_WORKITEM_CONFIG, WDFCONTEXT,
 };
@@ -175,29 +173,6 @@ pub fn pnppower_event_callbacks_init() -> WDF_PNPPOWER_EVENT_CALLBACKS {
     }
 }
 
-/// `WDF_DEVICE_PNP_CAPABILITIES_INIT(&caps)`.
-///
-/// Sets `Size`, all nine `WDF_TRI_STATE` fields to `WdfUseDefault`, and
-/// `Address = UINumber = (ULONG)-1`.
-#[doc(alias = "WDF_DEVICE_PNP_CAPABILITIES_INIT")]
-#[must_use]
-pub const fn device_pnp_capabilities_init() -> WDF_DEVICE_PNP_CAPABILITIES {
-    WDF_DEVICE_PNP_CAPABILITIES {
-        Size: wdf_size::<WDF_DEVICE_PNP_CAPABILITIES>(),
-        LockSupported: _WDF_TRI_STATE::WdfUseDefault,
-        EjectSupported: _WDF_TRI_STATE::WdfUseDefault,
-        Removable: _WDF_TRI_STATE::WdfUseDefault,
-        DockDevice: _WDF_TRI_STATE::WdfUseDefault,
-        UniqueID: _WDF_TRI_STATE::WdfUseDefault,
-        SilentInstall: _WDF_TRI_STATE::WdfUseDefault,
-        SurpriseRemovalOK: _WDF_TRI_STATE::WdfUseDefault,
-        HardwareDisabled: _WDF_TRI_STATE::WdfUseDefault,
-        NoDisplayInUI: _WDF_TRI_STATE::WdfUseDefault,
-        Address: ULONG::MAX,
-        UINumber: ULONG::MAX,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // wdfrequest.h
 // ---------------------------------------------------------------------------
@@ -303,21 +278,6 @@ pub fn timer_config_init(evt_timer_func: PFN_WDF_TIMER) -> WDF_TIMER_CONFIG {
     }
 }
 
-/// `WDF_TIMER_CONFIG_INIT_PERIODIC(&config, EvtTimerFunc, Period)`: as
-/// [`timer_config_init`] with `Period` (milliseconds).
-///
-/// The C parameter is a `LONG` stored into the `ULONG` field; the implicit C
-/// conversion is reproduced with `as` (two's complement, no range check).
-#[doc(alias = "WDF_TIMER_CONFIG_INIT_PERIODIC")]
-#[must_use]
-pub fn timer_config_init_periodic(evt_timer_func: PFN_WDF_TIMER, period: LONG) -> WDF_TIMER_CONFIG {
-    WDF_TIMER_CONFIG {
-        // Same bit pattern as C's implicit LONG -> ULONG conversion.
-        Period: period as ULONG,
-        ..timer_config_init(evt_timer_func)
-    }
-}
-
 /// `WDF_WORKITEM_CONFIG_INIT(&config, EvtWorkItemFunc)`: `Size`,
 /// `EvtWorkItemFunc`, `AutomaticSerialization = TRUE`.
 #[doc(alias = "WDF_WORKITEM_CONFIG_INIT")]
@@ -338,8 +298,6 @@ pub fn workitem_config_init(evt_work_item_func: PFN_WDF_WORKITEM) -> WDF_WORKITE
 pub const WDF_TIMEOUT_TO_SEC: LONGLONG = 10 * 1000 * 1000;
 /// `WDF_TIMEOUT_TO_MS`: 100 ns units per millisecond.
 pub const WDF_TIMEOUT_TO_MS: LONGLONG = 10 * 1000;
-/// `WDF_TIMEOUT_TO_US`: 100 ns units per microsecond.
-pub const WDF_TIMEOUT_TO_US: LONGLONG = 10;
 
 /// `Time * -1 * Unit` evaluated exactly as C does for a `ULONGLONG Time`:
 /// `-1` and `Unit` are converted to `ULONGLONG`, the products wrap modulo 2^64,
@@ -363,114 +321,17 @@ pub const fn rel_timeout_in_ms(time: u64) -> LONGLONG {
     rel_timeout(time, WDF_TIMEOUT_TO_MS)
 }
 
-/// `WDF_REL_TIMEOUT_IN_US(Time)`: relative timeout (negative 100 ns units).
-#[doc(alias = "WDF_REL_TIMEOUT_IN_US")]
-#[must_use]
-pub const fn rel_timeout_in_us(time: u64) -> LONGLONG {
-    rel_timeout(time, WDF_TIMEOUT_TO_US)
-}
-
 const _: () = {
     assert!(SYNC_IO_TIMEOUT == -50_000_000);
     assert!(rel_timeout_in_sec(1) == -10_000_000);
     assert!(rel_timeout_in_sec(3) == -30_000_000);
     assert!(rel_timeout_in_ms(5) == -50_000);
-    assert!(rel_timeout_in_us(250) == -2_500);
     assert!(rel_timeout_in_ms(0) == 0);
 };
 
 // ---------------------------------------------------------------------------
 // wdfusb.h
 // ---------------------------------------------------------------------------
-
-fn usb_control_setup_packet(
-    direction: WDF_USB_BMREQUEST_DIRECTION,
-    request_type: WDF_USB_BMREQUEST_TYPE,
-    recipient: WDF_USB_BMREQUEST_RECIPIENT,
-    request: BYTE,
-    value: USHORT,
-    index: USHORT,
-) -> WDF_USB_CONTROL_SETUP_PACKET {
-    let mut packet = WDF_USB_CONTROL_SETUP_PACKET::default();
-    // SAFETY: `packet` is a zero-initialized local; `Packet` is the active
-    // (structured) view of the 8-byte setup packet union and every field is
-    // plain data, so borrowing it to set the bitfields is sound.
-    let setup = unsafe { &mut packet.Packet };
-    // The C code casts the enum values with `(BYTE)`; `as` truncates the same
-    // way (the values are 0..=3 anyway).
-    // SAFETY: `bm` is a union of `Request` (bitfields) and `Byte`, both views of
-    // the same zeroed byte; borrowing the bitfield view is sound.
-    let bm = unsafe { &mut setup.bm.Request };
-    bm.set_Dir(direction as BYTE);
-    bm.set_Type(request_type as BYTE);
-    bm.set_Recipient(recipient as BYTE);
-    setup.bRequest = request;
-    setup.wValue.Value = value;
-    setup.wIndex.Value = index;
-    // Packet.wLength is set by the formatting function (as in C).
-    packet
-}
-
-/// `WDF_USB_CONTROL_SETUP_PACKET_INIT(&packet, Direction, Recipient, Request,
-/// Value, Index)`: standard request (`Type = BmRequestStandard`).
-#[doc(alias = "WDF_USB_CONTROL_SETUP_PACKET_INIT")]
-#[must_use]
-pub fn usb_control_setup_packet_init(
-    direction: WDF_USB_BMREQUEST_DIRECTION,
-    recipient: WDF_USB_BMREQUEST_RECIPIENT,
-    request: BYTE,
-    value: USHORT,
-    index: USHORT,
-) -> WDF_USB_CONTROL_SETUP_PACKET {
-    usb_control_setup_packet(
-        direction,
-        _WDF_USB_BMREQUEST_TYPE::BmRequestStandard,
-        recipient,
-        request,
-        value,
-        index,
-    )
-}
-
-/// `WDF_USB_CONTROL_SETUP_PACKET_INIT_CLASS(...)`: `Type = BmRequestClass`.
-#[doc(alias = "WDF_USB_CONTROL_SETUP_PACKET_INIT_CLASS")]
-#[must_use]
-pub fn usb_control_setup_packet_init_class(
-    direction: WDF_USB_BMREQUEST_DIRECTION,
-    recipient: WDF_USB_BMREQUEST_RECIPIENT,
-    request: BYTE,
-    value: USHORT,
-    index: USHORT,
-) -> WDF_USB_CONTROL_SETUP_PACKET {
-    usb_control_setup_packet(
-        direction,
-        _WDF_USB_BMREQUEST_TYPE::BmRequestClass,
-        recipient,
-        request,
-        value,
-        index,
-    )
-}
-
-/// `WDF_USB_CONTROL_SETUP_PACKET_INIT_VENDOR(...)`: `Type = BmRequestVendor`.
-#[doc(alias = "WDF_USB_CONTROL_SETUP_PACKET_INIT_VENDOR")]
-#[must_use]
-pub fn usb_control_setup_packet_init_vendor(
-    direction: WDF_USB_BMREQUEST_DIRECTION,
-    recipient: WDF_USB_BMREQUEST_RECIPIENT,
-    request: BYTE,
-    value: USHORT,
-    index: USHORT,
-) -> WDF_USB_CONTROL_SETUP_PACKET {
-    usb_control_setup_packet(
-        direction,
-        _WDF_USB_BMREQUEST_TYPE::BmRequestVendor,
-        recipient,
-        request,
-        value,
-        index,
-    )
-}
 
 /// `WDF_USB_PIPE_INFORMATION_INIT(&info)`: zero, `Size`.
 #[doc(alias = "WDF_USB_PIPE_INFORMATION_INIT")]

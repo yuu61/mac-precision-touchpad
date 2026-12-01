@@ -69,12 +69,6 @@ impl ContextTypeInfo {
     pub const fn unique_type(&'static self) -> PCWDF_OBJECT_CONTEXT_TYPE_INFO {
         self.0.UniqueType
     }
-
-    /// `sizeof(T)` of the context type.
-    #[must_use]
-    pub const fn context_size(&'static self) -> usize {
-        self.0.ContextSize
-    }
 }
 
 /// `WdfObjectGetTypedContextWorker(handle, context_type->UniqueType)`.

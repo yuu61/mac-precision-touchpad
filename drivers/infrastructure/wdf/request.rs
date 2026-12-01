@@ -153,20 +153,6 @@ impl Request {
         }
     }
 
-    /// `WdfRequestCompleteWithInformation(Request, Status, Information)`.
-    pub fn complete_with_information(self, status: NTSTATUS, information: ULONG_PTR) {
-        let handle = self.into_raw();
-        // SAFETY: as in `complete`.
-        unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfRequestCompleteWithInformation,
-                handle,
-                status,
-                information
-            );
-        }
-    }
-
     /// `WdfRequestForwardToIoQueue(Request, Queue)`.
     ///
     /// On success the request belongs to `queue` (it is delivered again or

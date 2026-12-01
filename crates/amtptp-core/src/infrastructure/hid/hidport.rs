@@ -347,8 +347,12 @@ pub struct XferPacket<'a> {
     pub report_buffer: &'a [u8],
 }
 
-/// Size of a `HID_XFER_PACKET` in both supported 64-bit ABIs.
+/// Size of a `HID_XFER_PACKET` in both supported 64-bit ABIs. wdf-support checks it against the
+/// KMDF bindings' `size_of::<HID_XFER_PACKET>()`.
 pub const HID_XFER_PACKET_LEN: usize = 16;
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("HID_XFER_PACKET is laid out for 64-bit targets (x64, ARM64) only");
 
 /// Checks the length of the transfer header before accessing request data.
 ///
