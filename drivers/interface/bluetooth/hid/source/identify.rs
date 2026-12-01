@@ -35,21 +35,6 @@ static DEVPKEY_DEVICE_PARENT: DEVPROPKEY = DEVPROPKEY {
 /// `LOCALE_NEUTRAL`.
 const LOCALE_NEUTRAL: ULONG = 0;
 
-/// The parts of the vendor collection's symbolic link that identify it (compared ASCII
-/// case-insensitively): the Bluetooth HID service, the Magic Trackpad 2, collection 3.
-const LINK_MARKERS: [&[u8]; 3] = [b"{00001124-", b"_pid&0265&col03#", b"vid&0001004c"];
-
-/// Whether `link` (UTF-16) contains every [`LINK_MARKERS`] entry, ignoring ASCII case.
-pub(super) fn is_vendor_collection(link: &[u16]) -> bool {
-    LINK_MARKERS.iter().all(|marker| {
-        link.windows(marker.len()).any(|window| {
-            window.iter().zip(marker.iter()).all(|(&unit, &byte)| {
-                u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte))
-            })
-        })
-    })
-}
-
 /// Whether the target's collection and this device have the same parent device node (the same
 /// Bluetooth HID device). A PDO that cannot be found counts as the same: the link already names the
 /// Magic Trackpad 2's collection 3.

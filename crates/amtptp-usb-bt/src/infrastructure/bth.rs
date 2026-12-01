@@ -23,9 +23,11 @@ pub const MULTITOUCH_REPORT_ID: u8 = 0x31;
 /// Report ID of the mode-switch feature report (Bluetooth): `F1 02 01`.
 pub const MODE_SWITCH_REPORT_ID: u8 = 0xF1;
 
+mod link;
 mod report;
 mod sdp;
 
+pub use link::{APPLE_BLUETOOTH_VENDOR_ID, VENDOR_COLLECTION_NUMBER, is_vendor_collection_link};
 pub use report::{
     HIDP_DATA_INPUT, MOUSE_REPORT_ID, PADDED_PAYLOAD_LEN, PADDED_REPORT_LEN, PaddedReport,
     RAW_REPORT_MAX_LEN, pad_interrupt_payload, unpad_report,

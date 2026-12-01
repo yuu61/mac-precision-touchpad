@@ -34,12 +34,13 @@ mod identify;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
+use amtptp_usb_bt::bluetooth::bth;
 use amtptp_usb_bt::bluetooth::io::source::{
     Link, OpenOutcome, SourceLinks, SourceOpener, open_source,
 };
 use amtptp_usb_bt::bluetooth::io::{source_closed, source_opened, source_reopened};
 
-use identify::{is_vendor_collection, read_strings, same_trackpad};
+use identify::{read_strings, same_trackpad};
 use tracelogging as tlg;
 use wdf_support::init::{
     object_attributes_init, timer_config_init, wdf_size, workitem_config_init,
@@ -270,7 +271,7 @@ unsafe extern "C" fn on_interface_change(notification: PVOID, context: PVOID) ->
     }
     // SAFETY: `Length` bytes of UTF-16 at `Buffer`, valid during the callback.
     let units = unsafe { core::slice::from_raw_parts(buffer, bytes / 2) };
-    if !is_vendor_collection(units) {
+    if !bth::is_vendor_collection_link(units) {
         return STATUS_SUCCESS;
     }
     // SAFETY: the registration's context is our device, alive until `stop` unregisters.
