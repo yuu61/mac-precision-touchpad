@@ -16,7 +16,7 @@ use crate::spi::input::{
 /// `WDF_TIMER_CONFIG.Period` of one-shot timers: 0.
 pub const RECOVERY_TIMER_PERIOD: u32 = 0;
 /// Completion status for every request `D0Exit` drains from `HidQueue` (Information 0).
-pub const D0_EXIT_DRAIN_STATUS: NtStatus = STATUS_CANCELLED;
+pub(crate) const D0_EXIT_DRAIN_STATUS: NtStatus = STATUS_CANCELLED;
 
 /// The reporting clock and the PTP flags of one SPI trackpad.
 #[derive(Debug)]

@@ -23,7 +23,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | ID | Decision | What the Rust code does |
 |---|---|---|
 | KM-B1 | FIXED (PR #7) | `ptp_hid::scan_time::ScanClock` reports the time since the first report of the session in 100 µs units: the first report is 0 and the 16-bit value wraps every 6.5536 s. D0Entry caches the QPC frequency (`UsbHardware::query_performance_frequency`) and starts a new session (`lifecycle::d0_entry`). The reader passes the return value of `KeQueryPerformanceCounter(NULL)`, the counter, not the out-parameter (`wdf_support::time::query_performance_counter`). |
-| KM-B2 | FIXED (PR #7) | GET_FEATURE 0x08 writes all 257 bytes, the report ID and the 256-byte certification blob (`ptp_hid::feature::write_hqa_report`). Information stays 0 (KM-B13). |
+| KM-B2 | FIXED (PR #7) | GET_FEATURE 0x08 writes all 257 bytes, the report ID and the 256-byte certification blob (`amtptp_core::hid::feature::get_feature_report`). Information stays 0 (KM-B13). |
 | KM-B3 | PRESERVED (P1) wire, FIXED (P2) buffer | Both setup packets keep `wLength = 4` (`wellspring::WELLSPRING_DATA_LEN`). The SET_REPORT data stage is `[buf0, mode, buf2, buf3]`. The buffer is a full 4 bytes, zeroed by `set_wellspring_mode`, so there is no pool overrun on the read and no over-read on the write. Bytes the device does not return are `00`. |
 | KM-B4 | FIXED (P2) | The port does not allocate a buffer per transfer: one 4-byte buffer lives under the mode-switch lock (`DeviceContext::mode_switch_lock`). No allocation can fail, and there is no `WdfObjectDelete(NULL)`. |
 | KM-B5 | PRESERVED (P3) | The GET_REPORT byte count is not checked. |

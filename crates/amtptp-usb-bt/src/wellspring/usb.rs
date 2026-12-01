@@ -7,13 +7,13 @@ use crate::wellspring::config::TrackpadType;
 /// Length of the USB data stage used by the drivers.
 pub const MODE_SWITCH_TRANSFER_LEN: usize = 4;
 /// HID class `GET_REPORT` request.
-pub const GET_REPORT: u8 = 1;
+pub(crate) const GET_REPORT: u8 = 1;
 /// HID class `SET_REPORT` request.
-pub const SET_REPORT: u8 = 9;
+pub(crate) const SET_REPORT: u8 = 9;
 /// Device-to-host HID class request for an interface.
-pub const BM_REQUEST_D2H_CLASS_INTERFACE: u8 = 0xA1;
+pub(crate) const BM_REQUEST_D2H_CLASS_INTERFACE: u8 = 0xA1;
 /// Host-to-device HID class request for an interface.
-pub const BM_REQUEST_H2D_CLASS_INTERFACE: u8 = 0x21;
+pub(crate) const BM_REQUEST_H2D_CLASS_INTERFACE: u8 = 0x21;
 
 /// An 8-byte USB setup packet (`WDF_USB_CONTROL_SETUP_PACKET.Generic.Bytes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub struct UsbMsg {
 impl UsbMsg {
     /// Class control request parameters for this packet format.
     #[must_use]
-    pub const fn for_type(format: TrackpadType) -> Self {
+    pub(crate) const fn for_type(format: TrackpadType) -> Self {
         match format {
             TrackpadType::Type2 | TrackpadType::Type3 => Self {
                 value: 0x300,
@@ -88,13 +88,13 @@ impl UsbMsg {
 
     /// Builds the `GET_REPORT` setup packet for this format.
     #[must_use]
-    pub const fn read_setup(self) -> UsbSetupPacket {
+    pub(crate) const fn read_setup(self) -> UsbSetupPacket {
         self.setup(BM_REQUEST_D2H_CLASS_INTERFACE, GET_REPORT)
     }
 
     /// Builds the `SET_REPORT` setup packet for this format.
     #[must_use]
-    pub const fn write_setup(self) -> UsbSetupPacket {
+    pub(crate) const fn write_setup(self) -> UsbSetupPacket {
         self.setup(BM_REQUEST_H2D_CLASS_INTERFACE, SET_REPORT)
     }
 
@@ -109,7 +109,7 @@ impl UsbMsg {
     }
 
     /// Replaces the mode byte and preserves the other bytes returned by `GET_REPORT`.
-    pub fn apply_mode(self, data: &mut [u8; MODE_SWITCH_TRANSFER_LEN], enabled: bool) {
+    pub(crate) fn apply_mode(self, data: &mut [u8; MODE_SWITCH_TRANSFER_LEN], enabled: bool) {
         if let Some(byte) = data.get_mut(self.mode_offset) {
             *byte = if enabled { self.mode_on } else { self.mode_off };
         }

@@ -33,7 +33,7 @@ pub const SET_STATE_IOCTL: u32 = IOCTL_HID_SET_FEATURE;
 pub const SET_STATE_PACKET_LEN: usize = 255;
 /// `HID_REPORTID_MOUSE` (2): Apple's feature report ID, used as `reportId` and as report byte 0
 /// (`SPI_SET_FEATURE.BusLocation`).
-pub const SET_STATE_REPORT_ID: u8 = REPORTID_STANDARDMOUSE;
+pub(crate) const SET_STATE_REPORT_ID: u8 = REPORTID_STANDARDMOUSE;
 
 /// IOCTL of the lower read: `IOCTL_HID_READ_REPORT` (0x000B000B).
 pub const LOWER_READ_IOCTL: u32 = IOCTL_HID_READ_REPORT;

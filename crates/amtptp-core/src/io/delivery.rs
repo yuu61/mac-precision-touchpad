@@ -7,7 +7,7 @@ use super::read_tracker::MAX_IN_FLIGHT_READS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnqueueOutcome<T> {
     /// No thread was draining; the caller becomes the active drainer, completes this item outside
-    /// the spinlock, and then loops calling [`CompletionQueue::next_to_complete`].
+    /// the spinlock, and then loops calling `CompletionQueue::next_to_complete`.
     StartDrain(T),
     /// Another thread is already draining and will complete this item in FIFO order.
     Queued,
@@ -33,7 +33,7 @@ impl<T, const N: usize> Default for CompletionQueue<T, N> {
 impl<T, const N: usize> CompletionQueue<T, N> {
     /// Creates an idle queue with no pending items.
     #[must_use]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             buf: [const { None }; N],
             head: 0,
@@ -67,7 +67,7 @@ impl<T, const N: usize> CompletionQueue<T, N> {
     /// An empty slot (unreachable: `enqueue` fills every slot it counts) is skipped. Returning `None`
     /// for it would end the drain while `draining` stays set, and every later completion would then
     /// be queued behind a drainer that no longer runs.
-    pub fn next_to_complete(&mut self) -> Option<T> {
+    pub(crate) fn next_to_complete(&mut self) -> Option<T> {
         // `len > 0` implies `N > 0` (`enqueue` never queues into an empty ring).
         while self.len > 0 {
             let item = self.buf.get_mut(self.head).and_then(Option::take);

@@ -12,9 +12,9 @@
 //!   [`SPI_CONTACT_ID_MAX_OFFSETS`];
 //! - all five finger collections end with [`GLOBAL_RESET`] (retiring the legacy `_2` no-reset macro on
 //!   fingers 3 and 5);
-//! - [`TOUCHPAD_TLC_TAIL`] emits [`GLOBAL_RESET`] immediately after Scan Time so `Seconds / -4 / 65535`
+//! - `TOUCHPAD_TLC_TAIL` emits [`GLOBAL_RESET`] immediately after Scan Time so `Seconds / -4 / 65535`
 //!   do not leak into subsequent fields and collections;
-//! - [`WINDOWS_CONFIGURATION_TLC`] declares [`PTP_COLLECTION_WINDOWS`] (`0x03`) instead of `16` as the
+//! - `WINDOWS_CONFIGURATION_TLC` declares [`PTP_COLLECTION_WINDOWS`] (`0x03`) instead of `16` as the
 //!   logical maximum of Input Mode (`0x52`).
 //!
 //! | Driver | Builder | Length |
@@ -38,7 +38,7 @@ use crate::hid::item::{
     USAGE_PAGE, USAGE_PAGE_1,
 };
 
-pub use crate::hid::bytes::concat;
+pub(crate) use crate::hid::bytes::concat;
 
 /// The four per-family 16-bit values in each finger collection. They are encoded little-endian in the
 /// order X logical max, X physical max, Y physical max, Y logical max, which is the order they appear in
@@ -70,7 +70,7 @@ pub enum TlcUsage {
 impl TlcUsage {
     /// The usage byte (0x05 or 0x04).
     #[must_use]
-    pub const fn usage(self) -> u8 {
+    pub(crate) const fn usage(self) -> u8 {
         self as u8
     }
 }
@@ -82,38 +82,38 @@ pub const FINGER_HEAD_U32_ID_LEN: usize = 33;
 /// bits.
 pub const FINGER_HEAD_SPI_LEN: usize = 30;
 /// Length of the X/Y item block shared by both contact shapes ([`axis_items`]).
-pub const AXIS_ITEMS_LEN: usize = 30;
+pub(crate) const AXIS_ITEMS_LEN: usize = 30;
 /// Length of the `45 00 55 00 65 00` reset at the end of a `*_FINGER_COLLECTION_1`.
-pub const GLOBAL_RESET_LEN: usize = 6;
+pub(crate) const GLOBAL_RESET_LEN: usize = 6;
 
-/// Length of [`finger_collection_u32_id`] (9-byte contact with [`GLOBAL_RESET`]).
+/// Length of `finger_collection_u32_id` (9-byte contact with [`GLOBAL_RESET`]).
 pub const FINGER_COLLECTION_U32_ID_LEN: usize =
     FINGER_HEAD_U32_ID_LEN + AXIS_ITEMS_LEN + GLOBAL_RESET_LEN + 1;
-/// Length of [`finger_collection_spi`] (SPI 5-byte contact with [`GLOBAL_RESET`]).
+/// Length of `finger_collection_spi` (SPI 5-byte contact with [`GLOBAL_RESET`]).
 pub const FINGER_COLLECTION_SPI_LEN: usize =
     FINGER_HEAD_SPI_LEN + AXIS_ITEMS_LEN + GLOBAL_RESET_LEN + 1;
 
-/// Length of [`touchpad_tlc_header`].
+/// Length of `touchpad_tlc_header`.
 pub const TOUCHPAD_TLC_HEADER_LEN: usize = 10;
-/// Length of [`FINGER_SEPARATOR`].
+/// Length of `FINGER_SEPARATOR`.
 pub const FINGER_SEPARATOR_LEN: usize = 4;
 /// Length of [`TOUCHPAD_TLC_TAIL`].
-pub const TOUCHPAD_TLC_TAIL_LEN: usize = 88;
+pub(crate) const TOUCHPAD_TLC_TAIL_LEN: usize = 88;
 
 /// Length of [`touchpad_tlc_u32_id`]: header, five reset-terminated finger collections with 4 separators,
 /// and the tail.
-pub const TOUCHPAD_TLC_U32_ID_LEN: usize = TOUCHPAD_TLC_HEADER_LEN
+pub(crate) const TOUCHPAD_TLC_U32_ID_LEN: usize = TOUCHPAD_TLC_HEADER_LEN
     + 5 * FINGER_COLLECTION_U32_ID_LEN
     + 4 * FINGER_SEPARATOR_LEN
     + TOUCHPAD_TLC_TAIL_LEN;
 /// Length of [`touchpad_tlc_spi`].
-pub const TOUCHPAD_TLC_SPI_LEN: usize = TOUCHPAD_TLC_HEADER_LEN
+pub(crate) const TOUCHPAD_TLC_SPI_LEN: usize = TOUCHPAD_TLC_HEADER_LEN
     + 5 * FINGER_COLLECTION_SPI_LEN
     + 4 * FINGER_SEPARATOR_LEN
     + TOUCHPAD_TLC_TAIL_LEN;
 
 /// Length of [`WINDOWS_CONFIGURATION_TLC`].
-pub const WINDOWS_CONFIGURATION_TLC_LEN: usize = 47;
+pub(crate) const WINDOWS_CONFIGURATION_TLC_LEN: usize = 47;
 
 /// Length of [`report_descriptor_u32_id`] (`UsbKm`, `HidFilter`).
 pub const REPORT_DESCRIPTOR_U32_ID_LEN: usize =
@@ -132,7 +132,7 @@ const _: () = assert!(REPORT_DESCRIPTOR_SPI_LEN == 496);
 /// Identifier: Confidence:1, Tip Switch:1, 6 constant bits, Contact ID:32 with logical maximum
 /// 0xFFFFFFFF.
 #[rustfmt::skip]
-pub const FINGER_HEAD_U32_ID: [u8; FINGER_HEAD_U32_ID_LEN] = [
+pub(crate) const FINGER_HEAD_U32_ID: [u8; FINGER_HEAD_U32_ID_LEN] = [
     BEGIN_COLLECTION, 0x02, // Begin Collection: Logical
     LOGICAL_MAXIMUM, 0x01, // Logical Maximum: 1
     USAGE, 0x47, // Usage: Confidence
@@ -155,10 +155,10 @@ pub const FINGER_HEAD_U32_ID: [u8; FINGER_HEAD_U32_ID_LEN] = [
 pub const SPI_CONTACT_ID_LOGICAL_MAX: u8 = PTP_MAX_CONTACT_POINTS - 1;
 
 /// Offset of the Contact Identifier's logical-maximum value in [`FINGER_HEAD_SPI`].
-pub const FINGER_HEAD_SPI_CONTACT_ID_MAX_OFFSET: usize = 19;
+pub(crate) const FINGER_HEAD_SPI_CONTACT_ID_MAX_OFFSET: usize = 19;
 
 /// Offsets of the Contact Identifier's logical-maximum value in an SPI report descriptor, one per finger
-/// collection (all five finger collections end with [`GLOBAL_RESET`]; see [`touchpad_tlc_spi`]).
+/// collection (all five finger collections end with [`GLOBAL_RESET`]; see `touchpad_tlc_spi`).
 pub const SPI_CONTACT_ID_MAX_OFFSETS: [usize; 5] = {
     let step = FINGER_COLLECTION_SPI_LEN + FINGER_SEPARATOR_LEN;
     let first = TOUCHPAD_TLC_HEADER_LEN + FINGER_HEAD_SPI_CONTACT_ID_MAX_OFFSET;
@@ -174,7 +174,7 @@ pub const SPI_CONTACT_ID_MAX_OFFSETS: [usize; 5] = {
 /// Head of an SPI 5-byte-contact finger collection, from `BEGIN_COLLECTION` to the padding: Confidence:1,
 /// Tip Switch:1, Contact ID:3 with logical maximum [`SPI_CONTACT_ID_LOGICAL_MAX`], and 3 constant bits.
 #[rustfmt::skip]
-pub const FINGER_HEAD_SPI: [u8; FINGER_HEAD_SPI_LEN] = [
+pub(crate) const FINGER_HEAD_SPI: [u8; FINGER_HEAD_SPI_LEN] = [
     BEGIN_COLLECTION, 0x02, // Begin Collection: Logical
     LOGICAL_MAXIMUM, 0x01, // Logical Maximum: 1
     USAGE, 0x47, // Usage: Confidence
@@ -211,7 +211,7 @@ pub const GLOBAL_RESET: [u8; GLOBAL_RESET_LEN] = [
 /// logical), 14 (X physical), 21 (Y physical) and 24 (Y logical).
 #[rustfmt::skip]
 #[must_use]
-pub const fn axis_items(axes: Axes) -> [u8; AXIS_ITEMS_LEN] {
+pub(crate) const fn axis_items(axes: Axes) -> [u8; AXIS_ITEMS_LEN] {
     let [xl0, xl1] = axes.x_logical_max.to_le_bytes();
     let [xp0, xp1] = axes.x_physical_max.to_le_bytes();
     let [yp0, yp1] = axes.y_physical_max.to_le_bytes();
@@ -256,13 +256,13 @@ const fn finger_collection<const H: usize, const R: usize, const N: usize>(
 
 /// Finger collection with a 9-byte contact (70 bytes), ending with [`GLOBAL_RESET`].
 #[must_use]
-pub const fn finger_collection_u32_id(axes: Axes) -> [u8; FINGER_COLLECTION_U32_ID_LEN] {
+pub(crate) const fn finger_collection_u32_id(axes: Axes) -> [u8; FINGER_COLLECTION_U32_ID_LEN] {
     finger_collection(&FINGER_HEAD_U32_ID, axes, &GLOBAL_RESET)
 }
 
 /// Finger collection with an SPI 5-byte contact (67 bytes), ending with [`GLOBAL_RESET`].
 #[must_use]
-pub const fn finger_collection_spi(axes: Axes) -> [u8; FINGER_COLLECTION_SPI_LEN] {
+pub(crate) const fn finger_collection_spi(axes: Axes) -> [u8; FINGER_COLLECTION_SPI_LEN] {
     finger_collection(&FINGER_HEAD_SPI, axes, &GLOBAL_RESET)
 }
 
@@ -270,7 +270,7 @@ pub const fn finger_collection_spi(axes: Axes) -> [u8; FINGER_COLLECTION_SPI_LEN
 /// collection, Report ID 0x05 and Usage Finger for the first finger collection.
 #[rustfmt::skip]
 #[must_use]
-pub const fn touchpad_tlc_header(usage: TlcUsage) -> [u8; TOUCHPAD_TLC_HEADER_LEN] {
+pub(crate) const fn touchpad_tlc_header(usage: TlcUsage) -> [u8; TOUCHPAD_TLC_HEADER_LEN] {
     [
         USAGE_PAGE, 0x0d, // Usage Page: Digitizer
         USAGE, usage.usage(), // Usage: Touch Pad (0x05) / Touch Screen (0x04)
@@ -282,7 +282,7 @@ pub const fn touchpad_tlc_header(usage: TlcUsage) -> [u8; TOUCHPAD_TLC_HEADER_LE
 
 /// The 4 bytes before each finger collection after the first: `Usage Page: Digitizer, Usage: Finger`.
 #[rustfmt::skip]
-pub const FINGER_SEPARATOR: [u8; FINGER_SEPARATOR_LEN] = [
+pub(crate) const FINGER_SEPARATOR: [u8; FINGER_SEPARATOR_LEN] = [
     USAGE_PAGE, 0x0d, // Usage Page: Digitizer
     USAGE, 0x22, // Usage: Finger
 ];
@@ -293,7 +293,7 @@ pub const FINGER_SEPARATOR: [u8; FINGER_SEPARATOR_LEN] = [
 /// logical max 0x7F), Button 1 plus 7 padding bits, feature report 0x07 (Maximum Contacts, Pad Type),
 /// vendor feature report 0x08 (256-byte HQA blob), and `END_COLLECTION`.
 #[rustfmt::skip]
-pub const TOUCHPAD_TLC_TAIL: [u8; TOUCHPAD_TLC_TAIL_LEN] = [
+pub(crate) const TOUCHPAD_TLC_TAIL: [u8; TOUCHPAD_TLC_TAIL_LEN] = [
     USAGE_PAGE, 0x0d, // Usage Page: Digitizer
     UNIT_EXPONENT, 0x0c, // Unit exponent: -4
     UNIT_2, 0x01, 0x10, // Time: Second
@@ -363,7 +363,10 @@ const fn touchpad_tlc<const F: usize, const N: usize>(usage: TlcUsage, fc: &[u8;
 /// `AAPL_WELLSPRING_T2_PTP_TLC` or `AAPL_MAGIC_TRACKPAD2_PTP_TLC`. Inside each finger collection the axis
 /// value bytes are at offsets 36, 47, 54 and 57.
 #[must_use]
-pub const fn touchpad_tlc_u32_id(usage: TlcUsage, axes: Axes) -> [u8; TOUCHPAD_TLC_U32_ID_LEN] {
+pub(crate) const fn touchpad_tlc_u32_id(
+    usage: TlcUsage,
+    axes: Axes,
+) -> [u8; TOUCHPAD_TLC_U32_ID_LEN] {
     touchpad_tlc(usage, &finger_collection_u32_id(axes))
 }
 
@@ -371,7 +374,7 @@ pub const fn touchpad_tlc_u32_id(usage: TlcUsage, axes: Axes) -> [u8; TOUCHPAD_T
 /// [`TlcUsage::TouchPad`]) or `AAPL_SPI_SERIES1_TOUCHSCREEN_TLC` (with [`TlcUsage::TouchScreen`]). Inside
 /// each finger collection the axis value bytes are at offsets 33, 44, 51 and 54.
 #[must_use]
-pub const fn touchpad_tlc_spi(usage: TlcUsage, axes: Axes) -> [u8; TOUCHPAD_TLC_SPI_LEN] {
+pub(crate) const fn touchpad_tlc_spi(usage: TlcUsage, axes: Axes) -> [u8; TOUCHPAD_TLC_SPI_LEN] {
     touchpad_tlc(usage, &finger_collection_spi(axes))
 }
 
@@ -379,7 +382,7 @@ pub const fn touchpad_tlc_spi(usage: TlcUsage, axes: Axes) -> [u8; TOUCHPAD_TLC_
 /// Configuration TLC with feature report 0x04 (Input Mode; logical max [`PTP_COLLECTION_WINDOWS`] = 3)
 /// and feature report 0x06 (two 1-bit switches, Surface 0x57 then Button 0x58, plus 6 padding bits).
 #[rustfmt::skip]
-pub const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] = [
+pub(crate) const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] = [
     USAGE_PAGE, 0x0d, // Usage Page: Digitizer
     USAGE, 0x0e, // Usage: Configuration
     BEGIN_COLLECTION, 0x01, // Begin Collection: Application
@@ -407,7 +410,7 @@ pub const WINDOWS_CONFIGURATION_TLC: [u8; WINDOWS_CONFIGURATION_TLC_LEN] = [
     END_COLLECTION, // End Collection
 ];
 
-/// Touchpad TLC (9-byte contacts, Touch Pad usage) followed by [`WINDOWS_CONFIGURATION_TLC`]: 511 bytes.
+/// Touchpad TLC (9-byte contacts, Touch Pad usage) followed by `WINDOWS_CONFIGURATION_TLC`: 511 bytes.
 ///
 /// `UsbKm` and `HidFilter` use it.
 #[must_use]
@@ -418,7 +421,7 @@ pub const fn report_descriptor_u32_id(axes: Axes) -> [u8; REPORT_DESCRIPTOR_U32_
     )
 }
 
-/// Touchpad TLC (SPI 5-byte contacts, with the given usage), [`WINDOWS_CONFIGURATION_TLC`] (496 bytes).
+/// Touchpad TLC (SPI 5-byte contacts, with the given usage), `WINDOWS_CONFIGURATION_TLC` (496 bytes).
 ///
 /// `SpiKm` `AmtPtpSpiFamily{1,2,3a,3b}ReportDescriptor` (with [`TlcUsage::TouchPad`]) and
 /// `...TouchscreenReportDescriptor` (with [`TlcUsage::TouchScreen`]) use it.

@@ -19,9 +19,9 @@
 //! Everything here is pure; the drivers only move bytes.
 
 /// Report ID of the multitouch input report (Bluetooth).
-pub const MULTITOUCH_REPORT_ID: u8 = 0x31;
+pub(crate) const MULTITOUCH_REPORT_ID: u8 = 0x31;
 /// Report ID of the mode-switch feature report (Bluetooth): `F1 02 01`.
-pub const MODE_SWITCH_REPORT_ID: u8 = 0xF1;
+pub(crate) const MODE_SWITCH_REPORT_ID: u8 = 0xF1;
 
 mod channels;
 mod link;

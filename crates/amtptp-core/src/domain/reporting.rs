@@ -60,7 +60,7 @@ impl Default for ReportingState {
 impl ReportingState {
     /// The power-on settings: PTP mode and [`Reporting::POWER_ON`].
     #[must_use]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self::with(true, Reporting::POWER_ON)
     }
 

@@ -63,7 +63,7 @@ pub enum Packet {
 }
 
 /// Forgets the tracked contacts, under the pipeline lock.
-pub fn reset_contacts<Io: ReaderIo>(io: &mut Io) {
+pub(crate) fn reset_contacts<Io: ReaderIo>(io: &mut Io) {
     io.with_delivery(|_, delivery| delivery.contacts.reset());
 }
 
@@ -83,10 +83,10 @@ fn queue_mode_recovery<Io: ReaderIo>(io: &mut Io, state: &DeviceState) -> Recove
 ///
 /// 1. A packet in another format while raw mode is requested queues the mode recovery, once at a
 ///    time, and fails the device once the recoveries are spent.
-/// 2. While the host gets no frames ([`crate::usb::mode::ModeState::delivers_frames`]), and for a
+/// 2. While the host gets no frames (`crate::usb::mode::ModeState::delivers_frames`), and for a
 ///    packet that is not a frame, nothing is delivered.
 /// 3. Otherwise the reader failures and the recovery budget are reset, a mode that was unknown is
-///    raw ([`DeviceState::note_raw_frame`]), and under the pipeline lock
+///    raw (`DeviceState::note_raw_frame`), and under the pipeline lock
 ///    the mode is checked again; only then is the oldest parked `READ_REPORT` taken and given the
 ///    report ([`deliver_to_parked_read`]). A mode switch that got in between drops the frame and
 ///    leaves the read parked.

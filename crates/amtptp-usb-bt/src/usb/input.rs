@@ -74,7 +74,7 @@ fn parse_frame<F: FnOnce() -> u16>(
 
 /// Whether `packet` is a valid multitouch frame for the device's current format.
 #[must_use]
-pub fn is_valid_packet(state: &DeviceState, packet: &[u8]) -> bool {
+pub(crate) fn is_valid_packet(state: &DeviceState, packet: &[u8]) -> bool {
     usb_frame_contacts(state.config().profile.tp_type, packet).is_some()
 }
 
@@ -87,7 +87,7 @@ pub fn needs_mode_recovery(state: &DeviceState, packet: &[u8]) -> bool {
 
 /// The report of `packet` with the device's selected config, reporting switches and reporting clock
 /// (`scan_time` samples it), or `None` if the packet is not a frame of the device's format.
-pub fn frame_report<F: FnOnce() -> u16>(
+pub(crate) fn frame_report<F: FnOnce() -> u16>(
     state: &DeviceState,
     contacts: &mut ContactTracker,
     packet: &[u8],
@@ -104,7 +104,7 @@ pub fn frame_report<F: FnOnce() -> u16>(
 
 /// Parses a packet using the device's selected config, mode gate, reporting switches, reporting clock and
 /// [`ContactTracker`]. When the host gets no frames (`SET_FEATURE` 0x04 mouse mode, after `D0Exit`;
-/// [`crate::usb::mode::ModeState::delivers_frames`]), `contacts` is reset and the packet is discarded
+/// `crate::usb::mode::ModeState::delivers_frames`), `contacts` is reset and the packet is discarded
 /// without dequeuing a pending `READ_REPORT`.
 pub fn process_packet(
     state: &DeviceState,

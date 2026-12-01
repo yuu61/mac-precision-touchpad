@@ -50,7 +50,7 @@ The port reads the trackpad as an ordinary HID client instead:
 
 | ID | Decision | What the Rust code does |
 |---|---|---|
-| HF-B1 | FIXED (PR #7) | GET_FEATURE 0x08 writes all 257 bytes, the report ID and the 256-byte certification blob (`ptp_hid::feature::write_hqa_report`). C wrote only `08 FC` (comma-operator bug). Information stays unset (HF-B21). |
+| HF-B1 | FIXED (PR #7) | GET_FEATURE 0x08 writes all 257 bytes, the report ID and the 256-byte certification blob (`amtptp_core::hid::feature::get_feature_report`). C wrote only `08 FC` (comma-operator bug). Information stays unset (HF-B21). |
 | HF-B2 | FIXED (Step 2) | The MT2 decoder sign-extends Y before inversion. X bits do not affect Y. |
 | HF-B3 | PRESERVED (P1) | Confidence = `(TouchMinor << 1) < 345` (TouchMinor tested twice), i.e. byte 5 <= 172. |
 | HF-B4 | FIXED (P2 / Step 2) | The 50-byte report is built zero-initialised (`PtpReport::EMPTY`). `ContactTracker` tracks MT2 hardware contact IDs (`0..=15`), deduplicates within a frame, latches `Confidence = 0` palms, and synthesises 1-frame `TipSwitch = 0` liftoff reports. The clean report descriptor is `511` bytes (`GLOBAL_RESET` after all five fingers and `Scan Time`, `Input Mode` logical maximum `3`). |

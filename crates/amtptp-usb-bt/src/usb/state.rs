@@ -6,7 +6,7 @@
 //! byte and aligned-qword accesses are what the C compiler emits anyway). The fields of the C context use
 //! `Relaxed` ordering. The mode word ([`ModeState`], not in C) and the mode-recovery claim use
 //! acquire/release, and every change of the mode word is a compare-and-swap, because the reader
-//! completion changes it too ([`DeviceState::note_raw_frame`]).
+//! completion changes it too (`DeviceState::note_raw_frame`).
 //!
 //! WDF handles (`UsbDevice`, `UsbInterface`, `InterruptPipe`, `InputQueue`) stay in the driver's own
 //! context. This struct records only whether the USB target exists and *which* pipe index is the interrupt
@@ -14,14 +14,14 @@
 //!
 //! | C field | here |
 //! |---|---|
-//! | `UsbDevice != NULL` | [`DeviceState::usb_device_created`] |
+//! | `UsbDevice != NULL` | `DeviceState::usb_device_created` |
 //! | `DeviceDescriptor` (`idVendor`, `idProduct`, `bcdDevice`) | [`DeviceState::usb_device_ids`] |
-//! | `UsbDeviceTraits` | [`DeviceState::usb_device_traits`] (dead in C: stored, never read) |
+//! | `UsbDeviceTraits` | `DeviceState::usb_device_traits` (dead in C: stored, never read) |
 //! | `DeviceInfo` | [`DeviceState::config_index`] / [`DeviceState::config`] |
 //! | `InterruptPipe` | [`DeviceState::interrupt_pipe`] (pipe index) |
 //! | `IsWellspringModeOn` | [`DeviceState::wellspring_mode_on`], part of [`DeviceState::mode`] |
 //! | `PtpReportTouch`, `PtpReportButton` | [`DeviceState::reporting`] (TRUE unless `SET_FEATURE` 0x06 turns them off) |
-//! | Reporting clock | [`DeviceState::qpc_frequency`] plus the reporting-session origin |
+//! | Reporting clock | `DeviceState::qpc_frequency` plus the reporting-session origin |
 //! | `PtpInputOn` | dropped: never read or written |
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
@@ -124,7 +124,8 @@ impl DeviceState {
     /// A state with the given field values (tests, or restoring a snapshot). The driver starts from
     /// [`DeviceState::new`] followed by [`DeviceState::on_device_create`].
     #[must_use]
-    pub fn from_snapshot(s: DeviceStateSnapshot) -> Self {
+    #[cfg(test)]
+    pub(crate) fn from_snapshot(s: DeviceStateSnapshot) -> Self {
         let state = Self::new();
         state.restore(s);
         state
@@ -194,7 +195,7 @@ impl DeviceState {
     }
 
     /// Whether `WdfUsbTargetDeviceCreate` has succeeded (`UsbDevice != NULL`).
-    pub fn usb_device_created(&self) -> bool {
+    pub(crate) fn usb_device_created(&self) -> bool {
         self.usb_device_created.load(RELAXED)
     }
 
@@ -220,7 +221,7 @@ impl DeviceState {
 
     /// `UsbDeviceTraits` (`WDF_USB_DEVICE_TRAIT_*`, 0 if `WdfUsbTargetDeviceRetrieveInformation` failed).
     /// The C driver stores it and never reads it; it is kept for tracing.
-    pub fn usb_device_traits(&self) -> u32 {
+    pub(crate) fn usb_device_traits(&self) -> u32 {
         self.usb_device_traits.load(RELAXED)
     }
 
@@ -288,7 +289,7 @@ impl DeviceState {
     /// The reader saw a valid frame: a trackpad in an unknown mode is in raw mode, and the switch to
     /// raw frames is no longer owed (no mode-retry timer runs a recovery for it). Any IRQL, without
     /// the mode lock.
-    pub fn note_raw_frame(&self) {
+    pub(crate) fn note_raw_frame(&self) {
         self.swap_mode(|mode| {
             (mode.applied == AppliedMode::Unknown).then_some(ModeState {
                 applied: AppliedMode::Raw,
@@ -327,7 +328,7 @@ impl DeviceState {
 
     /// Claims a mode recovery ([`RecoveryClaim`]). Each claim spends one of
     /// [`MAX_MODE_RECOVERIES`]; a valid frame and `D0Entry` give the budget back.
-    pub fn claim_mode_recovery(&self) -> RecoveryClaim {
+    pub(crate) fn claim_mode_recovery(&self) -> RecoveryClaim {
         if self.mode_recovery_pending.swap(true, Ordering::AcqRel) {
             return RecoveryClaim::Pending;
         }
@@ -344,12 +345,12 @@ impl DeviceState {
     }
 
     /// The mode-recovery work item is done: the next packet in another format may queue it again.
-    pub fn end_mode_recovery(&self) {
+    pub(crate) fn end_mode_recovery(&self) {
         self.mode_recovery_pending.store(false, Ordering::Release);
     }
 
     /// A valid frame arrived: the mode-recovery budget is full again.
-    pub fn reset_mode_recoveries(&self) {
+    pub(crate) fn reset_mode_recoveries(&self) {
         self.mode_recoveries.store(0, Ordering::Release);
     }
 
@@ -365,7 +366,7 @@ impl DeviceState {
     }
 
     /// Resets the consecutive continuous-reader failure counter (`D0Entry` and valid packets).
-    pub fn reset_reader_failures(&self) {
+    pub(crate) fn reset_reader_failures(&self) {
         self.reader_failures.reset();
     }
 
@@ -375,7 +376,7 @@ impl DeviceState {
     }
 
     /// Increments and returns the consecutive continuous-reader failure count (saturating).
-    pub fn note_reader_failure(&self) -> u32 {
+    pub(crate) fn note_reader_failure(&self) -> u32 {
         self.reader_failures.note_failure()
     }
 
@@ -390,7 +391,7 @@ impl DeviceState {
     }
 
     /// Cached QPC frequency in ticks per second.
-    pub fn qpc_frequency(&self) -> i64 {
+    pub(crate) fn qpc_frequency(&self) -> i64 {
         self.scan_clock.frequency()
     }
 

@@ -74,7 +74,7 @@ pub trait UpperRequests: UpperReads {
 ///   device's static identity, from the first request on (C answered the descriptors only after
 ///   `SelfManagedIoInit` had read the product ID);
 /// - `GET_STRING`: answered from the data source's strings (C forwarded it to the PDO);
-/// - `READ_REPORT`: [`read_report`];
+/// - `READ_REPORT`: `read_report`;
 /// - `GET_FEATURE`, `SET_FEATURE`: handled in software, `Information` untouched (HF-B21);
 /// - every other code: `STATUS_NOT_SUPPORTED`, never passed down.
 pub fn dispatch_internal_ioctl<Io: FilterIo + UpperRequests>(

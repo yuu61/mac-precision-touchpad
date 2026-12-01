@@ -44,7 +44,7 @@
 //! - **`EvtIoInternalDeviceControl`** (default queue): `match` [`hid::route_internal_ioctl`]:
 //!   - descriptor / report descriptor: `WdfRequestRetrieveOutputMemory` → `WDFMEMORY` wrapper implementing
 //!     [`output::OutputMemory`] with `WdfMemoryCopyFromBuffer` (or `Err(status)`) →
-//!     [`hid::get_hid_descriptor_to`] / [`hid::get_report_descriptor_to`];
+//!     [`hid::get_hid_descriptor_to`] / `hid::get_report_descriptor_to`;
 //!   - attributes: `WdfRequestRetrieveOutputBuffer(.., 32, ..)` → [`hid::get_device_attributes`] with
 //!     [`state::DeviceState::usb_device_ids`];
 //!   - strings: query the USB descriptor in the requested language and include the NUL terminator;

@@ -7,15 +7,12 @@ mod contact_tracker;
 mod input;
 mod reporting;
 
-pub use contact_tracker::{
-    ContactMatching, ContactTracker, DEFAULT_MAX_DISTANCE_SQ, DEFAULT_MAX_JUMP_UNITS,
-    TrackedContacts,
-};
+pub use contact_tracker::{ContactMatching, ContactTracker, TrackedContacts};
 pub use input::{InputFrame, Reporting, report_input};
 pub use reporting::{FeatureChange, ReportingState};
 
 /// Maximum number of contacts reported in one frame, including liftoffs.
-pub const MAX_CONTACTS: usize = 5;
+pub(crate) const MAX_CONTACTS: usize = 5;
 
 /// A contact in the trackpad's logical coordinate space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

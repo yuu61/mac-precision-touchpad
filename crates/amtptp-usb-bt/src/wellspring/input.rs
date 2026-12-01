@@ -12,13 +12,13 @@ pub const TRACKPAD_FINGER_LEN: usize = 28;
 /// Size of a packed TYPE5 finger record.
 pub const MT2_FINGER_LEN: usize = 9;
 /// Multitouch HID report ID on USB Magic Trackpad 2 (`TRACKPAD2_USB_REPORT_ID`).
-pub const MT2_USB_REPORT_ID: u8 = 0x02;
+pub(crate) const MT2_USB_REPORT_ID: u8 = 0x02;
 /// Upper bound on doubled `touch_major` / `touch_minor` before a Wellspring/T2 contact is flagged
 /// as an unintended palm (`Confidence = 0`). Matches `SpiKm`'s `CONFIDENCE_TOUCH_LIMIT`.
-pub const WELLSPRING_CONFIDENCE_LIMIT: i32 = 2500;
+pub(crate) const WELLSPRING_CONFIDENCE_LIMIT: i32 = 2500;
 
 /// The most finger records a frame is decoded with (`MAX_FINGERS`).
-pub const MAX_RAW_CONTACTS: usize = MAX_FINGERS as usize;
+pub(crate) const MAX_RAW_CONTACTS: usize = MAX_FINGERS as usize;
 const FINGER_ABS_X: usize = 2;
 const FINGER_ABS_Y: usize = 4;
 const FINGER_TOUCH_MAJOR: usize = 16;
@@ -27,7 +27,7 @@ const FINGER_TOUCH_MINOR: usize = 18;
 /// Counts the raw contacts in a frame with a complete header, valid report ID (for `Type5`), and
 /// whole finger records.
 #[must_use]
-pub const fn usb_frame_contacts(format: TrackpadType, packet: &[u8]) -> Option<usize> {
+pub(crate) const fn usb_frame_contacts(format: TrackpadType, packet: &[u8]) -> Option<usize> {
     if matches!(format, TrackpadType::Type5) && !matches!(packet.first(), Some(&MT2_USB_REPORT_ID))
     {
         return None;
@@ -37,7 +37,7 @@ pub const fn usb_frame_contacts(format: TrackpadType, packet: &[u8]) -> Option<u
 
 /// Counts the raw contacts in a frame with a complete header and whole finger records.
 #[must_use]
-pub const fn usb_contact_count(format: TrackpadType, packet_len: usize) -> Option<usize> {
+pub(crate) const fn usb_contact_count(format: TrackpadType, packet_len: usize) -> Option<usize> {
     let Some(payload) = packet_len.checked_sub(format.header() as usize) else {
         return None;
     };
@@ -76,7 +76,7 @@ pub(crate) fn decode_usb_contacts(
 /// Counts the Magic Trackpad 2 finger records after the `header`-byte prefix of a frame of `len`
 /// bytes, if the frame holds the prefix and only whole records.
 #[must_use]
-pub const fn mt2_record_count(header: usize, len: usize) -> Option<usize> {
+pub(crate) const fn mt2_record_count(header: usize, len: usize) -> Option<usize> {
     match len.checked_sub(header) {
         Some(payload) if payload.is_multiple_of(MT2_FINGER_LEN) => Some(payload / MT2_FINGER_LEN),
         _ => None,
@@ -87,7 +87,7 @@ pub const fn mt2_record_count(header: usize, len: usize) -> Option<usize> {
 /// the `header`-byte prefix of `frame` (USB 12 bytes, Bluetooth 4). A record past the end of
 /// `frame` decodes as [`Contact::EMPTY`].
 #[must_use]
-pub fn decode_mt2_contacts(
+pub(crate) fn decode_mt2_contacts(
     frame: &[u8],
     header: usize,
     count: usize,
@@ -115,7 +115,7 @@ pub(crate) fn usb_button_pressed(format: TrackpadType, packet: &[u8]) -> bool {
 ///
 /// The input values are signed little-endian fields. Coordinates are clamped to the device's
 /// `0..=(max - min)` logical span, Y is inverted, and `Confidence` is cleared only when doubled
-/// `touch_major` or `touch_minor` reaches [`WELLSPRING_CONFIDENCE_LIMIT`] (palm rejection).
+/// `touch_major` or `touch_minor` reaches `WELLSPRING_CONFIDENCE_LIMIT` (palm rejection).
 /// Both USB drivers treat a doubled `touch_major` of at least 200 as a tip; `UsbKm` also treats
 /// a doubled `touch_minor` of at least 150 as a tip.
 #[must_use]
@@ -148,7 +148,7 @@ fn raw_i16(bytes: &[u8], offset: usize) -> i32 {
 }
 
 /// Decodes one Magic Trackpad 2 finger record: the signed 13-bit X and Y fields, Y inverted after
-/// sign extension, both offset by the sensor minimums of [`MAGIC_TRACKPAD_2`] and kept inside the
+/// sign extension, both offset by the sensor minimums of `MAGIC_TRACKPAD_2` and kept inside the
 /// HID logical range.
 #[must_use]
 pub const fn mt2_contact(f: &[u8; MT2_FINGER_LEN]) -> Contact {

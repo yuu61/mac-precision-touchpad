@@ -12,8 +12,8 @@
 //! - A buffer that is too short for the bytes the decoder reads gives `None`. What a driver does in that
 //!   case (the C code often reads past the end) is decided by its core crate.
 //!
-//! Encoders that write into a caller's buffer (`write_to`, [`write_hqa_report`]) write only the bytes of
-//! their report and leave every other byte of the buffer untouched.
+//! [`get_feature_report`] writes only the bytes of its report into the caller's buffer and leaves every
+//! other byte of the buffer untouched.
 
 use crate::domain::{FeatureChange, Reporting};
 use crate::hid::BufferTooSmall;
@@ -37,51 +37,29 @@ pub const DEVICE_CAPS_REPORT_LEN: usize = 3;
 
 /// Feature report 0x07 (`PTP_DEVICE_CAPS_FEATURE_REPORT`): `[0x07, MaximumContactPoints, ButtonType]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeviceCapsReport {
+pub(crate) struct DeviceCapsReport {
     /// `MaximumContactPoints` (byte 1), usage Contact Count Maximum (0x55).
-    pub max_contact_points: u8,
+    pub(crate) max_contact_points: u8,
     /// `ButtonType` (byte 2), usage Pad Type (0x59).
-    pub button_type: u8,
+    pub(crate) button_type: u8,
 }
 
 impl DeviceCapsReport {
     /// What all four drivers report: [`PTP_MAX_CONTACT_POINTS`] (5) contacts and
     /// [`PTP_BUTTON_TYPE_CLICK_PAD`] (0).
-    pub const PTP: Self = Self {
+    pub(crate) const PTP: Self = Self {
         max_contact_points: PTP_MAX_CONTACT_POINTS,
         button_type: PTP_BUTTON_TYPE_CLICK_PAD,
     };
 
     /// Encodes the report, ID included.
     #[must_use]
-    pub const fn to_bytes(self) -> [u8; DEVICE_CAPS_REPORT_LEN] {
+    pub(crate) const fn to_bytes(self) -> [u8; DEVICE_CAPS_REPORT_LEN] {
         [
             REPORTID_DEVICE_CAPS,
             self.max_contact_points,
             self.button_type,
         ]
-    }
-
-    /// Decodes bytes 1 and 2. Returns `None` if `buf` is shorter than 3 bytes.
-    #[must_use]
-    pub const fn from_bytes(buf: &[u8]) -> Option<Self> {
-        match buf.first_chunk::<DEVICE_CAPS_REPORT_LEN>() {
-            Some(&[_, max_contact_points, button_type]) => Some(Self {
-                max_contact_points,
-                button_type,
-            }),
-            None => None,
-        }
-    }
-
-    /// Writes the 3 report bytes to the start of `buf`, as the C GET handlers do. Bytes after the third
-    /// are left untouched. Returns [`BufferTooSmall`] (the C drivers: `STATUS_INVALID_BUFFER_SIZE`) and
-    /// writes nothing if `buf` is shorter than 3 bytes.
-    ///
-    /// # Errors
-    /// Returns [`BufferTooSmall`] if the buffer cannot hold the report.
-    pub fn write_to(self, buf: &mut [u8]) -> Result<(), BufferTooSmall> {
-        write_prefix(buf, &self.to_bytes())
     }
 }
 
@@ -93,7 +71,7 @@ pub const DEVICE_CAPS_REPORT: [u8; DEVICE_CAPS_REPORT_LEN] = DeviceCapsReport::P
 // ---------------------------------------------------------------------------------------------------
 
 /// Length of [`HQA_BLOB`].
-pub const HQA_BLOB_LEN: usize = 256;
+pub(crate) const HQA_BLOB_LEN: usize = 256;
 /// `sizeof(PTP_DEVICE_HQA_CERTIFICATION_REPORT)`: report ID plus the 256-byte blob. The GET handlers of all
 /// four drivers reject a shorter report buffer with `STATUS_INVALID_BUFFER_SIZE`.
 pub const HQA_REPORT_LEN: usize = 1 + HQA_BLOB_LEN;
@@ -123,17 +101,6 @@ pub const HQA_BLOB: [u8; HQA_BLOB_LEN] = [
 /// Feature report 0x08: the report ID followed by the 256-byte [`HQA_BLOB`].
 pub const HQA_REPORT: [u8; HQA_REPORT_LEN] = concat(&[REPORTID_PTPHQA], &HQA_BLOB);
 
-/// Writes all 257 bytes of feature report 0x08, leaving any trailing bytes untouched.
-///
-/// The `Information` value is the caller's job (the KMDF drivers leave it 0; the former UMDF `UsbUm` set
-/// 257).
-///
-/// # Errors
-/// Returns [`BufferTooSmall`] if the buffer cannot hold the report.
-pub fn write_hqa_report(buf: &mut [u8]) -> Result<(), BufferTooSmall> {
-    write_prefix(buf, &HQA_REPORT)
-}
-
 // ---------------------------------------------------------------------------------------------------
 // 0x04 input mode
 // ---------------------------------------------------------------------------------------------------
@@ -152,7 +119,7 @@ pub const INPUT_MODE_OFFSET: usize = 1;
 pub const SELECTIVE_REPORT_LEN: usize = 2;
 /// Offset of the switch byte in feature report 0x06 as the descriptor defines it. Every driver reads it
 /// here.
-pub const SELECTIVE_REPORT_BITS_OFFSET: usize = 1;
+pub(crate) const SELECTIVE_REPORT_BITS_OFFSET: usize = 1;
 /// `sizeof(PTP_DEVICE_SELECTIVE_REPORT_MODE_REPORT)` in the C `UsbKm` and `SpiKm`: their struct had an extra
 /// `DeviceMode` byte at offset 1 that is not in the descriptor, so they read the switches from byte 2,
 /// outside the 2-byte report (spec A7.2). The port reads byte 1 everywhere.
@@ -173,13 +140,7 @@ pub const fn switches_from_byte(byte: u8) -> Reporting {
     }
 }
 
-/// Encodes the switch byte of feature report 0x06 with the padding bits zero.
-#[must_use]
-pub const fn switches_to_byte(switches: Reporting) -> u8 {
-    (switches.surface as u8) | ((switches.button as u8) << 1)
-}
-
-/// Decodes the switch byte at [`SELECTIVE_REPORT_BITS_OFFSET`]. Returns `None` if `report` is shorter
+/// Decodes the switch byte at `SELECTIVE_REPORT_BITS_OFFSET`. Returns `None` if `report` is shorter
 /// than 2 bytes. Byte 0 is not checked.
 #[must_use]
 pub const fn switches_from_report(report: &[u8]) -> Option<Reporting> {
@@ -187,12 +148,6 @@ pub const fn switches_from_report(report: &[u8]) -> Option<Reporting> {
         Some(&[_, byte]) => Some(switches_from_byte(byte)),
         None => None,
     }
-}
-
-/// Encodes feature report 0x06 in the descriptor's 2-byte layout: `[0x06, switch byte]`.
-#[must_use]
-pub const fn switches_report(switches: Reporting) -> [u8; SELECTIVE_REPORT_LEN] {
-    [REPORTID_FUNCSWITCH, switches_to_byte(switches)]
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -203,7 +158,7 @@ pub const fn switches_report(switches: Reporting) -> [u8; SELECTIVE_REPORT_LEN] 
 /// [`DEVICE_CAPS_REPORT`]) or the certification blob (0x08, [`HQA_REPORT`]). Every other ID is `None`,
 /// which the drivers answer with `STATUS_NOT_SUPPORTED`.
 #[must_use]
-pub const fn feature_report(report_id: u8) -> Option<&'static [u8]> {
+pub(crate) const fn feature_report(report_id: u8) -> Option<&'static [u8]> {
     match report_id {
         REPORTID_DEVICE_CAPS => Some(&DEVICE_CAPS_REPORT),
         REPORTID_PTPHQA => Some(&HQA_REPORT),
@@ -212,7 +167,7 @@ pub const fn feature_report(report_id: u8) -> Option<&'static [u8]> {
 }
 
 /// `GET_FEATURE` for `report_id` into `report_buffer` (the `reportBufferLen` bytes at `reportBuffer`):
-/// the report of [`feature_report`] is written to the start of the buffer, every later byte is left
+/// the report of `feature_report` is written to the start of the buffer, every later byte is left
 /// untouched.
 ///
 /// Returns `STATUS_SUCCESS`, `STATUS_INVALID_BUFFER_SIZE` (nothing written) when the buffer is shorter
@@ -291,28 +246,6 @@ mod tests {
     #[test]
     fn device_caps_bytes() {
         assert_eq!(DEVICE_CAPS_REPORT, [0x07, 0x05, 0x00]);
-        assert_eq!(
-            DeviceCapsReport::from_bytes(&[0x07, 0x05, 0x00]),
-            Some(DeviceCapsReport::PTP)
-        );
-        assert_eq!(DeviceCapsReport::from_bytes(&[0x07, 0x05]), None);
-    }
-
-    #[test]
-    fn device_caps_write_to() {
-        // HidFilter spec D.5: id 0x07, buffer of length 3 -> `07 05 00`; length 2 -> untouched.
-        let mut buf = [0xAA_u8; 3];
-        assert_eq!(DeviceCapsReport::PTP.write_to(&mut buf), Ok(()));
-        assert_eq!(buf, [0x07, 0x05, 0x00]);
-        let mut short = [0xAA_u8; 2];
-        assert_eq!(
-            DeviceCapsReport::PTP.write_to(&mut short),
-            Err(BufferTooSmall)
-        );
-        assert_eq!(short, [0xAA, 0xAA]);
-        let mut long = [0xAA_u8; 8];
-        assert_eq!(DeviceCapsReport::PTP.write_to(&mut long), Ok(()));
-        assert_eq!(long, [0x07, 0x05, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA]);
     }
 
     #[test]
@@ -324,27 +257,11 @@ mod tests {
     }
 
     #[test]
-    fn hqa_writes_the_full_report() {
-        let mut buf = [0xAA_u8; HQA_REPORT_LEN];
-        assert_eq!(write_hqa_report(&mut buf), Ok(()));
-        assert_eq!(buf, HQA_REPORT);
-        // Length 256 -> rejected, untouched.
-        let mut short = [0xAA_u8; HQA_REPORT_LEN - 1];
-        assert_eq!(write_hqa_report(&mut short), Err(BufferTooSmall));
-        assert!(short.iter().all(|&b| b == 0xAA));
-        let mut long = [0x55_u8; 300];
-        assert_eq!(write_hqa_report(&mut long), Ok(()));
-        assert_eq!(long[..HQA_REPORT_LEN], HQA_REPORT);
-        assert!(long[HQA_REPORT_LEN..].iter().all(|&b| b == 0x55));
-    }
-
-    #[test]
     fn switch_byte() {
         for byte in 0..=u8::MAX {
             let switches = switches_from_byte(byte);
             assert_eq!(switches.surface, byte & 1 == 1);
             assert_eq!(switches.button, byte & 2 == 2);
-            assert_eq!(switches_to_byte(switches), byte & 3);
         }
         // `06 03` -> both on; `06 01` -> surface only (usage 0x57 is bit 0); `06 02` -> button only.
         assert_eq!(
@@ -362,8 +279,6 @@ mod tests {
         assert_eq!(switches_from_report(&[0x06, 0x01]), Some(surface_only));
         assert_eq!(switches_from_report(&[0x06, 0x02]), Some(button_only));
         assert_eq!(switches_from_report(&[0x06]), None);
-        assert_eq!(switches_report(button_only), [0x06, 0x02]);
-        assert_eq!(switches_report(Reporting::POWER_ON), [0x06, 0x03]);
     }
 
     #[test]

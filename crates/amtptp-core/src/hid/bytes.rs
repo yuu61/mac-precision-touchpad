@@ -32,7 +32,7 @@ pub(crate) const fn take<const N: usize>(src: &[u8]) -> Option<([u8; N], &[u8])>
 /// length is a build error, never a runtime panic. Usable in `const` and `static` initializers, e.g.
 /// `const D: [u8; 5] = concat(&[1, 2], &[3, 4, 5]);`.
 #[must_use]
-pub const fn concat<const A: usize, const B: usize, const N: usize>(
+pub(crate) const fn concat<const A: usize, const B: usize, const N: usize>(
     a: &[u8; A],
     b: &[u8; B],
 ) -> [u8; N] {

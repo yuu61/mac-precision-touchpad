@@ -138,13 +138,13 @@ pub fn get_report_descriptor_for(
 /// Copies the default 511-byte [`REPORT_DESCRIPTOR`] (`20000 x 12000`) and completes with
 /// `Information = 511`; `STATUS_BUFFER_TOO_SMALL` if the output is shorter.
 #[must_use]
-pub fn get_report_descriptor_to<M: OutputMemory + ?Sized>(
+pub(crate) fn get_report_descriptor_to<M: OutputMemory + ?Sized>(
     output: Result<&mut M, NtStatus>,
 ) -> Completion {
     copy_completion(output, &REPORT_DESCRIPTOR)
 }
 
-/// [`get_report_descriptor_to`] on a byte slice.
+/// `get_report_descriptor_to` on a byte slice.
 #[must_use]
 pub fn get_report_descriptor(output: Result<&mut [u8], NtStatus>) -> Completion {
     get_report_descriptor_to(output)

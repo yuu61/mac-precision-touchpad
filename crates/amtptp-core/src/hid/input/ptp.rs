@@ -3,10 +3,12 @@
 use super::{PTP_CONTACT_LEN, PTP_REPORT_LEN, flags};
 use crate::domain::Contact;
 use crate::domain::InputFrame;
-use crate::hid::bytes::{put, take};
-use crate::hid::common::{
-    PTP_CONTACT_CONFIDENCE_BIT, PTP_CONTACT_SLOTS, PTP_CONTACT_TIPSWITCH_BIT, REPORTID_MULTITOUCH,
-};
+use crate::hid::bytes::put;
+#[cfg(test)]
+use crate::hid::bytes::take;
+#[cfg(test)]
+use crate::hid::common::{PTP_CONTACT_CONFIDENCE_BIT, PTP_CONTACT_TIPSWITCH_BIT};
+use crate::hid::common::{PTP_CONTACT_SLOTS, REPORTID_MULTITOUCH};
 
 /// One 9-byte `PTP_CONTACT` (`UsbUm`, `UsbKm`, `HidFilter`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,7 +27,7 @@ pub struct PtpContact {
 
 impl PtpContact {
     /// An all-zero contact (what an unused slot encodes to).
-    pub const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         confidence: false,
         tip_switch: false,
         contact_id: 0,
@@ -35,7 +37,7 @@ impl PtpContact {
 
     /// Encodes the 9 contact bytes. The 6 padding bits are zero.
     #[must_use]
-    pub const fn to_bytes(self) -> [u8; PTP_CONTACT_LEN] {
+    pub(crate) const fn to_bytes(self) -> [u8; PTP_CONTACT_LEN] {
         let [i0, i1, i2, i3] = self.contact_id.to_le_bytes();
         let [x0, x1] = self.x.to_le_bytes();
         let [y0, y1] = self.y.to_le_bytes();
@@ -54,7 +56,8 @@ impl PtpContact {
 
     /// Decodes 9 contact bytes. The padding bits are ignored.
     #[must_use]
-    pub const fn from_bytes(bytes: &[u8; PTP_CONTACT_LEN]) -> Self {
+    #[cfg(test)]
+    pub(crate) const fn from_bytes(bytes: &[u8; PTP_CONTACT_LEN]) -> Self {
         let [f, i0, i1, i2, i3, x0, x1, y0, y1] = *bytes;
         Self {
             confidence: f & PTP_CONTACT_CONFIDENCE_BIT != 0,
@@ -81,7 +84,7 @@ impl From<Contact> for PtpContact {
 /// Input report 0x05 with 9-byte contacts (`PTP_REPORT` of `UsbUm`, `UsbKm` and `HidFilter`), 50 bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PtpReport {
-    /// `Contacts[5]`. Slots at or after `contact_count` should be [`PtpContact::EMPTY`].
+    /// `Contacts[5]`. Slots at or after `contact_count` should be `PtpContact::EMPTY`.
     pub contacts: [PtpContact; PTP_CONTACT_SLOTS],
     /// `ScanTime` (u16 LE), in 100 µs units according to the descriptor.
     pub scan_time: u16,
@@ -131,7 +134,8 @@ impl PtpReport {
     /// Decodes the first 50 bytes of `buf`. Returns `None` if `buf` is shorter than 50 bytes or byte 0 is
     /// not 0x05.
     #[must_use]
-    pub const fn from_bytes(buf: &[u8]) -> Option<Self> {
+    #[cfg(test)]
+    pub(crate) const fn from_bytes(buf: &[u8]) -> Option<Self> {
         let Some(([REPORTID_MULTITOUCH], rest)) = take::<1>(buf) else {
             return None;
         };

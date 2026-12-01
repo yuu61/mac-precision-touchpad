@@ -37,31 +37,31 @@ const EPOCH_STEP: u32 = 1 << 6;
 /// The bits a ticket compares: the epoch and the three states, not the claim or the requests.
 const STATE: u32 = !(SENDING | SWITCH_WANTED | CONFIGURE_WANTED);
 
-/// The power word as one caller read it ([`PowerState::power`]).
+/// The power word as one caller read it (`PowerState::power`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Power(u32);
 
 impl Power {
     /// The device is in D0.
     #[must_use]
-    pub const fn in_d0(self) -> bool {
+    pub(crate) const fn in_d0(self) -> bool {
         self.0 & IN_D0 != 0
     }
 
     /// The data source is open.
     #[must_use]
-    pub const fn source_open(self) -> bool {
+    pub(crate) const fn source_open(self) -> bool {
         self.0 & SOURCE_OPEN != 0
     }
 
     /// The device is configured.
     #[must_use]
-    pub const fn configured(self) -> bool {
+    pub(crate) const fn configured(self) -> bool {
         self.0 & CONFIGURED != 0
     }
 }
 
-/// Who asks for the mode switch ([`PowerState::begin_mode_switch`]).
+/// Who asks for the mode switch (`PowerState::begin_mode_switch`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchCaller {
     /// `SelfManagedIoInit`/`Restart`, the opening of the source and the recovery timer: configure
@@ -72,7 +72,7 @@ pub enum SwitchCaller {
     WorkItem,
 }
 
-/// What a caller of [`PowerState::begin_mode_switch`] does.
+/// What a caller of `PowerState::begin_mode_switch` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchStart {
     /// Nothing: the device is out of D0, its source is closed, or nothing asked for a switch.
@@ -82,7 +82,7 @@ pub enum SwitchStart {
     /// A switch is needed but another caller is sending one. The request stays in the word, and
     /// that caller queues the recovery work item when it is done.
     Busy,
-    /// Send the mode switch, then [`PowerState::finish_mode_switch`].
+    /// Send the mode switch, then `PowerState::finish_mode_switch`.
     Send(SwitchTicket),
 }
 
@@ -97,20 +97,20 @@ impl SwitchTicket {
     /// Whether the switch configures the device (otherwise it is sent again to a configured
     /// device).
     #[must_use]
-    pub const fn configures(self) -> bool {
+    pub(crate) const fn configures(self) -> bool {
         self.configure
     }
 }
 
-/// What follows a mode switch ([`PowerState::finish_mode_switch`]).
+/// What follows a mode switch (`PowerState::finish_mode_switch`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SwitchFinished {
     /// The device is now configured: issue the backlog of reads.
-    pub configured: bool,
+    pub(crate) configured: bool,
     /// The switch failed while nothing changed: start the recovery timer (2 s).
-    pub retry: bool,
+    pub(crate) retry: bool,
     /// Another caller asked for a switch meanwhile: queue the recovery work item.
-    pub rerun: bool,
+    pub(crate) rerun: bool,
 }
 
 /// The power word, and the run of failed lower reads that belongs to its epoch (not in C).
@@ -126,7 +126,7 @@ impl PowerState {
     /// Out of D0, `configured` and with the source open or not as given (only a fixture starts
     /// configured).
     #[must_use]
-    pub const fn new(configured: bool, source_open: bool) -> Self {
+    pub(crate) const fn new(configured: bool, source_open: bool) -> Self {
         let configured = if configured { CONFIGURED } else { 0 };
         let source_open = if source_open { SOURCE_OPEN } else { 0 };
         Self {
@@ -136,23 +136,23 @@ impl PowerState {
     }
 
     /// The power word, in one load.
-    pub fn load(&self) -> Power {
+    pub(crate) fn load(&self) -> Power {
         Power(self.word.load(Ordering::SeqCst))
     }
 
     /// Whether the device has stayed as `seen` found it: same epoch, still in D0 or not, the source
     /// still open or not, still configured or not.
-    pub fn unchanged_since(&self, seen: Power) -> bool {
+    pub(crate) fn unchanged_since(&self, seen: Power) -> bool {
         (self.word.load(Ordering::SeqCst) & STATE) == (seen.0 & STATE)
     }
 
     /// A lower read failed: returns how many reads have now failed in a row (saturating).
-    pub fn note_read_failure(&self) -> u32 {
+    pub(crate) fn note_read_failure(&self) -> u32 {
         self.read_failures.note_failure()
     }
 
     /// A lower read completed without failing: the run of failures ends.
-    pub fn note_read_completion(&self) {
+    pub(crate) fn note_read_completion(&self) {
         self.read_failures.reset();
     }
 
@@ -183,17 +183,17 @@ impl PowerState {
     }
 
     /// `D0Entry`: the device is in D0.
-    pub fn enter_d0(&self) {
+    pub(crate) fn enter_d0(&self) {
         let _previous = self.update(|w| w | IN_D0);
     }
 
     /// `D0Exit`: not in D0, not configured, next epoch.
-    pub fn leave_d0(&self) {
+    pub(crate) fn leave_d0(&self) {
         self.leave(IN_D0);
     }
 
     /// The data source opened.
-    pub fn open_source(&self) {
+    pub(crate) fn open_source(&self) {
         let _previous = self.update(|w| w | SOURCE_OPEN);
     }
 
@@ -203,14 +203,14 @@ impl PowerState {
     }
 
     /// `PrepareHardware`, out of D0: not configured, and nothing asked for a switch.
-    pub fn forget_configuration(&self) {
+    pub(crate) fn forget_configuration(&self) {
         let _previous = self.update(|w| w & !(CONFIGURED | SWITCH_WANTED | CONFIGURE_WANTED));
     }
 
     /// A lower read could not be created or sent: the device is no longer configured, if it is still
     /// as `seen` found it. Returns whether this call unconfigured it (then the caller starts the
     /// recovery timer).
-    pub fn unconfigure(&self, seen: Power) -> bool {
+    pub(crate) fn unconfigure(&self, seen: Power) -> bool {
         let previous = self.update(|w| {
             if (w & STATE) == (seen.0 & STATE) && w & CONFIGURED != 0 {
                 w & !CONFIGURED
@@ -228,7 +228,7 @@ impl PowerState {
 
     /// Asks the recovery work item to configure the device: the caller may not send the mode switch
     /// itself.
-    pub fn request_configuration(&self) {
+    pub(crate) fn request_configuration(&self) {
         let _previous = self.update(|w| w | CONFIGURE_WANTED);
     }
 
@@ -238,7 +238,7 @@ impl PowerState {
     /// configured by [`SwitchCaller::Configure`], and by the work item only when a caller found the
     /// claim taken. A configured device gets the switch again only from the work item, and only when
     /// a report asked for it. Claiming the switch clears the requests it answers.
-    pub fn begin_mode_switch(&self, caller: SwitchCaller) -> SwitchStart {
+    pub(crate) fn begin_mode_switch(&self, caller: SwitchCaller) -> SwitchStart {
         let mut start = SwitchStart::Idle;
         let _previous = self.update(|w| {
             if w & (IN_D0 | SOURCE_OPEN) != IN_D0 | SOURCE_OPEN {
@@ -276,7 +276,11 @@ impl PowerState {
     /// claim (no `D0Exit`, the source not closed). One that failed while nothing changed asks for
     /// the recovery timer, which answers a request of a caller that found the claim taken as well.
     /// A request left in the word asks for the recovery work item.
-    pub fn finish_mode_switch(&self, ticket: SwitchTicket, succeeded: bool) -> SwitchFinished {
+    pub(crate) fn finish_mode_switch(
+        &self,
+        ticket: SwitchTicket,
+        succeeded: bool,
+    ) -> SwitchFinished {
         let current = |w: u32| (w & STATE) == ticket.state;
         let configured = |w: u32| ticket.configure && succeeded && current(w);
         let retry = |w: u32| ticket.configure && !succeeded && current(w);

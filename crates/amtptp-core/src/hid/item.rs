@@ -11,10 +11,6 @@ pub const USAGE_PAGE: u8 = 0x05;
 pub const USAGE_PAGE_1: u8 = 0x06;
 /// Usage, 1 data byte.
 pub const USAGE: u8 = 0x09;
-/// Usage Minimum, 1 data byte.
-pub const USAGE_MINIMUM: u8 = 0x19;
-/// Usage Maximum, 1 data byte.
-pub const USAGE_MAXIMUM: u8 = 0x29;
 /// Logical Minimum, 1 data byte.
 pub const LOGICAL_MINIMUM: u8 = 0x15;
 /// Logical Maximum, 1 data byte.
@@ -23,8 +19,6 @@ pub const LOGICAL_MAXIMUM: u8 = 0x25;
 pub const LOGICAL_MAXIMUM_2: u8 = 0x26;
 /// Logical Maximum, 4 data bytes.
 pub const LOGICAL_MAXIMUM_3: u8 = 0x27;
-/// Physical Minimum, 1 data byte.
-pub const PHYSICAL_MINIMUM: u8 = 0x35;
 /// Physical Maximum, 1 data byte.
 pub const PHYSICAL_MAXIMUM: u8 = 0x45;
 /// Physical Maximum, 2 data bytes.

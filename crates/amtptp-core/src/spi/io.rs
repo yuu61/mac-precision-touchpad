@@ -5,7 +5,7 @@
 //! framework call per method and calls these functions from its callbacks. The host tests implement
 //! the same traits with a recording model, so they run what the driver runs.
 //!
-//! The read path is here; PnP, power and the timers are in [`power`].
+//! The read path is here; PnP, power and the timers are in `power`.
 
 mod power;
 
@@ -52,7 +52,7 @@ pub trait SpiIo: LowerReads<Target = (), Session = SpiSession> {
     fn stop_read_retry_timer(&mut self) -> bool;
 
     /// The mode switch ([`crate::spi::wire::with_set_state_packet`]), sent synchronously. Only called
-    /// from the `PASSIVE_LEVEL` callbacks in [`power`].
+    /// from the `PASSIVE_LEVEL` callbacks in `power`.
     fn set_state(&mut self, enabled: bool) -> NtStatus;
 
     /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`.
@@ -67,7 +67,7 @@ pub enum ReadReport {
     /// The read is parked. The device is not configured, so no lower read was issued; the read gets
     /// one when the device becomes configured ([`issue_backlog_reads`]).
     Parked,
-    /// The read is parked and [`issue_lower_read`] ran.
+    /// The read is parked and `issue_lower_read` ran.
     Issued(Issued<ClaimRefused>),
 }
 
@@ -88,7 +88,7 @@ pub fn read_report<Io: SpiIo>(io: &mut Io, upper: Io::Upper) -> ReadReport {
 /// and the backlog both issue reads, and only the decision under the lock keeps them from issuing
 /// two for one upper read (audit R8-6). A framework failure counts against the read-retry budget
 /// ([`note_read_failure`]); the upper read stays parked either way.
-pub fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
+pub(crate) fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
     let issued = pipeline::issue_lower_read(io, (), |locked, reads, session, read| {
         if session.is_configured() && owed_reads(locked, reads) == 0 {
             return Err(ClaimRefused::NotOwed);
@@ -123,7 +123,7 @@ pub fn issue_backlog_reads<Io: SpiIo>(io: &mut Io) -> usize {
 
 /// Acts on [`SpiSession::read_failed`]: arms the read-retry timer, or fails the device once the
 /// budget is spent.
-pub fn note_read_failure<Io: SpiIo>(io: &mut Io, action: ReplenishAction) {
+pub(crate) fn note_read_failure<Io: SpiIo>(io: &mut Io, action: ReplenishAction) {
     match action {
         ReplenishAction::None | ReplenishAction::Scheduled => {}
         ReplenishAction::Retry(due_time) => io.start_read_retry_timer(due_time),
@@ -152,7 +152,7 @@ pub fn set_feature<Io: SpiIo>(
 pub enum ReadCompletion {
     /// The read was sent before the last suspend. Its data is dropped and the queue is left alone.
     Stale,
-    /// The lower driver failed the read with this status ([`note_read_failure`] ran).
+    /// The lower driver failed the read with this status (`note_read_failure` ran).
     LowerFailed(NtStatus),
     /// No upper read was parked (the status of the retrieve). The packet is dropped.
     Dropped(NtStatus),

@@ -9,7 +9,7 @@ use super::state::DeviceState;
 use crate::usb::config::UsbModel;
 use crate::wellspring::config::TrackpadType;
 
-use crate::wellspring::usb::{MODE_SWITCH_TRANSFER_LEN as WELLSPRING_DATA_LEN, UsbSetupPacket};
+use crate::wellspring::usb::UsbSetupPacket;
 
 /// The `GET_REPORT` setup packet for the given device.
 #[must_use]
@@ -21,11 +21,6 @@ pub const fn wellspring_read_setup(cfg: &UsbModel) -> UsbSetupPacket {
 #[must_use]
 pub const fn wellspring_write_setup(cfg: &UsbModel) -> UsbSetupPacket {
     UsbMsg::for_type(cfg.profile.tp_type).write_setup()
-}
-
-/// Updates the mode byte in the data returned by `GET_REPORT`.
-pub fn apply_mode_byte(cfg: &UsbModel, buf: &mut [u8; WELLSPRING_DATA_LEN], on: bool) {
-    UsbMsg::for_type(cfg.profile.tp_type).apply_mode(buf, on);
 }
 
 /// A register update using the device's exclusively borrowed control buffer.
@@ -111,14 +106,5 @@ mod tests {
         );
         assert!(wellspring_read_setup(&FALLBACK_CONFIG).is_device_to_host());
         assert!(!wellspring_write_setup(&FALLBACK_CONFIG).is_device_to_host());
-    }
-
-    #[test]
-    fn mode_byte() {
-        let mut buf = [0x02, 0x00, 0x33, 0x44];
-        apply_mode_byte(&FALLBACK_CONFIG, &mut buf, true);
-        assert_eq!(buf, [0x02, 0x01, 0x33, 0x44]);
-        apply_mode_byte(&FALLBACK_CONFIG, &mut buf, false);
-        assert_eq!(buf, [0x02, 0x00, 0x33, 0x44]);
     }
 }

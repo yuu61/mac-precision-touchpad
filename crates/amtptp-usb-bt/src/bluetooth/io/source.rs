@@ -5,7 +5,7 @@
 //! opens them from a work item ([`open_source`]). The notifications can come faster than the work
 //! item runs, and a link can belong to another Magic Trackpad 2 or fail to open, so the links wait
 //! in a small queue ([`SourceLinks`]) instead of one slot, and a link that failed to open is tried
-//! again after [`SOURCE_RETRY_DUE_TIME`], up to [`MAX_SOURCE_RETRIES`] times. The link of the source
+//! again after `SOURCE_RETRY_DUE_TIME`, up to `MAX_SOURCE_RETRIES` times. The link of the source
 //! that is open is kept, so that a reopening that fails after a cancelled removal is retried the
 //! same way.
 
@@ -15,11 +15,11 @@ use amtptp_core::hid::status::NtStatus;
 /// Longest device-interface symbolic link kept, in UTF-16 units.
 pub const MAX_LINK_UNITS: usize = 260;
 /// Links kept waiting for the work item.
-pub const MAX_PENDING_LINKS: usize = 4;
+pub(crate) const MAX_PENDING_LINKS: usize = 4;
 /// Delay before a link that failed to open is tried again: 1 s.
-pub const SOURCE_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(1);
+pub(crate) const SOURCE_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(1);
 /// Times a link that failed to open is tried again before the driver waits for the next arrival.
-pub const MAX_SOURCE_RETRIES: u32 = 5;
+pub(crate) const MAX_SOURCE_RETRIES: u32 = 5;
 
 /// A device-interface symbolic link (UTF-16, without a NUL).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,7 +44,7 @@ impl Link {
 
     /// `units`, or `None` when it is empty or longer than [`MAX_LINK_UNITS`].
     #[must_use]
-    pub fn new(units: &[u16]) -> Option<Self> {
+    pub(crate) fn new(units: &[u16]) -> Option<Self> {
         if units.is_empty() {
             return None;
         }
@@ -125,7 +125,7 @@ impl SourceLinks {
     }
 
     /// The oldest link waiting, taken out of the queue.
-    pub fn take(&mut self) -> Option<Link> {
+    pub(crate) fn take(&mut self) -> Option<Link> {
         if self.stopped || self.count == 0 {
             return None;
         }
@@ -137,26 +137,26 @@ impl SourceLinks {
 
     /// Whether a link is waiting.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.stopped || self.count == 0
     }
 
     /// `link` was opened and is the source: the other links and the retries are dropped.
-    pub const fn opened(&mut self, link: Link) {
+    pub(crate) const fn opened(&mut self, link: &Link) {
         self.count = 0;
         self.retry_count = 0;
-        self.opened = Some(link);
+        self.opened = Some(*link);
     }
 
     /// `link` failed to open. Returns the due time of the retry timer, unless the link has had its
     /// retries (or the device is being removed). Each link that fails keeps its own count; with
     /// [`MAX_PENDING_LINKS`] links waiting already, the oldest is dropped.
-    pub fn failed(&mut self, link: Link) -> Option<i64> {
+    pub(crate) fn failed(&mut self, link: &Link) -> Option<i64> {
         if self.stopped {
             return None;
         }
         let waiting = self.retries.get(..self.retry_count).unwrap_or(&[]);
-        let found = waiting.iter().position(|(pending, _)| *pending == link);
+        let found = waiting.iter().position(|(pending, _)| pending == link);
         let retries = found
             .and_then(|at| waiting.get(at))
             .map_or(0, |(_, retries)| *retries);
@@ -172,7 +172,7 @@ impl SourceLinks {
             self.retry_count -= 1;
         }
         if let Some(slot) = self.retries.get_mut(self.retry_count) {
-            *slot = (link, retries + 1);
+            *slot = (*link, retries + 1);
             self.retry_count += 1;
         }
         Some(SOURCE_RETRY_DUE_TIME)
@@ -182,7 +182,7 @@ impl SourceLinks {
     /// link that failed to open. Returns the due time of the retry timer, if any.
     pub fn reopen_failed(&mut self) -> Option<i64> {
         let link = self.opened.take()?;
-        self.failed(link)
+        self.failed(&link)
     }
 
     /// The retry timer fired: the links waiting for it go back to the queue (their counts are kept
@@ -256,13 +256,13 @@ pub fn open_source<S: SourceOpener>(s: &mut S) -> usize {
         tried += 1;
         match s.open(&link) {
             OpenOutcome::Opened => {
-                s.with_links(|links| links.opened(link));
+                s.with_links(|links| links.opened(&link));
                 break;
             }
             OpenOutcome::OtherDevice => s.set_closed(),
             OpenOutcome::Failed(_) => {
                 s.set_closed();
-                if let Some(due_time) = s.with_links(|links| links.failed(link)) {
+                if let Some(due_time) = s.with_links(|links| links.failed(&link)) {
                     s.start_retry_timer(due_time);
                 }
             }

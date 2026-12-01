@@ -6,12 +6,12 @@
 //! its callbacks. The host tests implement the same traits with a recording model, so they run what
 //! the driver runs.
 //!
-//! The read path (`Input.c`) is here; the dispatcher (`Queue.c`, `Hid.c`) is in [`dispatch`], PnP,
-//! power, the data source's opening and closing and the recovery timer (`Device.c`) in [`power`],
-//! the search for the data source in [`source`], and `AddDevice` in [`add`].
+//! The read path (`Input.c`) is here; the dispatcher (`Queue.c`, `Hid.c`) is in `dispatch`, PnP,
+//! power, the data source's opening and closing and the recovery timer (`Device.c`) in `power`,
+//! the search for the data source in [`source`], and `AddDevice` in `add`.
 //!
 //! Lower reads are triggered by an upper `READ_REPORT` while the device is configured, and by
-//! [`issue_backlog_reads`] after the device became configured, from the recovery timer, and from the
+//! `issue_backlog_reads` after the device became configured, from the recovery timer, and from the
 //! recovery work item after an empty, failed or other report. A delivered report does not issue
 //! another read: the pipeline is 1:1 with upper reads.
 //!
@@ -98,7 +98,7 @@ pub enum LowerRead {
 
 /// What [`read_report`] did with an upper read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadReport {
+pub(crate) enum ReadReport {
     /// The queue refused the read, which was completed with that status.
     NotParked,
     /// The read is parked. The device is not configured, so no lower read was issued; the read gets
@@ -111,7 +111,11 @@ pub enum ReadReport {
 /// `PtpFilterInputProcessRequest` (Input.c:6-28): parks the upper read in `HidReadQueue` (a read
 /// the queue refuses is completed with that status) and, while the device is configured, issues one
 /// lower read for it.
-pub fn read_report<Io: FilterIo>(io: &mut Io, state: &DeviceState, upper: Io::Upper) -> ReadReport {
+pub(crate) fn read_report<Io: FilterIo>(
+    io: &mut Io,
+    state: &DeviceState,
+    upper: Io::Upper,
+) -> ReadReport {
     if !pipeline::park_upper_read(io, upper) {
         return ReadReport::NotParked;
     }
@@ -176,7 +180,7 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
 /// While the device is configured, issues one lower read for every parked upper read that no read
 /// in flight serves ([`pipeline::unserved_parked_reads`]). Stops when a read unconfigures the
 /// device, or when another path has issued the rest. Returns how many reads it tried to issue.
-pub fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> usize {
+pub(crate) fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> usize {
     if !state.device_configured() {
         return 0;
     }
@@ -205,7 +209,7 @@ pub fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> us
 ///    - to a device that is not configured, if a caller found the claim taken or could not send
 ///      the switch itself (the source reopened after a cancelled removal). It configures the device
 ///      as the recovery timer would ([`recovery_timer`]);
-/// 2. [`issue_backlog_reads`]. C issued one lower read without checking `DeviceConfigured`, so the
+/// 2. `issue_backlog_reads`. C issued one lower read without checking `DeviceConfigured`, so the
 ///    work item also sent reads to a stopped or unconfigured device (P3 fix).
 ///
 /// Returns the status of the mode switch, if one was sent.

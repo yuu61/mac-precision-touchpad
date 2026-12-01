@@ -1,4 +1,4 @@
-//! Device identification: the SPI model table ([`SPI_MODELS`]: coordinate range and descriptor family of
+//! Device identification: the SPI model table (`SPI_MODELS`: coordinate range and descriptor family of
 //! every PID), `REPORT_TYPE`, and the `PrepareHardware` logic that fills the device configuration (C
 //! `DEVICE_CONTEXT` fields `HidVendorID`, `HidProductID`, `HidVersionNumber`, `TrackpadInfo` and
 //! `ReportType`).
@@ -34,7 +34,7 @@ pub struct SpiTrackpadInfo {
 
 impl SpiTrackpadInfo {
     /// The all-zero value the KMDF-zeroed device context starts with.
-    pub const ZERO: Self = Self {
+    pub(crate) const ZERO: Self = Self {
         vendor_id: 0,
         product_id: 0,
         x_min: 0,
@@ -49,11 +49,11 @@ impl SpiTrackpadInfo {
 /// ([`family_for_product`]) both read it, and the INF test in `xtask` checks that every SPI binding of the
 /// INF resolves to an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpiModel {
+pub(crate) struct SpiModel {
     /// `SpiTrackpadConfigTable` entry: VID, PID and coordinate range.
-    pub trackpad: SpiTrackpadInfo,
+    pub(crate) trackpad: SpiTrackpadInfo,
     /// The descriptor family (the C `HidProductID` switches of Hid.c).
-    pub family: Family,
+    pub(crate) family: Family,
 }
 
 impl SpiModel {
@@ -78,13 +78,13 @@ impl SpiModel {
 }
 
 /// Number of entries in [`SPI_MODELS`].
-pub const SPI_MODEL_COUNT: usize = 9;
+pub(crate) const SPI_MODEL_COUNT: usize = 9;
 
 /// The SPI models: `SpiTrackpadConfigTable` (AppleDefinition.h:52-71, without its `{0}` terminator, in C
 /// order) merged with the PID-to-family switches of Hid.c, which covered the same 9 PIDs.
 ///
 /// PID 0x0280 is not an SPI trackpad: the INF binds it only to the USB KMDF driver.
-pub static SPI_MODELS: [SpiModel; SPI_MODEL_COUNT] = [
+pub(crate) static SPI_MODELS: [SpiModel; SPI_MODEL_COUNT] = [
     // MacBookPro11,1 / MacBookPro12,1
     SpiModel::apple(Family::F2, 0x0272, (-4750, 5280), (-150, 6730)),
     SpiModel::apple(Family::F2, 0x0273, (-4750, 5280), (-150, 6730)),
@@ -130,7 +130,7 @@ pub enum Family {
 }
 
 /// The `HidProductID` switch of `AmtPtpGetHidDescriptor` / `AmtPtpGetReportDescriptor` (Hid.c:147-282,
-/// 403-475): the family of the model with this PID ([`SPI_MODELS`]), or `None` for the `default:`
+/// 403-475): the family of the model with this PID (`SPI_MODELS`), or `None` for the `default:`
 /// branch. Like C, the vendor ID is not checked.
 #[must_use]
 pub fn family_for_product(product_id: u16) -> Option<Family> {
@@ -150,9 +150,9 @@ pub struct ReportType(pub u32);
 
 impl ReportType {
     /// `PrecisionTouchpad` (0): the Touch Pad descriptor. The zeroed context starts with it.
-    pub const PRECISION_TOUCHPAD: Self = Self(0);
+    pub(crate) const PRECISION_TOUCHPAD: Self = Self(0);
     /// `Touchscreen` (1): the Touch Screen descriptor variant.
-    pub const TOUCHSCREEN: Self = Self(1);
+    pub(crate) const TOUCHSCREEN: Self = Self(1);
     /// `InvalidReportType` (0x7fffffff): a sizing sentinel that is never stored.
     pub const INVALID: Self = Self(0x7fff_ffff);
 }
@@ -230,7 +230,7 @@ impl DeviceConfig {
     /// `PrepareHardware` step 4 (Device.c:268-303): applies the `DesiredReportType` value, if one was read
     /// (see [`desired_report_type_value`]).
     ///
-    /// `Some(0)` selects [`ReportType::PRECISION_TOUCHPAD`], `Some(1)` [`ReportType::TOUCHSCREEN`]; any
+    /// `Some(0)` selects `ReportType::PRECISION_TOUCHPAD`, `Some(1)` `ReportType::TOUCHSCREEN`; any
     /// other value, and `None` (missing key/value, or a value larger than 4 bytes), leaves `report_type`
     /// unchanged. That keeps the previous value on a re-start of the same device (preserved behavior).
     /// `PrepareHardware` then returns `STATUS_SUCCESS` regardless.

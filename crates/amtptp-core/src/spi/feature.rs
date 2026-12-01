@@ -60,7 +60,7 @@ pub struct GetFeatureReply {
 }
 
 /// `AmtPtpReportFeatures` after [`check_xfer_packet`] passed: the report of
-/// [`feature_report`] (device caps 0x07, `07 05 00`; certification 0x08, the report ID and the 256-byte
+/// `feature_report` (device caps 0x07, `07 05 00`; certification 0x08, the report ID and the 256-byte
 /// blob), `STATUS_INVALID_BUFFER_SIZE` when `reportBufferLen` is shorter than it, `STATUS_NOT_SUPPORTED`
 /// for every other ID.
 ///

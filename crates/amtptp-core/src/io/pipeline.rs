@@ -273,7 +273,7 @@ pub fn park_upper_read<Io: UpperReads>(io: &mut Io, upper: Io::Upper) -> bool {
 /// `admit` runs under the lock, before the send, with the calls allowed there and the driver's state
 /// of the same hold ([`ReadPipeline::session`]). It registers the read ([`ReadTracker::prepare`])
 /// unless the device may not read now, or no parked read is owed one ([`owed_reads`]). The result of
-/// the send is recorded under the lock again ([`ReadTracker::complete_send`]). So a suspend that runs
+/// the send is recorded under the lock again (`ReadTracker::complete_send`). So a suspend that runs
 /// during the send cancels the read only once the send has succeeded.
 ///
 /// Whatever was created is deleted on every path that does not send it: the memory first, then the

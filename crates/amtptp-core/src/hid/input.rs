@@ -4,7 +4,7 @@
 //!   `[0]` 0x05; contact `i` at `1 + 9i`: flags (bit 0 Confidence, bit 1 Tip Switch, bits 2-7 padding),
 //!   `ContactID` u32 LE, X u16 LE, Y u16 LE; `[46..48]` `ScanTime` u16 LE; `[48]` `ContactCount`;
 //!   `[49]` `IsButtonClicked`.
-//! - [`SpiPtpReport`], 30 bytes, with 5-byte [`SpiPtpContact`]s (SpiKm):
+//! - `SpiPtpReport`, 30 bytes, with 5-byte `SpiPtpContact`s (SpiKm):
 //!   `[0]` 0x05; contact `i` at `1 + 5i`: flags (bit 0 Confidence, bit 1 Tip Switch, bits 2-4 `ContactID`,
 //!   bits 5-7 padding), X u16 LE, Y u16 LE; `[26..28]` `ScanTime` u16 LE; `[28]` `ContactCount`;
 //!   `[29]` `IsButtonClicked`.
@@ -21,7 +21,7 @@ mod ptp;
 mod spi;
 
 pub use ptp::{PtpContact, PtpReport};
-pub use spi::{SpiPtpContact, SpiPtpReport};
+pub(crate) use spi::SpiPtpReport;
 
 use crate::hid::common::{
     PTP_CONTACT_CONFIDENCE_BIT, PTP_CONTACT_SLOTS, PTP_CONTACT_TIPSWITCH_BIT,
@@ -38,7 +38,7 @@ pub const SPI_PTP_REPORT_LEN: usize = 1 + PTP_CONTACT_SLOTS * SPI_PTP_CONTACT_LE
 
 /// Offset of `ScanTime` in [`PtpReport`]'s bytes.
 pub const PTP_REPORT_SCAN_TIME_OFFSET: usize = 1 + PTP_CONTACT_SLOTS * PTP_CONTACT_LEN;
-/// Offset of `ScanTime` in [`SpiPtpReport`]'s bytes.
+/// Offset of `ScanTime` in `SpiPtpReport`'s bytes.
 pub const SPI_PTP_REPORT_SCAN_TIME_OFFSET: usize = 1 + PTP_CONTACT_SLOTS * SPI_PTP_CONTACT_LEN;
 
 const _: () = assert!(PTP_REPORT_LEN == 50);
@@ -47,9 +47,9 @@ const _: () = assert!(PTP_REPORT_SCAN_TIME_OFFSET == 46);
 const _: () = assert!(SPI_PTP_REPORT_SCAN_TIME_OFFSET == 26);
 
 /// Mask of the 3-bit SPI `ContactID` after shifting it down by [`SPI_CONTACT_ID_SHIFT`].
-pub const SPI_CONTACT_ID_MASK: u8 = 0x07;
+pub(crate) const SPI_CONTACT_ID_MASK: u8 = 0x07;
 /// Bit position of the SPI `ContactID` in the contact's flag byte.
-pub const SPI_CONTACT_ID_SHIFT: u32 = 2;
+pub(crate) const SPI_CONTACT_ID_SHIFT: u32 = 2;
 
 /// Flag byte with Confidence and Tip Switch, padding zero.
 const fn flags(confidence: bool, tip_switch: bool) -> u8 {
@@ -66,6 +66,7 @@ const fn flags(confidence: bool, tip_switch: bool) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::spi::SpiPtpContact;
     use super::*;
 
     fn hex(s: &str) -> [u8; PTP_REPORT_LEN] {
@@ -285,17 +286,17 @@ mod tests {
         // Verification addendum: conf + tip + ID 4 = 0x13.
         let c4 = SpiPtpContact { contact_id: 4, ..c };
         assert_eq!(c4.to_bytes()[0], 0x13);
-        assert_eq!(SpiPtpContact::from_bytes(&c4.to_bytes()), c4);
+        assert_eq!(SpiPtpContact::from_bytes(c4.to_bytes()), c4);
         // ID truncated to 3 bits like the C bitfield; padding bits stay zero.
         let wide = SpiPtpContact {
             contact_id: 0xFD,
             ..SpiPtpContact::EMPTY
         };
         assert_eq!(wide.to_bytes()[0], 0x05 << 2);
-        assert_eq!(SpiPtpContact::from_bytes(&wide.to_bytes()).contact_id, 5);
+        assert_eq!(SpiPtpContact::from_bytes(wide.to_bytes()).contact_id, 5);
         // Padding bits ignored on decode.
         assert_eq!(
-            SpiPtpContact::from_bytes(&[0xE3, 0, 0, 0, 0]),
+            SpiPtpContact::from_bytes([0xE3, 0, 0, 0, 0]),
             SpiPtpContact {
                 confidence: true,
                 tip_switch: true,

@@ -86,7 +86,7 @@ pub const FALLBACK_CONFIG: UsbModel = UsbModel::new(
     Firmware::T2,
 );
 /// First 13-inch T2 model and its HID descriptor.
-pub const T2_13_CONFIG: UsbModel = UsbModel::new(
+pub(crate) const T2_13_CONFIG: UsbModel = UsbModel::new(
     0x027a,
     &[],
     Type4,
@@ -112,10 +112,10 @@ pub static CONFIG_TABLE: &[UsbModel] = &[
     UsbModel::with_profile(MAGIC_TRACKPAD_2_PID, &[], MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, Firmware::Legacy),
 ];
 /// Index of the generic fallback row ([`FALLBACK_CONFIG`]) that unknown PIDs get.
-pub const FALLBACK_CONFIG_INDEX: usize = 0;
+pub(crate) const FALLBACK_CONFIG_INDEX: usize = 0;
 
 /// `AmtPtpGetDeviceConfig`: the index of the row whose `identification` equals `product_id`, scanning
-/// from row 0; [`FALLBACK_CONFIG_INDEX`] when no row matches (the C traces "Selected a generic fallback
+/// from row 0; `FALLBACK_CONFIG_INDEX` when no row matches (the C traces "Selected a generic fallback
 /// configuration" in that case).
 #[must_use]
 pub fn config_index_for_pid(product_id: u16) -> usize {
@@ -127,7 +127,7 @@ pub fn config_index_for_pid(product_id: u16) -> usize {
 
 /// The row for `index`, or `None` if out of range.
 #[must_use]
-pub fn config_by_index(index: usize) -> Option<&'static UsbModel> {
+pub(crate) fn config_by_index(index: usize) -> Option<&'static UsbModel> {
     CONFIG_TABLE.get(index)
 }
 

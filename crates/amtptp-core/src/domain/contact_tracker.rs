@@ -24,7 +24,7 @@
 mod hardware_id;
 mod position;
 
-pub use position::{DEFAULT_MAX_DISTANCE_SQ, DEFAULT_MAX_JUMP_UNITS};
+pub(crate) use position::DEFAULT_MAX_DISTANCE_SQ;
 
 use crate::domain::{Contact, MAX_CONTACTS};
 
@@ -46,20 +46,20 @@ pub struct TrackedContacts {
 
 impl TrackedContacts {
     /// Empty contact set (`ContactCount = 0`).
-    pub const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         contacts: [Contact::EMPTY; MAX_CONTACTS],
         count: 0,
     };
 
     /// Contacts in slots `0..count`, followed by [`Contact::EMPTY`] in the unused slots.
     #[must_use]
-    pub const fn contacts(&self) -> &[Contact; MAX_CONTACTS] {
+    pub(crate) const fn contacts(&self) -> &[Contact; MAX_CONTACTS] {
         &self.contacts
     }
 
     /// Number of valid entries in [`Self::contacts`].
     #[must_use]
-    pub const fn count(&self) -> u8 {
+    pub(crate) const fn count(&self) -> u8 {
         self.count
     }
 }
@@ -127,7 +127,7 @@ impl Default for ContactTracker {
 }
 
 impl ContactTracker {
-    /// Creates an empty tracker using [`DEFAULT_MAX_DISTANCE_SQ`].
+    /// Creates an empty tracker using `DEFAULT_MAX_DISTANCE_SQ`.
     #[must_use]
     pub const fn new() -> Self {
         Self::with_max_distance_sq(DEFAULT_MAX_DISTANCE_SQ)
@@ -136,7 +136,7 @@ impl ContactTracker {
     /// Creates an empty tracker with a custom squared-distance threshold for
     /// [`ContactMatching::Position`].
     #[must_use]
-    pub const fn with_max_distance_sq(max_distance_sq: u64) -> Self {
+    pub(crate) const fn with_max_distance_sq(max_distance_sq: u64) -> Self {
         Self {
             slots: [None; MAX_CONTACTS],
             max_distance_sq,
@@ -162,7 +162,7 @@ impl ContactTracker {
     /// method than the previous one also starts from no contacts, without liftoffs: the old slots'
     /// IDs cannot be continued.
     #[must_use]
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         matching: ContactMatching,
         surface_enabled: bool,
