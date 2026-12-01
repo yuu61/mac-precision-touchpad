@@ -9,7 +9,7 @@
 //! Suspending the device stops the timers and cancels the lower reads in flight, whose completions are
 //! then dropped ([`session`]). Apple's multitouch packet
 //! is converted into a 30-byte PTP input report. This crate holds everything that does not need WDF; the
-//! driver crate (`drivers/interface/spi`) is the glue.
+//! driver crate (`drivers/spi`) is the glue.
 //!
 //! Modules:
 //! - [`device`]: `SpiTrackpadConfigTable`, the PID-to-family switch, `REPORT_TYPE` and the

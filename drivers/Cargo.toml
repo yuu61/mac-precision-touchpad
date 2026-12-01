@@ -3,16 +3,16 @@
 # Build from this directory. wdk-build locates this manifest by walking up
 # from OUT_DIR to the first Cargo.lock, so keep the target dir in this workspace.
 #
-# Shared dependencies live under infrastructure/ and ../crates/.
+# Shared dependencies live in wdf-support/, build-support/ and ../crates/.
 [workspace]
 resolver = "3"
 members = [
-    "interface/usb",
-    "interface/spi",
-    "interface/bluetooth/hid",
-    "interface/bluetooth/bth",
+    "usb",
+    "spi",
+    "bt-hid-filter",
+    "bth-filter",
 ]
-exclude = ["infrastructure/wdf"]
+exclude = ["wdf-support"]
 
 [workspace.package]
 version = "0.1.0"
@@ -35,7 +35,7 @@ wdk-sys = { version = "=0.5.2", features = ["hid", "usb", "spb"] }
 wdk-panic = "=0.5.0"
 wdk-build = "=0.6.0"
 tracelogging = { version = "=1.2.4", default-features = false, features = ["etw", "macros", "kernel_mode"] }
-wdf-support = { path = "infrastructure/wdf" }
+wdf-support = { path = "wdf-support" }
 amtptp-core = { path = "../crates/amtptp-core" }
 amtptp-usb-bt = { path = "../crates/amtptp-usb-bt" }
 

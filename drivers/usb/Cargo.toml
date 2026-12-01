@@ -1,16 +1,16 @@
 [package]
-name = "amtptp-device-spi-km"
-description = "AmtPtpDeviceSpiKm: KMDF Precision Touchpad driver for Apple SPI trackpads"
+name = "amtptp-device-usb-km"
+description = "AmtPtpDeviceUsbKm: KMDF Precision Touchpad driver for Apple USB trackpads"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-license = "MIT"
-build = "../../infrastructure/build.rs"
+license = "GPL-2.0-only"
+build = "../build-support/build.rs"
 
 [lib]
-# Output file name: AmtPtpDeviceSpiKm.dll (+ AmtPtpDeviceSpiKm.pdb); packaging renames KM images to .sys.
-name = "AmtPtpDeviceSpiKm"
+# Output file name: AmtPtpDeviceUsbKm.dll (+ AmtPtpDeviceUsbKm.pdb); packaging renames KM images to .sys.
+name = "AmtPtpDeviceUsbKm"
 crate-type = ["cdylib"]
 path = "lib.rs"
 test = false
@@ -26,6 +26,7 @@ wdk-panic.workspace = true
 tracelogging.workspace = true
 wdf-support.workspace = true
 amtptp-core.workspace = true
+amtptp-usb-bt.workspace = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

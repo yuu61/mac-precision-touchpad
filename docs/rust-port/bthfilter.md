@@ -6,7 +6,7 @@ C counterpart: it replaces the HIDCLASS detour of `AmtPtpHidFilter` (see [hidfil
 "The data source").
 
 * `crates/amtptp-usb-bt/src/infrastructure/bth.rs`: the pure part, shared with `AmtPtpHidFilter` (host-tested).
-* `drivers/interface/bluetooth/bth`: the KMDF glue (`lib.rs`, `brb.rs`, `sdp.rs`, `interrupt.rs`).
+* `drivers/bth-filter`: the KMDF glue (`lib.rs`, `brb.rs`, `sdp.rs`, `interrupt.rs`).
 
 ## Why
 

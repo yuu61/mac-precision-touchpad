@@ -5,7 +5,7 @@ The SPI report descriptor now has 496 bytes. The settings collection and its ven
 The C driver is `src/AmtPtpDeviceSpiKm` at commit 2edb0f2. The Rust port has two parts:
 
 - `crates/amtptp-core/src/interface/spi` (MIT, `no_std`) holds all the logic that does not need WDF.
-- `drivers/interface/spi` is the KMDF 1.31 glue.
+- `drivers/spi` is the KMDF 1.31 glue.
 
 The porting spec is [`specs/spikm.md`](specs/spikm.md); read its verification addendum too. Bug IDs `SPI-Bn` are the spec's `Bn` (§10.3).
 The policy terms come from the [behavior policy](README.md#behavior-policy):
@@ -121,7 +121,7 @@ The README's excluded inputs are covered by unit tests instead:
 - the bitfield encodings;
 - the pool tag.
 
-## Driver glue (stage 2): `drivers/interface/spi`
+## Driver glue (stage 2): `drivers/spi`
 
 The KMDF driver is a thin layer over the core crate. During the port, its WDF call sequence was compared, path by path, with the `ops` field of the C oracle fixtures:
 

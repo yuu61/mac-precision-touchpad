@@ -97,7 +97,7 @@ cargo xtask help
   samples the local time as `h.m.s.ms` at the start of the command. The local date and version
   are shared by both architectures in an `--arch all` build. The explicit package options take
   precedence over the StampInf `PRIVATE_DRIVER_PACKAGE` environment override.
-- `drivers/infrastructure/version.rs` generates `OUT_DIR/version.rc` and links the compiled resource into each KMDF
+- `drivers/build-support/version.rs` generates `OUT_DIR/version.rc` and links the compiled resource into each KMDF
   image as `VFT_DRV`. It rebuilds when the package version changes. Plain driver builds,
   including `cargo xtask build`, use the crate version as `major.minor.patch.0`.
 - `check`: runs the checks of Rust CI. CI calls the same steps, so a passing local run covers

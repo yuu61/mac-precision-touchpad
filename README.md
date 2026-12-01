@@ -44,10 +44,10 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 
 | Binary | Bus | Framework | Source |
 |---|---|---|---|
-| `AmtPtpDeviceUsbKm.sys` | USB (Wellspring MacBooks, T2, Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/interface/usb/), [core](crates/amtptp-usb-bt/src/usb/) |
-| `AmtPtpDeviceSpiKm.sys` | SPI | KMDF 1.31 | [KMDF](drivers/interface/spi/), [core](crates/amtptp-core/src/spi/) |
-| `AmtPtpHidFilter.sys` | Bluetooth (Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/interface/bluetooth/hid/), [core](crates/amtptp-usb-bt/src/bluetooth/) |
-| `AmtPtpBthFilter.sys` | Bluetooth (Magic Trackpad 2), below HidBth | KMDF 1.31 | [KMDF](drivers/interface/bluetooth/bth/), [core](crates/amtptp-usb-bt/src/bluetooth/bth.rs) |
+| `AmtPtpDeviceUsbKm.sys` | USB (Wellspring MacBooks, T2, Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/usb/), [core](crates/amtptp-usb-bt/src/usb/) |
+| `AmtPtpDeviceSpiKm.sys` | SPI | KMDF 1.31 | [KMDF](drivers/spi/), [core](crates/amtptp-core/src/spi/) |
+| `AmtPtpHidFilter.sys` | Bluetooth (Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/bt-hid-filter/), [core](crates/amtptp-usb-bt/src/bluetooth/) |
+| `AmtPtpBthFilter.sys` | Bluetooth (Magic Trackpad 2), below HidBth | KMDF 1.31 | [KMDF](drivers/bth-filter/), [core](crates/amtptp-usb-bt/src/bluetooth/bth.rs) |
 
 ### Repository layout
 
@@ -55,7 +55,7 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 |---|---|
 | [`crates/amtptp-core/`](crates/amtptp-core/) | MIT `no_std` crate with the touchpad domain, HID codecs and SPI logic. |
 | [`crates/amtptp-usb-bt/`](crates/amtptp-usb-bt/) | GPLv2 `no_std` crate with USB and Bluetooth logic and the shared Apple packet decoder. |
-| [`drivers/`](drivers/) | KMDF workspace with four packages in `interface/` and shared WDF and build code in `infrastructure/`. |
+| [`drivers/`](drivers/) | KMDF workspace with the four driver packages (`usb/`, `spi/`, `bt-hid-filter/`, `bth-filter/`), the shared WDF glue in `wdf-support/` and the shared build script in `build-support/`. |
 | [`packaging/`](packaging/) | INF templates and the PowerShell helper for creating CAB files. |
 | [`tools/`](tools/) | The `xtask` build and packaging utility and the WPR profile in `tracing/` for all four drivers. |
 | [`docs/rust-port/`](docs/rust-port/) | Rust port records and the driver packaging guide. |
@@ -72,7 +72,7 @@ The host crates are organized by subject; every public item has one path.
 | [`amtptp_usb_bt::usb`](crates/amtptp-usb-bt/src/usb.rs) | The USB driver's logic: model table, mode state, lifecycle, reader and features. |
 | [`amtptp_usb_bt::bluetooth`](crates/amtptp-usb-bt/src/bluetooth.rs) | The Bluetooth filters' logic: device state, the read pipeline, and the SDP augmentation and report padding of the lower filter (`bth`). |
 
-The [KMDF callbacks](drivers/interface/) handle Windows requests, queues and power events and call into these modules.
+The [KMDF callbacks](drivers/) handle Windows requests, queues and power events and call into these modules.
 
 Host tests replay the C driver fixtures from the two crates' `tests/` directories.
 

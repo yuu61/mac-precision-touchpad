@@ -2,11 +2,11 @@
 
 This file records the port of `src/AmtPtpHidFilter` (KMDF lower filter, Bluetooth Magic Trackpad 2) to Rust:
 
-* `crates/amtptp-usb-bt/src/interface/bluetooth/io`: the callbacks without the framework: what each one decides, and the order of its framework calls.
-* `crates/amtptp-usb-bt/src/interface/bluetooth`: Bluetooth read classification and HID entry points.
+* `crates/amtptp-usb-bt/src/bluetooth/io`: the callbacks without the framework: what each one decides, and the order of its framework calls.
+* `crates/amtptp-usb-bt/src/bluetooth`: Bluetooth read classification and HID entry points.
 * `crates/amtptp-usb-bt/src/application/bluetooth.rs`: device state, power transitions and read recovery.
 * `crates/amtptp-usb-bt/src/infrastructure/magic_trackpad.rs`: Magic Trackpad 2 transport layouts and packet decoding.
-* `drivers/interface/bluetooth/hid`: the KMDF 1.31 glue.
+* `drivers/bt-hid-filter`: the KMDF 1.31 glue.
 
 The C driver read the trackpad through a patch of HIDCLASS's dispatch table (the detour). The port
 replaced it (2026-11-27) with a *data source*: a vendor collection that the new lower filter
@@ -148,7 +148,7 @@ Cases excluded by the fixture harness itself (README section 6) are covered as f
 * NULL-handle sends (HF-B25) are guarded and have no fixture;
 * the spec's Appendix D golden vectors are in `tests/golden.rs`.
 
-## Driver crate (`drivers/interface/bluetooth/hid`, KMDF 1.31)
+## Driver crate (`drivers/bt-hid-filter`, KMDF 1.31)
 
 The glue makes the WDF and kernel calls the crate asks for, one per trait method. Pure accessors have no effect and are not recorded (fixtures README section 1). Apart from the data source (above), they differ from C in these places:
 

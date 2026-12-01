@@ -1,16 +1,16 @@
 [package]
-name = "amtptp-hid-filter"
-description = "AmtPtpHidFilter: KMDF HID lower filter turning a Bluetooth Magic Trackpad 2 into a Precision Touchpad"
+name = "amtptp-device-spi-km"
+description = "AmtPtpDeviceSpiKm: KMDF Precision Touchpad driver for Apple SPI trackpads"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-license = "GPL-2.0-only"
-build = "../../../infrastructure/build.rs"
+license = "MIT"
+build = "../build-support/build.rs"
 
 [lib]
-# Output file name: AmtPtpHidFilter.dll (+ AmtPtpHidFilter.pdb); packaging renames KM images to .sys.
-name = "AmtPtpHidFilter"
+# Output file name: AmtPtpDeviceSpiKm.dll (+ AmtPtpDeviceSpiKm.pdb); packaging renames KM images to .sys.
+name = "AmtPtpDeviceSpiKm"
 crate-type = ["cdylib"]
 path = "lib.rs"
 test = false
@@ -26,7 +26,6 @@ wdk-panic.workspace = true
 tracelogging.workspace = true
 wdf-support.workspace = true
 amtptp-core.workspace = true
-amtptp-usb-bt.workspace = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

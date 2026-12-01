@@ -11,7 +11,7 @@
 
 mod check;
 mod cli;
-#[path = "../../../drivers/infrastructure/driver_list.rs"]
+#[path = "../../../drivers/build-support/driver_list.rs"]
 #[expect(
     dead_code,
     reason = "the driver build script reads the descriptions; xtask does not"

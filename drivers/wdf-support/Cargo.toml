@@ -1,4 +1,4 @@
-# Shared WDF glue for the AmtPtp drivers. The driver workspace (../..)
+# Shared WDF glue for the AmtPtp drivers. The driver workspace (..)
 # uses this path dependency with its KMDF bindings. Its build script reads the workspace's
 # [workspace.metadata.wdk.driver-model] (via wdk-build) and emits
 # cfg(driver_model__driver_type = "KMDF").
@@ -26,7 +26,7 @@ doctest = false
 wdk-build = "=0.6.0"
 
 [dependencies]
-amtptp-core = { path = "../../../crates/amtptp-core" }
+amtptp-core = { path = "../../crates/amtptp-core" }
 # USB setup structures and the KMDF HID transfer-packet type.
 wdk-sys = { version = "=0.5.2", features = ["hid", "usb"] }
 

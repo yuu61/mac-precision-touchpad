@@ -1,16 +1,16 @@
 [package]
-name = "amtptp-device-usb-km"
-description = "AmtPtpDeviceUsbKm: KMDF Precision Touchpad driver for Apple USB trackpads"
+name = "amtptp-bth-filter"
+description = "AmtPtpBthFilter: KMDF lower filter below HidBth that declares the Magic Trackpad 2 multitouch reports to HIDCLASS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license = "GPL-2.0-only"
-build = "../../infrastructure/build.rs"
+build = "../build-support/build.rs"
 
 [lib]
-# Output file name: AmtPtpDeviceUsbKm.dll (+ AmtPtpDeviceUsbKm.pdb); packaging renames KM images to .sys.
-name = "AmtPtpDeviceUsbKm"
+# Output file name: AmtPtpBthFilter.dll (+ AmtPtpBthFilter.pdb); packaging renames KM images to .sys.
+name = "AmtPtpBthFilter"
 crate-type = ["cdylib"]
 path = "lib.rs"
 test = false
@@ -25,13 +25,12 @@ wdk-sys.workspace = true
 wdk-panic.workspace = true
 tracelogging.workspace = true
 wdf-support.workspace = true
-amtptp-core.workspace = true
 amtptp-usb-bt.workspace = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
-# [lib] name must equal the C binary name (CamelCase).
+# [lib] name is the driver binary name (CamelCase).
 non_snake_case = { level = "allow", priority = 1 }
 
 [lints.clippy]
