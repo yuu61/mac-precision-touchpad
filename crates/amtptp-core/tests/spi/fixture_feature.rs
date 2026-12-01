@@ -2,7 +2,7 @@
 //!
 //! GET: [`check_xfer_packet`] then [`get_feature`]; the reply's bytes are written to the start of the
 //! report buffer as allocated (`rbuf`) and diffed against it (`chg`). SET: the flags `pio/prb/prt` are
-//! first brought to `*_in` with SET requests, then the request runs through [`DeviceRuntime::set_feature`]
+//! first brought to `*_in` with SET requests, then the request runs through [`set_feature`]
 //! with the first `min(blen, 2)` bytes of `rbuf`. No record has a `wdf` failure: every status here comes
 //! from driver code.
 //!
@@ -13,10 +13,12 @@
 use super::common;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA};
-use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, SelectiveReportBits};
-use amtptp_core::spi::feature::{SET_FEATURE_READ_LEN, check_xfer_packet, get_feature};
+use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
+use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
+use amtptp_core::spi::feature::{
+    SET_FEATURE_READ_LEN, check_xfer_packet, get_feature, set_feature,
+};
 use amtptp_core::spi::runtime::DeviceRuntime;
-use amtptp_core::spi::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 use common::{Record, Tally, chg, load};
 
 const GET_OK: &str = "GET: bytes written, success";
@@ -31,19 +33,16 @@ fn preset(rt: &DeviceRuntime, r: &Record) {
     let prb = r.get("prb_in") == "1";
     let prt = r.get("prt_in") == "1";
     let mode = if pio { 3_u8 } else { 0 };
-    assert_eq!(rt.set_feature(4, 2, Some(&[4, mode])), STATUS_SUCCESS);
+    let s = rt.reporting();
+    assert_eq!(set_feature(s, 4, 2, Some(&[4, mode])), STATUS_SUCCESS);
     let bits = u8::from(prt) | (u8::from(prb) << 1);
-    assert_eq!(rt.set_feature(6, 2, Some(&[6, bits])), STATUS_SUCCESS);
-    let s = rt.ptp_settings();
-    assert_eq!(
-        (s.input_on(), s.report_button(), s.report_touch()),
-        (pio, prb, prt)
-    );
+    assert_eq!(set_feature(s, 6, 2, Some(&[6, bits])), STATUS_SUCCESS);
+    assert_eq!(flags(rt), (pio, prb, prt));
 }
 
 fn flags(rt: &DeviceRuntime) -> (bool, bool, bool) {
-    let s = rt.ptp_settings();
-    (s.input_on(), s.report_button(), s.report_touch())
+    let s = rt.reporting();
+    (s.input_on(), s.switches().button, s.switches().surface)
 }
 
 #[test]
@@ -104,7 +103,7 @@ fn feature_reports() {
                     // The glue passes min(reportBufferLen, 2) bytes (None for a NULL buffer).
                     let take = (blen as usize).min(SET_FEATURE_READ_LEN).min(rbuf.len());
                     let report = rb_present.then(|| &rbuf[..take]);
-                    rt.set_feature(report_id, blen, report)
+                    set_feature(rt.reporting(), report_id, blen, report)
                 };
                 if report_id == REPORTID_FUNCSWITCH && check_xfer_packet(inlen, user_buffer).is_ok()
                 {
@@ -117,8 +116,8 @@ fn feature_reports() {
                     assert_eq!(status, expected, "{ctx}: status");
                     let (pio, _, _) = before;
                     let flags_after = if status == STATUS_SUCCESS && blen >= 2 {
-                        let bits = SelectiveReportBits::from_byte(rbuf[1]);
-                        (pio, bits.button_report, bits.surface_report)
+                        let switches = switches_from_byte(rbuf[1]);
+                        (pio, switches.button, switches.surface)
                     } else {
                         before
                     };

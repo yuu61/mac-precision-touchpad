@@ -4,13 +4,15 @@
 
 mod descriptors;
 
+use amtptp_core::domain::ContactTracker;
+use amtptp_core::domain::Reporting;
 use amtptp_core::hid::descriptor::SPI_CONTACT_ID_LOGICAL_MAX;
-use amtptp_core::hid::feature::{HQA_REPORT, SelectiveReportBits};
+use amtptp_core::hid::feature::HQA_REPORT;
+use amtptp_core::hid::status::*;
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, lookup_trackpad};
-use amtptp_core::spi::feature::{check_xfer_packet, get_feature};
+use amtptp_core::spi::feature::{check_xfer_packet, get_feature, set_feature};
 use amtptp_core::spi::input::{SpiPacket, build_report, lower_read_length};
-use amtptp_core::spi::runtime::{ContactTracker, DeviceRuntime};
-use amtptp_core::spi::status::*;
+use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::wire::{POOL_TAG, with_set_state_packet};
 
 fn packet_with_fingers(n: u8, click: u8, fingers: &[(i16, i16, i16, i16, i16)]) -> Vec<u8> {
@@ -37,7 +39,7 @@ fn worked_example_spec_7_4() {
         &SpiPacket::new(&pkt),
         info,
         0,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut contacts,
     )
     .to_bytes();
@@ -119,7 +121,10 @@ fn selective_reporting_shapes_the_input_report() {
         let rt = DeviceRuntime::new();
         rt.restart_clock(10_000_000);
         let mut tracker = ContactTracker::new();
-        assert_eq!(rt.set_feature(6, 2, Some(&[6, bits])), STATUS_SUCCESS);
+        assert_eq!(
+            set_feature(rt.reporting(), 6, 2, Some(&[6, bits])),
+            STATUS_SUCCESS
+        );
         let r = rt
             .complete_lower_read(info, &mut tracker, 76, &pkt, || 0)
             .unwrap();
@@ -134,7 +139,7 @@ fn selective_reporting_shapes_the_input_report() {
             assert_eq!(r[1..6], [0x03, 0xF2, 0x12, 0x7A, 0x12]);
         }
         // A restart (PrepareHardware) restores both switches.
-        rt.ptp_settings().reset_selective_reporting();
+        rt.reporting().reset();
         let r = rt
             .complete_lower_read(info, &mut tracker, 76, &pkt, || 0)
             .unwrap();
@@ -159,7 +164,7 @@ fn contact_flags_and_coordinate_clamping() {
         &SpiPacket::new(&pkt),
         info,
         0,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut contacts,
     )
     .to_bytes();
@@ -188,7 +193,7 @@ fn contact_flags_and_coordinate_clamping() {
         &SpiPacket::new(&pkt),
         info,
         0,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut ContactTracker::new(),
     )
     .to_bytes();
@@ -201,7 +206,7 @@ fn contact_flags_and_coordinate_clamping() {
         &SpiPacket::new(&pkt),
         f1,
         0,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut ContactTracker::new(),
     )
     .to_bytes();
@@ -223,7 +228,7 @@ fn multi_finger_tracking_and_liftoff_frame() {
         &SpiPacket::new(&f0),
         info,
         0,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut contacts,
     );
     assert_eq!(r0.contact_count, 2);
@@ -242,7 +247,7 @@ fn multi_finger_tracking_and_liftoff_frame() {
         &SpiPacket::new(&f1),
         info,
         10,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut contacts,
     );
     assert_eq!(r1.contact_count, 2);
@@ -260,7 +265,7 @@ fn multi_finger_tracking_and_liftoff_frame() {
         &SpiPacket::new(&f1),
         info,
         20,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut contacts,
     );
     assert_eq!(r2.contact_count, 1);
@@ -285,7 +290,10 @@ fn input_mode_feature_gates_spi_reporting() {
     assert_eq!((r[28], r[29]), (1, 1));
 
     // Mode 0 (mouse collection) gates both surface and button reporting.
-    assert_eq!(rt.set_feature(4, 2, Some(&[4, 0])), STATUS_SUCCESS);
+    assert_eq!(
+        set_feature(rt.reporting(), 4, 2, Some(&[4, 0])),
+        STATUS_SUCCESS
+    );
     contacts.reset();
     let r_off = rt
         .complete_lower_read(info, &mut contacts, 76, &pkt, || 0)
@@ -293,7 +301,7 @@ fn input_mode_feature_gates_spi_reporting() {
     assert_eq!((r_off[28], r_off[29]), (0, 0));
 
     // PrepareHardware reset restores input_on = true alongside selective reporting.
-    rt.ptp_settings().reset_selective_reporting();
+    rt.reporting().reset();
     let r_on = rt
         .complete_lower_read(info, &mut contacts, 76, &pkt, || 0)
         .unwrap();
@@ -380,7 +388,10 @@ fn feature_checks_spec_4_6() {
     assert_eq!(get_feature(8, 256, true).status, STATUS_INVALID_BUFFER_SIZE);
     assert_eq!(get_feature(8, 257, true).write, HQA_REPORT);
     let rt = DeviceRuntime::new();
-    assert_eq!(rt.set_feature(9, 4, Some(&[9, 1, 2])), STATUS_NOT_SUPPORTED);
+    assert_eq!(
+        set_feature(rt.reporting(), 9, 4, Some(&[9, 1, 2])),
+        STATUS_NOT_SUPPORTED
+    );
 }
 
 #[test]

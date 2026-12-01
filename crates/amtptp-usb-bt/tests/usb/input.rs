@@ -10,16 +10,17 @@
 //! while raw mode is requested it queues the mode recovery.
 
 use super::common;
-use amtptp_usb_bt::usb::config::TrackpadType;
+use amtptp_usb_bt::wellspring::config::TrackpadType;
 
 use super::fake::FakeHw;
 use super::model::{completion, with_parked_reads};
+use amtptp_core::domain::Reporting;
 use amtptp_core::hid::input::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
+use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use amtptp_usb_bt::usb::config::UsbModel;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::reader::{Packet, interrupt_packet};
-use amtptp_usb_bt::usb::state::{DeviceState, InputGates};
-use amtptp_usb_bt::usb::status::{Completion, STATUS_BUFFER_TOO_SMALL};
+use amtptp_usb_bt::usb::state::DeviceState;
 use common::{Record, Tally, hex, kv, load, num, status, to_hex};
 
 /// Fields of a record, with the `kind=defaults` line applied to random records.
@@ -84,12 +85,12 @@ fn out_hex(case: &Case<'_>) -> String {
 fn expected_frame0_report(
     cfg: &UsbModel,
     packet: &[u8],
-    gates: InputGates,
+    gates: Reporting,
 ) -> ([u8; PTP_REPORT_LEN], bool) {
     let mut report = [0_u8; PTP_REPORT_LEN];
     report[0] = 0x05;
-    report[49] = u8::from(gates.report_button && packet[31] != 0);
-    if !gates.report_touch {
+    report[49] = u8::from(gates.button && packet[31] != 0);
+    if !gates.surface {
         return (report, true);
     }
     let x_span = cfg.profile.x.max - cfg.profile.x.min;
@@ -261,7 +262,7 @@ fn replay(case: &Case<'_>, prev_out: Option<&str>, exact_c_matches: &mut usize) 
         if completion.is_some_and(|c| c.status == 0) {
             let buf = first_buf.expect("completed request buffer");
             let (spec_report, matches_c) =
-                expected_frame0_report(state.config(), &packet, state.input_gates());
+                expected_frame0_report(state.config(), &packet, state.reporting());
             assert_eq!(&buf[..PTP_REPORT_LEN], &spec_report, "{id}: spec report");
             assert_eq!(
                 &buf[PTP_REPORT_LEN..],

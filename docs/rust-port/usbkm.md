@@ -5,10 +5,10 @@ The KMDF driver now also handles the Wellspring MacBooks and the USB Magic Track
 The C driver is `src/AmtPtpDeviceUsbKm` at commit 2edb0f2. The Rust port has two parts:
 
 - `crates/amtptp-usb-bt` (GPL-2.0-only, `no_std`) holds the logic that runs without WDF. USB
-  lifecycle and mode transitions are under `src/application/usb`, and the model table and packet
-  decoders are under `src/infrastructure`. The `src/interface/usb.rs` rustdoc describes the
-  contract for the glue.
-- `drivers/interface/usb` is the KMDF 1.31 glue. Entries below marked *glue* are decisions the
+  lifecycle, mode transitions, the model table (`usb::config`) and the glue's entry points are
+  under `src/usb`, and the packet formats under `src/wellspring`. The `src/usb.rs` rustdoc describes
+  the contract for the glue.
+- `drivers/usb` is the KMDF 1.31 glue. Entries below marked *glue* are decisions the
   glue has to implement; the core provides the constants or functions for them.
 
 The porting spec is [`specs/usbkm.md`](specs/usbkm.md), including its verification addendum. Bug IDs `KM-Bn` are the spec's `Bn` (§10.1).
@@ -27,7 +27,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | KM-B3 | PRESERVED (P1) wire, FIXED (P2) buffer | Both setup packets keep `wLength = 4` (`wellspring::WELLSPRING_DATA_LEN`). The SET_REPORT data stage is `[buf0, mode, buf2, buf3]`. The buffer is a full 4 bytes, zeroed by `set_wellspring_mode`, so there is no pool overrun on the read and no over-read on the write. Bytes the device does not return are `00`. |
 | KM-B4 | FIXED (P2) | The port does not allocate a buffer per transfer: one 4-byte buffer lives under the mode-switch lock (`DeviceContext::mode_switch_lock`). No allocation can fail, and there is no `WdfObjectDelete(NULL)`. |
 | KM-B5 | PRESERVED (P3) | The GET_REPORT byte count is not checked. |
-| KM-B6 | FIXED (P2) | When `WdfRequestRetrieveOutputMemory` fails for a dequeued READ_REPORT, the read pipeline (`amtptp_core::hid::pipeline::deliver_to_parked_read`) completes it with that status and Information 0. In C it leaked, non-cancelable, and removal hung. This failure takes precedence over DATA_ERROR, as in the C order. |
+| KM-B6 | FIXED (P2) | When `WdfRequestRetrieveOutputMemory` fails for a dequeued READ_REPORT, the read pipeline (`amtptp_core::io::pipeline::deliver_to_parked_read`) completes it with that status and Information 0. In C it leaked, non-cancelable, and removal hung. This failure takes precedence over DATA_ERROR, as in the C order. |
 | KM-B7 | FIXED (P2) | When the output buffer is shorter than 50 bytes, the request is completed with `STATUS_BUFFER_TOO_SMALL` (the `WdfMemoryCopyFromBuffer` status) and nothing is written. In C it leaked. DATA_ERROR takes precedence, as in the C order. |
 | KM-B8 | PRESERVED (P1) | More than 5 finger blocks give `ReadReportResult::DataError`, which completes with `STATUS_DATA_ERROR` and Information 0. The check sits inside the `PtpReportTouch` gate. |
 | KM-B9 | FIXED (P3) | `lifecycle::configure_continuous_reader` returns the `WdfUsbTargetPipeConfigContinuousReader` status, and PrepareHardware fails with it. |
@@ -36,7 +36,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | KM-B12 | FIXED (P2) *glue* | `WdfPdoInitAllowForwardingRequestToParent` (a PDO-only API, rejected by KMDF on a filter `DeviceInit`, with a verifier break) is not called. It has no other effect. The wire test asserts the DeviceAdd call list without it. |
 | KM-B13 | PRESERVED (P1) | GET/SET_FEATURE complete with Information 0 (`feature::get_feature` / `set_feature` return `Completion::status`). |
 | KM-B14 | FIXED (Step 2) | `SET_FEATURE` 0x04 with `reportBufferLen < 2` returns `STATUS_INVALID_BUFFER_SIZE` with no transfer. Mode 0 (`PTP_COLLECTION_MOUSE`) switches Wellspring mode off when on and completes with `STATUS_SUCCESS` (or the transfer status); mode 3 switches Wellspring mode on when off; other mode values succeed with no action. Packets arriving while Wellspring mode is off are discarded without dequeuing `READ_REPORT` (`input::process_packet`). |
-| KM-B15 | FIXED (P3) | SET_FEATURE 0x06 sets `PtpReportTouch` from bit 0 (Surface Switch) and `PtpReportButton` from bit 1 (Button Switch) of byte 1 (`feature::selective_report_bits`); the reader completion honours them. A report without byte 1 changes nothing. |
+| KM-B15 | FIXED (P3) | SET_FEATURE 0x06 sets `PtpReportTouch` from bit 0 (Surface Switch) and `PtpReportButton` from bit 1 (Button Switch) of byte 1 (`amtptp_core::hid::feature::decode_set_feature`, shared with SPI and BT since audit S4); the reader completion honours them. A report without byte 1 changes nothing. |
 | KM-B16 | FIXED (P2) *glue* | A NULL `reportBuffer` is passed to the core as an empty slice. GET 0x07/0x08 and SET 0x04 then return `STATUS_INVALID_BUFFER_SIZE`. |
 | KM-B17 | FIXED (Step 2) | `get_device_attributes` writes the complete 32-byte structure with zeroed reserved fields. |
 | KM-B18 | FIXED (Step 2) | `ptp_hid::contact_tracker::ContactTracker` maintains persistent `ContactID`s by nearest-neighbor matching, synthesizes 1-frame `TipSwitch = 0` liftoff reports, and latches `Confidence = 0` palms (`major >= 2500 \|\| minor >= 2500`). |
@@ -144,7 +144,7 @@ status is traced in `UsbIo::configure_continuous_reader`.
 - The reader completion is `reader::interrupt_packet`: the packet is validated first (a bad-length packet must
   leave the pended request queued), and then, under the pipeline lock, the mode is checked again before
   `WdfIoQueueRetrieveNextRequest`, the report, the output memory and the copy
-  (`amtptp_core::hid::pipeline::deliver_to_parked_read`). A mode switch that gets in between drops the frame and
+  (`amtptp_core::io::pipeline::deliver_to_parked_read`). A mode switch that gets in between drops the frame and
   leaves the request queued; before, the request was taken first and then failed with `STATUS_UNSUCCESSFUL`.
 - The core cannot express the DeviceAdd sequence (WDF owns `DeviceInit` and the context memory). The glue must
   follow the crate docs: `WdfFdoInitSetFilter`, PnP callbacks (prepare, D0Entry, D0Exit only), `WdfDeviceCreate`,
@@ -157,7 +157,7 @@ status is traced in `UsbIo::configure_continuous_reader`.
   and the transfer pair are one step, so two switches never interleave. D0Exit stops the interrupt pipe before it
   takes the lock.
 
-## Driver (stage 2): `drivers/interface/usb`
+## Driver (stage 2): `drivers/usb`
 
 The KMDF glue makes the WDF calls and leaves the hardware-independent decisions to the core.
 
@@ -184,7 +184,7 @@ The KMDF glue makes the WDF calls and leaves the hardware-independent decisions 
 - **Framework copies.** The descriptors and the READ_REPORT go through `WdfRequestRetrieveOutputMemory` and
   `WdfMemoryCopyFromBuffer`, so the copy status is the framework's own. The attributes go through
   `WdfRequestRetrieveOutputBuffer(Request, 32, ..)`. For the READ_REPORT the read pipeline decides the precedence
-  (`amtptp_core::hid::pipeline::deliver_to_parked_read`); for the descriptors the WDFMEMORY wrapper
+  (`amtptp_core::io::pipeline::deliver_to_parked_read`); for the descriptors the WDFMEMORY wrapper
   `queue::RequestOutputMemory` does the copy.
 - **Wellspring transfers.** The setup packet handed to WDF is the one the C builds
   (`WDF_USB_CONTROL_SETUP_PACKET_INIT` plus `Type = Class`). It is the core's `UsbSetupPacket::to_bytes` with

@@ -1,4 +1,4 @@
-//! A recording model of the framework behind the read pipeline (`amtptp_core::hid::pipeline`).
+//! A recording model of the framework behind the read pipeline (`amtptp_core::io::pipeline`).
 //!
 //! It implements the pipeline's traits the way a driver does, one framework call per method, and
 //! records every call in order ([`Framework::calls`]). The tests drive the same functions the
@@ -14,11 +14,11 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use amtptp_core::hid::pipeline::{
+use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_NO_MORE_ENTRIES};
+use amtptp_core::io::pipeline::{
     Clock, Delivery, LockedIo, LockedReads, LowerReads, ReadPipeline, UpperReads,
 };
-use amtptp_core::hid::read_tracker::ReadTicket;
-use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_NO_MORE_ENTRIES};
+use amtptp_core::io::read_tracker::ReadTicket;
 
 /// A lower read: `l<n>` in the call log.
 pub type Read = u32;

@@ -4,12 +4,15 @@ use super::report;
 use crate::common::hex;
 use crate::fake::FakeHw;
 use amtptp_core::domain::ContactTracker;
-use amtptp_usb_bt::usb::config::{TrackpadType, config_for_pid};
-use amtptp_usb_bt::usb::feature::{SetFeaturePacket, set_feature};
+use amtptp_core::domain::Reporting;
+use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
+use amtptp_core::hid::status::Completion;
+use amtptp_usb_bt::usb::config::config_for_pid;
+use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::input::{PacketAction, parse_packet};
 use amtptp_usb_bt::usb::lifecycle;
-use amtptp_usb_bt::usb::state::{DeviceState, InputGates};
-use amtptp_usb_bt::usb::status::Completion;
+use amtptp_usb_bt::usb::state::DeviceState;
+use amtptp_usb_bt::wellspring::config::TrackpadType;
 
 /// Original UMDF fixture inputs and reports, with corrected MT2 Y origin from Step 2.
 #[test]
@@ -26,7 +29,7 @@ fn legacy_usb_families_report_through_kmdf() {
             let mut empty = vec![0; model.profile.tp_type.header() as usize];
             if model.profile.tp_type == TrackpadType::Type5 {
                 assert_eq!(
-                    parse_packet(model, &pkt, InputGates::ON, 0xff, &mut contacts),
+                    parse_packet(model, &pkt, Reporting::POWER_ON, 0xff, &mut contacts),
                     PacketAction::Discard,
                     "MT2 USB frames without 0x02 report ID must be discarded"
                 );
@@ -36,7 +39,7 @@ fn legacy_usb_families_report_through_kmdf() {
             let bytes = report(parse_packet(
                 model,
                 &pkt,
-                InputGates::ON,
+                Reporting::POWER_ON,
                 0xff,
                 &mut contacts,
             ));
@@ -44,7 +47,7 @@ fn legacy_usb_families_report_through_kmdf() {
             let up = report(parse_packet(
                 model,
                 &empty,
-                InputGates::ON,
+                Reporting::POWER_ON,
                 0x100,
                 &mut contacts,
             ));

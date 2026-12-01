@@ -44,10 +44,10 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 
 | Binary | Bus | Framework | Source |
 |---|---|---|---|
-| `AmtPtpDeviceUsbKm.sys` | USB (Wellspring MacBooks, T2, Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/interface/usb/), [core](crates/amtptp-usb-bt/src/interface/usb/) |
-| `AmtPtpDeviceSpiKm.sys` | SPI | KMDF 1.31 | [KMDF](drivers/interface/spi/), [core](crates/amtptp-core/src/interface/spi/) |
-| `AmtPtpHidFilter.sys` | Bluetooth (Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/interface/bluetooth/hid/), [core](crates/amtptp-usb-bt/src/interface/bluetooth/) |
-| `AmtPtpBthFilter.sys` | Bluetooth (Magic Trackpad 2), below HidBth | KMDF 1.31 | [KMDF](drivers/interface/bluetooth/bth/), [core](crates/amtptp-usb-bt/src/infrastructure/bth.rs) |
+| `AmtPtpDeviceUsbKm.sys` | USB (Wellspring MacBooks, T2, Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/usb/), [core](crates/amtptp-usb-bt/src/usb/) |
+| `AmtPtpDeviceSpiKm.sys` | SPI | KMDF 1.31 | [KMDF](drivers/spi/), [core](crates/amtptp-core/src/spi/) |
+| `AmtPtpHidFilter.sys` | Bluetooth (Magic Trackpad 2) | KMDF 1.31 | [KMDF](drivers/bt-hid-filter/), [core](crates/amtptp-usb-bt/src/bluetooth/) |
+| `AmtPtpBthFilter.sys` | Bluetooth (Magic Trackpad 2), below HidBth | KMDF 1.31 | [KMDF](drivers/bth-filter/), [core](crates/amtptp-usb-bt/src/bluetooth/bth.rs) |
 
 ### Repository layout
 
@@ -55,19 +55,24 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 |---|---|
 | [`crates/amtptp-core/`](crates/amtptp-core/) | MIT `no_std` crate with the touchpad domain, HID codecs and SPI logic. |
 | [`crates/amtptp-usb-bt/`](crates/amtptp-usb-bt/) | GPLv2 `no_std` crate with USB and Bluetooth logic and the shared Apple packet decoder. |
-| [`drivers/`](drivers/) | KMDF workspace with four packages in `interface/` and shared WDF and build code in `infrastructure/`. |
+| [`drivers/`](drivers/) | KMDF workspace with the four driver packages (`usb/`, `spi/`, `bt-hid-filter/`, `bth-filter/`), the shared WDF glue in `wdf-support/` and the shared build script in `build-support/`. |
 | [`packaging/`](packaging/) | INF templates and the PowerShell helper for creating CAB files. |
 | [`tools/`](tools/) | The `xtask` build and packaging utility and the WPR profile in `tracing/` for all four drivers. |
-| [`docs/rust-port/`](docs/rust-port/) | Rust port records and the driver packaging guide. |
+| [`docs/`](docs/) | The [architecture](docs/architecture.md) overview, and in [`rust-port/`](docs/rust-port/) the port records and the driver packaging guide. |
 
-The input-reporting path is organized into four layers.
+The host crates are organized by subject; every public item has one path.
 
-| Layer | Responsibility |
+| Module | Responsibility |
 |---|---|
-| Domain | The [contact tracker](crates/amtptp-core/src/domain.rs) maintains identity, confidence and liftoff across frames. |
-| Application | The [reporting use case](crates/amtptp-core/src/application/input.rs) applies surface and button reporting settings to decoded observations. The [USB and Bluetooth policies](crates/amtptp-usb-bt/src/application/) manage device state, power transitions and recovery. |
-| Infrastructure | [Apple model tables and packet codecs](crates/amtptp-usb-bt/src/infrastructure/) supply the transport layout and contact observations. The [HID codecs](crates/amtptp-core/src/infrastructure/hid.rs) encode frames as 30- or 50-byte reports. |
-| Interface | [KMDF callbacks](drivers/interface/) handle Windows requests, queues and power events. The host crates' `interface/` modules translate transport operations into calls to the application layer and codecs. |
+| [`amtptp_core::domain`](crates/amtptp-core/src/domain.rs) | The contact tracker (identity, confidence and liftoff across frames), the reporting settings `SET_FEATURE` writes, and the use case that applies them to decoded observations. |
+| [`amtptp_core::hid`](crates/amtptp-core/src/hid.rs) | HID wire formats: descriptors, feature and input reports (30 or 50 bytes), IOCTL codes and statuses. |
+| [`amtptp_core::io`](crates/amtptp-core/src/io.rs) | The read pipeline the drivers share: lower reads in flight, the order of upper completions, the Scan Time clock and failure runs. |
+| [`amtptp_core::spi`](crates/amtptp-core/src/spi.rs) | The SPI driver's logic. |
+| [`amtptp_usb_bt::wellspring`](crates/amtptp-usb-bt/src/wellspring.rs) | Apple packet formats and geometry shared by USB and Bluetooth. |
+| [`amtptp_usb_bt::usb`](crates/amtptp-usb-bt/src/usb.rs) | The USB driver's logic: model table, mode state, lifecycle, reader and features. |
+| [`amtptp_usb_bt::bluetooth`](crates/amtptp-usb-bt/src/bluetooth.rs) | The Bluetooth filters' logic: device state, the read pipeline, and the SDP augmentation and report padding of the lower filter (`bth`). |
+
+The [KMDF callbacks](drivers/) handle Windows requests, queues and power events and call into these modules.
 
 Host tests replay the C driver fixtures from the two crates' `tests/` directories.
 

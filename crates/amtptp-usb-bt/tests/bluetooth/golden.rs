@@ -2,9 +2,14 @@
 //! updated for Step 2 descriptor cleanup, `ContactTracker` hardware-ID liftoff synthesis, and
 //! `SET_FEATURE 0x04` input-mode gating.
 
-use amtptp_core::hid::feature::HQA_REPORT;
-use amtptp_core::hid::feature::SelectiveReportBits;
+use amtptp_core::domain::{ContactTracker, FeatureChange, Reporting};
+use amtptp_core::hid::feature::{HQA_REPORT, get_feature_report};
+use amtptp_core::hid::hidport::check_xfer_length;
+use amtptp_core::hid::status::{
+    STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+};
 use amtptp_usb_bt::bluetooth::*;
+use amtptp_usb_bt::wellspring::input::mt2_contact as parse_finger;
 
 fn h(s: &str) -> Vec<u8> {
     s.split_whitespace()
@@ -71,7 +76,7 @@ fn d2_whole_bt_packet() {
             58,
             &buffer,
             0,
-            SelectiveReportBits::POWER_ON,
+            Reporting::POWER_ON,
             &mut ContactTracker::new(),
         )
         .to_vec(),
@@ -87,12 +92,14 @@ fn selective_reporting_shapes_the_input_report() {
     let state = DeviceState::new();
     let mut tracker = ContactTracker::new();
     for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
-        state.apply_feature_change(decode_set_feature(0x06, &[0x06, bits]).unwrap());
+        state
+            .reporting()
+            .apply(decode_set_feature(0x06, &[0x06, bits]).unwrap());
         let r = build_report(
             packet.len(),
             &buffer,
             0,
-            state.effective_reporting(),
+            state.reporting().effective(),
             &mut tracker,
         );
         assert_eq!((r[48], r[49]), (contacts, button), "switch byte {bits}");
@@ -100,8 +107,8 @@ fn selective_reporting_shapes_the_input_report() {
             assert!(r[1..46].iter().all(|&b| b == 0), "no contact data");
         }
     }
-    state.reset_selective_reporting();
-    assert_eq!(state.selective_reporting(), SelectiveReportBits::POWER_ON);
+    state.reporting().reset();
+    assert_eq!(state.reporting().switches(), Reporting::POWER_ON);
 }
 
 #[test]
@@ -117,27 +124,29 @@ fn input_mode_0x04_gates_hidfilter_delivery() {
         packet.len(),
         &buffer,
         0,
-        state.effective_reporting(),
+        state.reporting().effective(),
         &mut tracker,
     );
     assert_eq!((r_on[48], r_on[49]), (1, 1));
     assert!(tracker.has_active_contacts());
 
     // SET_FEATURE 0x04 mode 0 (mouse collection) suppresses both surface and button and resets contacts.
-    state.apply_feature_change(decode_set_feature(0x04, &[0x04, 0x00]).unwrap());
+    state
+        .reporting()
+        .apply(decode_set_feature(0x04, &[0x04, 0x00]).unwrap());
     let r_off = build_report(
         packet.len(),
         &buffer,
         0,
-        state.effective_reporting(),
+        state.reporting().effective(),
         &mut tracker,
     );
     assert_eq!((r_off[48], r_off[49]), (0, 0));
     assert!(!tracker.has_active_contacts());
 
     // PrepareHardware restores ptp_input_on = true.
-    state.reset_selective_reporting();
-    assert_eq!(state.effective_reporting(), SelectiveReportBits::POWER_ON);
+    state.reporting().reset();
+    assert_eq!(state.reporting().effective(), Reporting::POWER_ON);
 }
 
 #[test]
@@ -146,26 +155,14 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
 
     // Pre-touch hover (touch_major = 0) produces ContactCount = 0.
     let hover = h("31 00 00 00 00 00 00 00 00 14 00 00 07");
-    let r0 = build_report(
-        hover.len(),
-        &hover,
-        0,
-        SelectiveReportBits::POWER_ON,
-        &mut tracker,
-    );
+    let r0 = build_report(hover.len(), &hover, 0, Reporting::POWER_ON, &mut tracker);
     assert_eq!(r0[48], 0);
 
     // Two contacts touch down: ID 7 (normal) and ID 12 (palm: minor = 0xad > 0xac -> Confidence = 0).
     let down = h("31 00 00 00
         00 00 00 00 14 14 00 00 07
         64 00 19 00 14 ad 00 00 0c");
-    let r1 = build_report(
-        down.len(),
-        &down,
-        10,
-        SelectiveReportBits::POWER_ON,
-        &mut tracker,
-    );
+    let r1 = build_report(down.len(), &down, 10, Reporting::POWER_ON, &mut tracker);
     assert_eq!(r1[48], 2);
     assert_eq!((r1[1], r1[2]), (0x03, 7));
     assert_eq!((r1[10], r1[11]), (0x02, 12));
@@ -174,13 +171,7 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
     // coordinates in the liftoff record, and lifts explicitly; liftoff still reports its last touch
     // coordinates (3778, 2279).
     let lift = h("31 00 00 00 00 00 00 00 00 14 00 00 0c");
-    let r2 = build_report(
-        lift.len(),
-        &lift,
-        20,
-        SelectiveReportBits::POWER_ON,
-        &mut tracker,
-    );
+    let r2 = build_report(lift.len(), &lift, 20, Reporting::POWER_ON, &mut tracker);
     assert_eq!(r2[48], 2);
     assert_eq!(
         (r2[1], r2[2]),
@@ -203,13 +194,7 @@ fn mt2_hardware_id_tracking_and_liftoff_synthesis() {
 
     // Subsequent empty header emits ContactCount = 0.
     let empty = h("31 00 00 00");
-    let r3 = build_report(
-        empty.len(),
-        &empty,
-        30,
-        SelectiveReportBits::POWER_ON,
-        &mut tracker,
-    );
+    let r3 = build_report(empty.len(), &empty, 30, Reporting::POWER_ON, &mut tracker);
     assert_eq!(r3[48], 0);
 }
 
@@ -234,7 +219,7 @@ fn d3_length_classification() {
         4,
         &[0x31, 0x01, 0, 0],
         0,
-        SelectiveReportBits::POWER_ON,
+        Reporting::POWER_ON,
         &mut ContactTracker::new(),
     );
     assert_eq!((r[48], r[49]), (0, 1));
@@ -261,7 +246,9 @@ fn d5_feature_requests() {
     }
     let state = DeviceState::new();
     for (bytes, on) in [([0x04_u8, 0x03], true), ([0x04, 0x00], false)] {
-        state.apply_feature_change(decode_set_feature(0x04, &bytes).unwrap());
+        state
+            .reporting()
+            .apply(decode_set_feature(0x04, &bytes).unwrap());
         assert_eq!(state.snapshot().ptp_input_on, on);
     }
     assert_eq!(
@@ -273,7 +260,9 @@ fn d5_feature_requests() {
         (0x02, true, false),
         (0x01, false, true),
     ] {
-        state.apply_feature_change(decode_set_feature(0x06, &[0x06, byte]).unwrap());
+        state
+            .reporting()
+            .apply(decode_set_feature(0x06, &[0x06, byte]).unwrap());
         let s = state.snapshot();
         assert_eq!((s.ptp_report_button, s.ptp_report_touch), (button, touch));
     }

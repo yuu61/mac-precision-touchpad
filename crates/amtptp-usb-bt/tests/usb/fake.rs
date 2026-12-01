@@ -11,16 +11,17 @@
     reason = "Each integration test target uses a different subset of these helpers"
 )]
 
-use amtptp_usb_bt::usb::status::STATUS_INVALID_DEVICE_STATE;
+use amtptp_core::hid::status::STATUS_INVALID_DEVICE_STATE;
 use std::collections::BTreeMap;
 
+use amtptp_core::hid::status::NtStatus;
 use amtptp_usb_bt::usb::lifecycle::{
     ContinuousReaderConfig, UsbHardware, UsbPipeInfo, UsbPipeType,
 };
 use amtptp_usb_bt::usb::state::UsbDeviceIds;
-use amtptp_usb_bt::usb::status::NtStatus;
-use amtptp_usb_bt::usb::wellspring::{
-    ControlTransfer, ModeRetry, ModeSwitch, UsbSetupPacket, WELLSPRING_DATA_LEN,
+use amtptp_usb_bt::usb::wellspring::{ControlTransfer, ModeRetry, ModeSwitch};
+use amtptp_usb_bt::wellspring::usb::{
+    MODE_SWITCH_TRANSFER_LEN as WELLSPRING_DATA_LEN, UsbSetupPacket,
 };
 
 use super::common::{status_str, to_hex};

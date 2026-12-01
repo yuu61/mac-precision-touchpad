@@ -10,14 +10,15 @@ use amtptp_core::hid::feature::{
     SELECTIVE_REPORT_DEVICE_MODE_STRUCT_LEN,
 };
 use amtptp_core::hid::hidport::HID_DESCRIPTOR_LEN;
+use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
+use amtptp_core::hid::hidport::HID_XFER_PACKET_LEN;
 use amtptp_core::hid::input::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
+use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_usb_bt::usb::config::{CONFIG_TABLE, UsbModel, config_for_pid, reader_transfer_length};
-use amtptp_usb_bt::usb::feature::HID_XFER_PACKET_LEN;
 use amtptp_usb_bt::usb::hid::{
-    HID_DESCRIPTOR, HID_DEVICE_ATTRIBUTES_LEN, InternalIoctl, REPORT_DESCRIPTOR,
-    REPORT_DESCRIPTOR_LEN, route_internal_ioctl,
+    HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl,
 };
-use amtptp_usb_bt::usb::input::TRACKPAD_FINGER_LEN;
+use amtptp_usb_bt::wellspring::input::TRACKPAD_FINGER_LEN;
 use common::{
     C_REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_DELTA, Record, Tally, hex, load, num,
     replay_descriptor_ioctl, to_legacy_c_u32,

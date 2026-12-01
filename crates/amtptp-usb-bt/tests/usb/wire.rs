@@ -16,9 +16,9 @@ use amtptp_usb_bt::usb::config::Firmware;
 use std::collections::BTreeMap;
 
 use super::fake::{FakeHw, normalize_ops};
+use amtptp_core::hid::status::STATUS_INVALID_DEVICE_STATE;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::STATUS_INVALID_DEVICE_STATE;
 use common::{Record, Tally, hex, load, num, status, status_str};
 
 /// P3 fix of B10: the `D0Exit` wellspring-OFF transfer failed, which C returned from the callback; the port

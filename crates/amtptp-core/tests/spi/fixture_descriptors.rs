@@ -14,13 +14,14 @@ use amtptp_core::hid::descriptor::{
     FINGER_COLLECTION_SPI_LEN, FINGER_HEAD_SPI_LEN, FINGER_SEPARATOR_LEN, GLOBAL_RESET,
     SPI_CONTACT_ID_LOGICAL_MAX, SPI_CONTACT_ID_MAX_OFFSETS, TOUCHPAD_TLC_HEADER_LEN,
 };
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_SUCCESS};
 use amtptp_core::spi::descriptors::{
     DEVICE_ATTRIBUTES_INFORMATION, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, device_attributes,
     hid_descriptor_for, report_descriptor_for,
 };
 use amtptp_core::spi::device::{DeviceConfig, Family, ReportType, family_for_product};
-use amtptp_core::spi::ioctl::{InternalIoctl, classify_internal_ioctl};
-use amtptp_core::spi::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_SUCCESS};
+use amtptp_core::spi::ioctl::classify_internal_ioctl;
 use common::{Tally, load, prefill, to_hex, wdf_failures};
 
 const OK: &str = "driver result: success";

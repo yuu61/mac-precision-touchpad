@@ -155,17 +155,17 @@ else {
             continue
         }
         # Transport-specific source changes also reach xtask's INF model table tests.
-        if ($path -like 'crates/amtptp-core/src/interface/spi/*') {
+        if ($path -like 'crates/amtptp-core/src/spi/*') {
             Add-All $hostSet @('amtptp-core', 'xtask')
             [void]$kmSet.Add('amtptp-device-spi-km')
             continue
         }
-        if ($path -like 'crates/amtptp-usb-bt/src/interface/usb/*') {
+        if ($path -like 'crates/amtptp-usb-bt/src/usb/*') {
             Add-All $hostSet @('amtptp-usb-bt', 'xtask')
             [void]$kmSet.Add('amtptp-device-usb-km')
             continue
         }
-        if ($path -like 'crates/amtptp-usb-bt/src/interface/bluetooth/*') {
+        if ($path -like 'crates/amtptp-usb-bt/src/bluetooth/*') {
             Add-All $hostSet @('amtptp-usb-bt', 'xtask')
             Add-All $kmSet @('amtptp-hid-filter', 'amtptp-bth-filter')
             continue
@@ -194,26 +194,26 @@ else {
             continue
         }
         if (
-            $path -eq 'drivers/infrastructure/driver_list.rs' -or
+            $path -eq 'drivers/build-support/driver_list.rs' -or
             $path -like 'drivers/*Cargo.toml' -or
             $path -like 'drivers/*lib.rs'
         ) {
             [void]$hostSet.Add('xtask')
         }
 
-        if ($path -like 'drivers/interface/bluetooth/hid/*') {
+        if ($path -like 'drivers/bt-hid-filter/*') {
             [void]$kmSet.Add('amtptp-hid-filter')
             continue
         }
-        if ($path -like 'drivers/interface/bluetooth/bth/*') {
+        if ($path -like 'drivers/bth-filter/*') {
             [void]$kmSet.Add('amtptp-bth-filter')
             continue
         }
-        if ($path -like 'drivers/interface/usb/*') {
+        if ($path -like 'drivers/usb/*') {
             [void]$kmSet.Add('amtptp-device-usb-km')
             continue
         }
-        if ($path -like 'drivers/interface/spi/*') {
+        if ($path -like 'drivers/spi/*') {
             [void]$kmSet.Add('amtptp-device-spi-km')
             continue
         }

@@ -39,11 +39,12 @@
 use super::common;
 use super::model::{device, pending_reads};
 
+use amtptp_core::hid::status::{NtStatus, STATUS_UNSUCCESSFUL};
+use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::{
     configure_multitouch, d0_entry, d0_exit, prepare_hardware, recovery_timer,
     self_managed_io_init, self_managed_io_restart, source_opened,
 };
-use amtptp_usb_bt::bluetooth::{DeviceState, NtStatus, STATUS_UNSUCCESSFUL};
 use common::*;
 
 const TOTAL: usize = 65;

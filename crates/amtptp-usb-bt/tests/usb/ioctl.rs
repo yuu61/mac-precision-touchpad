@@ -7,15 +7,19 @@ use amtptp_core::hid::ioctl::IOCTL_HID_GET_STRING;
 use super::fake::FakeHw;
 use super::model::framework::Upper;
 use super::model::{Usb, UsbFramework, completion, with_parked_reads};
-use amtptp_core::hid::pipeline::park_upper_read;
-use amtptp_usb_bt::usb::feature::{GetFeaturePacket, SetFeaturePacket, get_feature, set_feature};
-use amtptp_usb_bt::usb::hid::{InternalIoctl, not_supported, route_internal_ioctl};
+use amtptp_core::hid::hidport::{
+    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
+};
+use amtptp_core::hid::ioctl::InternalIoctl;
+use amtptp_core::hid::status::Completion;
+use amtptp_core::io::pipeline::park_upper_read;
+use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
+use amtptp_usb_bt::usb::hid::{not_supported, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle::{
     self, IoStopAction, MAX_READER_RESTARTS, ReaderFailureAction, io_stop, on_readers_failed,
 };
 use amtptp_usb_bt::usb::reader::interrupt_packet;
 use amtptp_usb_bt::usb::state::DeviceState;
-use amtptp_usb_bt::usb::status::Completion;
 use common::{Record, Tally, hex, kv, load, num, replay_descriptor_ioctl, status, to_hex};
 
 fn completion_of(r: &Record) -> Completion {

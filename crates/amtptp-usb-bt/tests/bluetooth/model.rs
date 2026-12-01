@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
-use amtptp_core::hid::pipeline::{CompletedRead, LockedIo as _};
 use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_STATE};
+use amtptp_core::io::pipeline::{CompletedRead, LockedIo as _};
 use amtptp_usb_bt::bluetooth::io::{
     DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed,
 };

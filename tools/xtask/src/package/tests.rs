@@ -1,6 +1,6 @@
 use amtptp_core::spi::device::{family_for_product, lookup_trackpad};
-use amtptp_usb_bt::bluetooth::HID_PID_MAGIC_TRACKPAD_2;
-use amtptp_usb_bt::usb::config::{FALLBACK_PIDS, config_for_pid, uses_listed_fallback};
+use amtptp_usb_bt::usb::config::{FALLBACK_PIDS, config_for_pid};
+use amtptp_usb_bt::wellspring::config::MAGIC_TRACKPAD_2_PID as HID_PID_MAGIC_TRACKPAD_2;
 
 use super::*;
 
@@ -221,12 +221,10 @@ fn model_bindings_resolve_to_model_definitions() {
             "amtptpdeviceusbkm_device" => {
                 let (vid, pid) = vid_pid(&id);
                 assert_eq!(vid, 0x05AC, "{ctx}");
-                let config = config_for_pid(pid);
-                if !config.matches(pid) {
-                    assert!(
-                        uses_listed_fallback(pid),
-                        "{ctx}: falls back to the generic profile without being listed"
-                    );
+                // No installed device takes the unknown-PID path: every bound PID has a row, the
+                // listed fallback PIDs that of the generic profile.
+                assert!(config_for_pid(pid).matches(pid), "{ctx}: no USB model row");
+                if FALLBACK_PIDS.contains(&pid) {
                     kmdf_fallbacks.insert(pid);
                 }
             }
@@ -245,7 +243,7 @@ fn model_bindings_resolve_to_model_definitions() {
         }
     }
     // No listed fallback PID is stale.
-    let listed: std::collections::BTreeSet<u16> = FALLBACK_PIDS.into_iter().collect();
+    let listed: std::collections::BTreeSet<u16> = FALLBACK_PIDS.iter().copied().collect();
     assert_eq!(kmdf_fallbacks, listed);
 }
 

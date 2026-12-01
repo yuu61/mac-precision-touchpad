@@ -109,10 +109,15 @@ impl ActiveSlot {
 }
 
 /// Fixed-capacity (`5`-slot), `no_std`, allocation-free contact lifecycle tracker.
+///
+/// The slots of one matching method mean nothing to the other (position-matched slots hold slot
+/// indices as IDs, hardware-matched slots hold the hardware IDs), so the tracker remembers the method
+/// its slots were made with and starts over when a frame asks for the other one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContactTracker {
     slots: [Option<ActiveSlot>; MAX_CONTACTS],
     max_distance_sq: u64,
+    matching: ContactMatching,
 }
 
 impl Default for ContactTracker {
@@ -135,6 +140,7 @@ impl ContactTracker {
         Self {
             slots: [None; MAX_CONTACTS],
             max_distance_sq,
+            matching: ContactMatching::Position,
         }
     }
 
@@ -152,7 +158,9 @@ impl ContactTracker {
     }
 
     /// Processes one frame. Disabling surface reporting clears active contacts without generating
-    /// liftoffs, so touch reporting resumes with a fresh set of contacts.
+    /// liftoffs, so touch reporting resumes with a fresh set of contacts. A frame matched with another
+    /// method than the previous one also starts from no contacts, without liftoffs: the old slots'
+    /// IDs cannot be continued.
     #[must_use]
     pub fn update(
         &mut self,
@@ -160,6 +168,10 @@ impl ContactTracker {
         surface_enabled: bool,
         observations: &[Contact],
     ) -> TrackedContacts {
+        if matching != self.matching {
+            self.reset();
+            self.matching = matching;
+        }
         if !surface_enabled {
             self.reset();
             return TrackedContacts::EMPTY;
@@ -246,6 +258,22 @@ mod tests {
             tracker.update(ContactMatching::Position, true, &[]),
             TrackedContacts::EMPTY
         );
+    }
+
+    #[test]
+    fn a_frame_of_the_other_method_starts_over() {
+        let mut tracker = ContactTracker::new();
+        let finger = touch(9, 1000, 1000, true, true);
+        let down = tracker.update(ContactMatching::Position, true, &[finger]);
+        assert_eq!(down.contacts()[0].contact_id, 0);
+        // Slot 0's ID is a slot index: continuing it with hardware ID 9 would report a liftoff of
+        // ID 0 and a new contact 9 for one finger. The tracker starts over instead.
+        let moved = tracker.update(ContactMatching::HardwareId, true, &[finger]);
+        assert_eq!(moved.count(), 1);
+        assert_eq!(moved.contacts()[0], finger);
+        let back = tracker.update(ContactMatching::Position, true, &[finger]);
+        assert_eq!(back.count(), 1);
+        assert_eq!(back.contacts()[0].contact_id, 0);
     }
 
     #[test]
