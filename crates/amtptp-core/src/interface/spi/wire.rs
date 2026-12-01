@@ -19,9 +19,6 @@ use crate::hid::ioctl::{
 use crate::spi::feature::HID_XFER_PACKET_LEN;
 use crate::spi::status::{NtStatus, STATUS_INVALID_DEVICE_STATE};
 
-#[cfg(not(target_pointer_width = "64"))]
-compile_error!("HID_XFER_PACKET is laid out for 64-bit targets (x64, ARM64) only");
-
 /// IOCTL of the `PrepareHardware` identification request: `IOCTL_HID_GET_DEVICE_ATTRIBUTES` (0x000B0027).
 pub const LOWER_ATTRIBUTES_IOCTL: u32 = IOCTL_HID_GET_DEVICE_ATTRIBUTES;
 /// Output length of the identification request: `sizeof(HID_DEVICE_ATTRIBUTES)` = 32, zero-filled

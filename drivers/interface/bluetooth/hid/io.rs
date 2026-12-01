@@ -22,15 +22,13 @@ use wdf_support::ntstatus::NT_SUCCESS;
 use wdf_support::pipeline::{self, LockedQueue, MemoryHandle, RequestHandle};
 use wdf_support::time;
 use wdk_sys::{
-    _WDF_DEVICE_FAILED_ACTION, HID_XFER_PACKET, NTSTATUS, ULONG, ULONG_PTR, WDFIOTARGET,
-    WDFMEMORY_OFFSET, call_unsafe_wdf_function_binding,
+    _WDF_DEVICE_FAILED_ACTION, NTSTATUS, ULONG, ULONG_PTR, WDFIOTARGET, WDFMEMORY_OFFSET,
+    call_unsafe_wdf_function_binding,
 };
 
 use crate::context::{DeviceContext, LOWER_READS};
 use crate::{KW_DEVICE, KW_HID, KW_INPUT, PROVIDER};
 
-const _: () =
-    assert!(size_of::<HID_XFER_PACKET>() == amtptp_usb_bt::bluetooth::HID_XFER_PACKET_LEN);
 const _: () = assert!(size_of::<ULONG_PTR>() == size_of::<usize>());
 
 /// The device's framework calls, for one callback. Holds only a shared reference to the device

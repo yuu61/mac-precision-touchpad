@@ -4,14 +4,18 @@ use core::ptr::null_mut;
 
 use wdk_sys::{
     _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, HID_XFER_PACKET, NTSTATUS,
-    PFN_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL, PFN_WDF_IO_QUEUE_IO_STOP, WDF_IO_QUEUE_CONFIG,
-    WDF_OBJECT_ATTRIBUTES, WDFDEVICE, WDFMEMORY, WDFQUEUE, WDFREQUEST,
+    PFN_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL, PFN_WDF_IO_QUEUE_IO_STOP, PVOID,
+    WDF_IO_QUEUE_CONFIG, WDF_OBJECT_ATTRIBUTES, WDFDEVICE, WDFMEMORY, WDFQUEUE, WDFREQUEST,
     call_unsafe_wdf_function_binding,
 };
 
+use amtptp_core::hid::hidport::HID_XFER_PACKET_LEN;
+
 use crate::init::{io_queue_config_init, io_queue_config_init_default_queue};
 use crate::ntstatus::NT_SUCCESS;
-use crate::wdm::request_user_buffer;
+
+// The host crates parse and build transfer packets with this length; one check for all drivers.
+const _: () = assert!(size_of::<HID_XFER_PACKET>() == HID_XFER_PACKET_LEN);
 
 /// Retrieves the WDF output memory for a descriptor or report.
 ///
@@ -82,6 +86,23 @@ pub unsafe fn retrieve_output_buffer(
     } else {
         Err(status)
     }
+}
+
+/// `WdfRequestWdmGetIrp(Request)->UserBuffer`, the C idiom for the `HID_XFER_PACKET` of a
+/// `METHOD_NEITHER` HID IOCTL. Returns null if the framework has no IRP for the request (the C code
+/// would dereference NULL there; treating it as a null buffer is the P2 fix). Not available under
+/// UMDF, which has no IRPs.
+///
+/// # Safety
+/// `request` is a live request the driver owns, at IRQL <= `DISPATCH_LEVEL`.
+unsafe fn request_user_buffer(request: WDFREQUEST) -> PVOID {
+    // SAFETY: valid request handle per the caller contract.
+    let irp = unsafe { call_unsafe_wdf_function_binding!(WdfRequestWdmGetIrp, request) };
+    if irp.is_null() {
+        return null_mut();
+    }
+    // SAFETY: non-null IRP of a live request (caller contract); plain field read.
+    unsafe { (*irp).UserBuffer }
 }
 
 /// Copies the transfer packet from `Irp->UserBuffer`, tolerating a null or unaligned pointer.

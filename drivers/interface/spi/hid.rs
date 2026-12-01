@@ -5,7 +5,6 @@
 //! The handlers that return a status leave the completion to the dispatcher, as in C; the Information
 //! value they set (or not) is what the request completes with.
 
-use amtptp_core::spi::feature::HID_XFER_PACKET_LEN;
 use core::ptr::copy_nonoverlapping;
 
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
@@ -23,8 +22,6 @@ use wdk_sys::{HID_XFER_PACKET, NTSTATUS, ULONG_PTR};
 use crate::device::DeviceContext;
 use crate::io::Io;
 use crate::{PROVIDER, keyword};
-
-const _: () = assert!(core::mem::size_of::<HID_XFER_PACKET>() == HID_XFER_PACKET_LEN);
 
 /// Copies a descriptor to offset 0 of the request's output memory, like the C handlers:
 /// `WdfRequestRetrieveOutputMemory` first (failure returns its status, before the descriptor is even

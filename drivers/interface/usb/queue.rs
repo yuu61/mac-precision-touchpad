@@ -14,7 +14,7 @@ use core::slice;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
 use amtptp_core::hid::pipeline::park_upper_read;
-use amtptp_usb_bt::usb::feature::{self, GetFeaturePacket, HID_XFER_PACKET_LEN, SetFeaturePacket};
+use amtptp_usb_bt::usb::feature::{self, GetFeaturePacket, SetFeaturePacket};
 use amtptp_usb_bt::usb::hid::{self, HID_DEVICE_ATTRIBUTES_LEN, InternalIoctl};
 use amtptp_usb_bt::usb::lifecycle::IoStopAction;
 use amtptp_usb_bt::usb::output::OutputMemory;
@@ -26,8 +26,8 @@ use wdf_support::init::{io_queue_config_init, object_attributes_init};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_NOT_SUPPORTED};
 use wdf_support::request::Request;
 use wdk_sys::{
-    _WDF_EXECUTION_LEVEL, _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, HID_XFER_PACKET, NTSTATUS,
-    ULONG, ULONG_PTR, WDF_NO_OBJECT_ATTRIBUTES, WDFDEVICE, WDFMEMORY, WDFQUEUE, WDFREQUEST,
+    _WDF_EXECUTION_LEVEL, _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, NTSTATUS, ULONG, ULONG_PTR,
+    WDF_NO_OBJECT_ATTRIBUTES, WDFDEVICE, WDFMEMORY, WDFQUEUE, WDFREQUEST,
     call_unsafe_wdf_function_binding,
 };
 
@@ -36,8 +36,6 @@ use crate::context::DeviceContext;
 use crate::interrupt::ReaderCalls;
 use crate::trace::KW_QUEUE;
 use crate::usb::UsbIo;
-
-const _: () = assert!(size_of::<HID_XFER_PACKET>() == HID_XFER_PACKET_LEN);
 
 /// Initializes the dispatch-capable default queue, the manual `InputQueue`, and the passive-level
 /// control queue. Returns the first failure. `PASSIVE_LEVEL`, `PAGE`.
