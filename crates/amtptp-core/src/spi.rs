@@ -5,7 +5,7 @@
 //! identity (VID 0x8910 and its own Precision Touchpad report descriptor). Each upstream
 //! `IOCTL_HID_READ_REPORT` is queued and triggers one lower read if it arrives while the device is
 //! `D0ActiveAndConfigured` ([`session::SpiSession::is_configured`]); reads queued while unconfigured get
-//! their lower reads when the device becomes configured ([`session::SpiSession::backlog_reads`]).
+//! their lower reads when the device becomes configured ([`io::issue_backlog_reads`]).
 //! Suspending the device stops the timers and cancels the lower reads in flight, whose completions are
 //! then dropped ([`session`]). Apple's multitouch packet
 //! is converted into a 30-byte PTP input report. This crate holds everything that does not need WDF; the

@@ -41,7 +41,8 @@ pub struct SpiFramework {
     pub set_state_status: NtStatus,
     /// Every mode switch sent: `true` to multitouch, `false` back to mouse mode.
     pub mode_switches: Vec<bool>,
-    pub failed: Option<Escalation>,
+    /// Every `WdfDeviceSetFailed`, in order.
+    pub failed: Vec<Escalation>,
 }
 
 pub type Spi = Model<SpiFramework, SpiSession>;
@@ -94,7 +95,7 @@ impl SpiIo for Spi {
     }
 
     fn fail_device(&mut self, reason: Escalation) {
-        self.ext.failed = Some(reason);
+        self.ext.failed.push(reason);
         self.call(format!("WdfDeviceSetFailed({reason:?})"));
     }
 }

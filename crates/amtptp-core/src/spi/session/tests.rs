@@ -1,7 +1,6 @@
 use super::*;
 use crate::hid::status::STATUS_NO_SUCH_DEVICE;
 use crate::hid::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
-use crate::io::read_tracker::{LowerReadOrigin, PostSendAction};
 
 type Tracker = ReadTracker<u32, 4>;
 
@@ -31,39 +30,9 @@ fn power_sequence() {
         RecoveryAction::Configured
     );
     assert!(session.is_configured());
-    assert_eq!(session.backlog_reads(&tracker, 3), 3);
     let reads = session.suspend(&mut tracker);
     assert_eq!(reads.iter().count(), 0);
     assert_eq!(session.status(), DeviceStatus::D3);
-}
-
-/// [`SpiSession::admit`] and a successful send, as the pipeline registers a read.
-fn send(session: &SpiSession, tracker: &mut Tracker, read: u32) -> ReadTicket {
-    let ticket = session.admit(tracker, read).expect("free slot");
-    assert_eq!(
-        tracker.complete_send(read, ticket, true),
-        PostSendAction::None
-    );
-    ticket
-}
-
-#[test]
-fn claims_need_a_configured_device_and_a_free_slot() {
-    let mut tracker = Tracker::new();
-    assert_eq!(
-        SpiSession::new().admit(&mut tracker, 1),
-        Err(ClaimRefused::NotConfigured)
-    );
-    let session = switched(&tracker, STATUS_SUCCESS);
-    let tickets = [1, 2, 3, 4].map(|read| send(&session, &mut tracker, read));
-    assert_eq!(
-        session.admit(&mut tracker, 5),
-        Err(ClaimRefused::TooManyInFlight)
-    );
-    assert_eq!(tracker.in_flight(), 4);
-    assert_eq!(session.backlog_reads(&tracker, 6), 2);
-    assert_eq!(tracker.finish(2, tickets[1]), LowerReadOrigin::Current);
-    let _reclaimed = send(&session, &mut tracker, 5);
 }
 
 #[test]
@@ -211,5 +180,44 @@ fn device_gone_failures_are_retried_without_spending_the_budget() {
         );
         assert!(session.read_retry_due(&tracker));
     }
+    assert_eq!(session.phase(), Phase::Configured { read_failures: 0 });
+}
+
+/// The failure that spends the read-retry budget fails the device once: the device takes no lower
+/// reads, and the failures that follow (of its round, or of reads still in flight) ask for nothing,
+/// until a suspend and the next `D0Entry`.
+#[test]
+fn a_failed_device_escalates_once() {
+    let mut tracker = Tracker::new();
+    let mut session = switched(&tracker, STATUS_SUCCESS);
+    for _ in 0..MAX_READ_RETRIES {
+        assert!(matches!(
+            failed_round(&mut session, &tracker),
+            ReplenishAction::Retry(_)
+        ));
+    }
+    assert_eq!(
+        session.read_failed(&tracker, ReadFailure::Issue),
+        ReplenishAction::FailDevice
+    );
+    assert_eq!(session.phase(), Phase::Failed);
+    assert!(!session.is_configured());
+    assert_eq!(session.status(), DeviceStatus::D0ActiveAndUnconfigured);
+    for failure in [
+        ReadFailure::Issue,
+        ReadFailure::Lower(STATUS_UNSUCCESSFUL),
+        ReadFailure::Lower(STATUS_NO_SUCH_DEVICE),
+    ] {
+        assert_eq!(
+            session.read_failed(&tracker, failure),
+            ReplenishAction::None
+        );
+    }
+    assert!(!session.read_retry_due(&tracker));
+    assert_eq!(session.begin_recovery(&tracker), None);
+
+    let _cancelled = session.suspend(&mut tracker);
+    session.enter_d0();
+    let _switched = session.mode_switched(&tracker, STATUS_SUCCESS);
     assert_eq!(session.phase(), Phase::Configured { read_failures: 0 });
 }

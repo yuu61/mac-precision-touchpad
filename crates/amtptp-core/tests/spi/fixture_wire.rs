@@ -6,6 +6,7 @@
 //! 4-byte buffer -> `STATUS_BUFFER_OVERFLOW`.
 
 use super::common;
+use crate::model::Device;
 
 use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
@@ -34,6 +35,22 @@ const READ_ISSUE_FW: &str =
     "framework: lower READ_REPORT creation/format/send failed (request stays queued)";
 
 const QPC_FREQUENCY: i64 = 10_000_000;
+
+/// The lower reads the mode-recovery timer sends when its switch succeeds, with `queued` upstream
+/// reads parked while the device was unconfigured (SPI-B12).
+fn recovery_backlog(queued: usize) -> usize {
+    let mut dev = Device::new();
+    let _ret = dev.step("D0Entry(prev=D3)", &[]);
+    let _ret = dev.step("SelfManagedIoInit(lower_setfeature=c0000001)", &[]);
+    for upper in 1..=queued {
+        let _ret = dev.step(&format!("READ_REPORT(u{upper},outlen=30)"), &[]);
+    }
+    let _ret = dev.step("TimerCallback(lower_setfeature=00000000)", &[]);
+    dev.calls
+        .iter()
+        .filter(|call| call.starts_with("WdfRequestSend("))
+        .count()
+}
 
 /// The registry model: what `desired_report_type_value` sees, plus whether a query happened.
 fn registry(spec: &str) -> Option<u32> {
@@ -257,8 +274,8 @@ fn wire_records() {
                 // SPI-B12 (P3): the C callback issued exactly one read whatever was queued; the port
                 // issues one per queued upstream read, and nothing is queued in this record.
                 assert_eq!(r.dec::<u32>("lower_reads"), 1, "{ctx}: C lower_reads");
-                assert_eq!(session.backlog_reads(&tracker, 0), 0, "{ctx}: lower_reads");
-                assert_eq!(session.backlog_reads(&tracker, 1), 1, "{ctx}: lower_reads");
+                assert_eq!(recovery_backlog(0), 0, "{ctx}: lower_reads");
+                assert_eq!(recovery_backlog(1), 1, "{ctx}: lower_reads");
             }
             assert_eq!(
                 session.status() as u32,

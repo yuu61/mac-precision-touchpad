@@ -6,11 +6,11 @@
 use core::ptr::null_mut;
 
 use amtptp_core::io::pipeline::{
-    Clock, CompletedRead, Delivery, DeliveryStep, Issued, LowerReads, UpperReads,
+    Clock, CompletedRead, Delivery, DeliveryStep, Issued, LowerReads, ReadRefused, UpperReads,
 };
 use amtptp_core::io::read_tracker::ReadTicket;
 use amtptp_core::spi::io::{Escalation, ReadCompletion, SpiIo, lower_read_completed};
-use amtptp_core::spi::session::{ClaimRefused, SpiSession};
+use amtptp_core::spi::session::SpiSession;
 use amtptp_core::spi::wire::{
     LOWER_READ_IOCTL, SET_STATE_IOCTL, SET_STATE_PACKET_LEN, with_set_state_packet,
 };
@@ -327,7 +327,7 @@ impl SpiIo for Io<'_> {
 }
 
 /// Traces what [`amtptp_core::spi::io::read_report`] did when its lower read was not registered.
-pub(crate) fn trace_read_report(issued: Issued<ClaimRefused>) {
+pub(crate) fn trace_read_report(issued: Issued<ReadRefused>) {
     if let Issued::Refused(refused) = issued {
         tlg::write_event!(
             PROVIDER,
@@ -336,9 +336,9 @@ pub(crate) fn trace_read_report(issued: Issued<ClaimRefused>) {
             keyword(keyword::DEVICE),
             bool8(
                 "TooManyInFlight",
-                &(refused == ClaimRefused::TooManyInFlight)
+                &(refused == ReadRefused::TooManyInFlight)
             ),
-            bool8("NotOwed", &(refused == ClaimRefused::NotOwed))
+            bool8("NotOwed", &(refused == ReadRefused::NotOwed))
         );
     }
 }

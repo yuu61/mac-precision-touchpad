@@ -7,7 +7,7 @@
 
 use crate::hid::status::is_device_gone;
 use crate::hid::status::{NtStatus, nt_success};
-use crate::io::read_tracker::{ReadTicket, ReadTracker, SuspendedReads};
+use crate::io::read_tracker::{ReadTracker, SuspendedReads};
 
 /// `PTP_AAPL_DEVICE_POWER_STATUS` (Device.h:46-50): the C name of each `Phase`, for the fixtures
 /// and the traces.
@@ -19,7 +19,8 @@ pub enum DeviceStatus {
     /// `D0ActiveAndConfigured` (1): the multitouch mode switch succeeded; upper reads get lower
     /// reads.
     D0ActiveAndConfigured = 1,
-    /// `D0ActiveAndUnconfigured` (2): after `D0Entry`, until the mode switch succeeds.
+    /// `D0ActiveAndUnconfigured` (2): after `D0Entry`, until the mode switch succeeds. Also a device
+    /// the driver failed (`Phase::Failed`, not in C).
     D0ActiveAndUnconfigured = 2,
 }
 
@@ -50,6 +51,10 @@ pub(crate) enum Phase {
         /// Read-retry rounds that failed since the device was configured or a read last succeeded.
         read_failures: u32,
     },
+    /// The read-retry budget is spent and the device was failed (`WdfDeviceSetFailed`), which tears
+    /// the stack down. Until then no lower read is sent and no failure escalates again: each call
+    /// can spend one of the restarts KMDF allows in a short time. A suspend leaves it, like any phase.
+    Failed,
 }
 
 /// What a mode switch of `SelfManagedIoInit` / `SelfManagedIoRestart` leads to
@@ -105,19 +110,6 @@ pub(crate) enum ReplenishAction {
     FailDevice,
 }
 
-/// Why `SpiSession::admit` refused a lower read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClaimRefused {
-    /// The device is not configured.
-    NotConfigured,
-    /// Every parked upper read already has a lower read in flight
-    /// ([`crate::io::pipeline::owed_reads`]): another path issued the read this one was for (audit
-    /// R8-6).
-    NotOwed,
-    /// All the tracker's slots are taken.
-    TooManyInFlight,
-}
-
 /// The SPI driver's state under the pipeline lock.
 ///
 /// Both timers are started once the lock is released and stopped without waiting
@@ -163,12 +155,13 @@ impl SpiSession {
     pub const fn status(&self) -> DeviceStatus {
         match self.phase {
             Phase::D3 => DeviceStatus::D3,
-            Phase::Unconfigured { .. } => DeviceStatus::D0ActiveAndUnconfigured,
+            Phase::Unconfigured { .. } | Phase::Failed => DeviceStatus::D0ActiveAndUnconfigured,
             Phase::Configured { .. } => DeviceStatus::D0ActiveAndConfigured,
         }
     }
 
-    /// Whether upper reads get lower reads.
+    /// Whether upper reads get lower reads: the admission of a lower read
+    /// ([`crate::io::pipeline::admit_owed`]).
     #[must_use]
     pub const fn is_configured(&self) -> bool {
         matches!(self.phase, Phase::Configured { .. })
@@ -245,36 +238,6 @@ impl SpiSession {
         }
     }
 
-    /// The lower reads needed for `parked` upper reads: those no read in flight serves, while the
-    /// device is configured.
-    #[must_use]
-    pub fn backlog_reads<R: Copy, const N: usize>(
-        &self,
-        reads: &ReadTracker<R, N>,
-        parked: usize,
-    ) -> usize {
-        if self.is_configured() {
-            parked.saturating_sub(reads.in_flight())
-        } else {
-            0
-        }
-    }
-
-    /// Registers a lower read about to be sent, while the device is configured.
-    ///
-    /// # Errors
-    /// [`ClaimRefused`] when the device is not configured or every slot is taken.
-    pub(crate) fn admit<R: Copy, const N: usize>(
-        &self,
-        reads: &mut ReadTracker<R, N>,
-        read: R,
-    ) -> Result<ReadTicket, ClaimRefused> {
-        if !self.is_configured() {
-            return Err(ClaimRefused::NotConfigured);
-        }
-        reads.prepare(read).ok_or(ClaimRefused::TooManyInFlight)
-    }
-
     /// A lower read succeeded: the read-retry budget is full again.
     pub(crate) const fn read_succeeded(&mut self) {
         if let Phase::Configured { read_failures } = &mut self.phase {
@@ -292,6 +255,9 @@ impl SpiSession {
     /// A failure that says the device is gone ([`is_device_gone`]) spends nothing. The reads are
     /// still retried, at the longest delay, because nothing else would give the parked upper reads
     /// new lower reads if the device stayed; a removal stops the timer.
+    ///
+    /// The failure that spends the budget fails the device ([`Phase::Failed`]): the reads that fail
+    /// after it, in the same round or still in flight, ask for nothing.
     pub(crate) fn read_failed<R, const N: usize>(
         &mut self,
         reads: &ReadTracker<R, N>,
@@ -308,6 +274,7 @@ impl SpiSession {
             ReadFailure::Issue | ReadFailure::Lower(_) => {
                 *read_failures = read_failures.saturating_add(1);
                 if *read_failures > MAX_READ_RETRIES {
+                    self.phase = Phase::Failed;
                     return ReplenishAction::FailDevice;
                 }
                 let shift = read_failures.saturating_sub(1).min(5);

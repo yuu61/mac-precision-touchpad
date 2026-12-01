@@ -72,8 +72,8 @@ pub fn d0_exit<Io: SpiIo>(io: &mut Io) -> D0Exited {
 pub struct SelfManagedIo {
     /// The status of the mode switch.
     pub set_state: NtStatus,
-    /// The device is configured, and this many lower reads were issued for upper reads parked
-    /// before.
+    /// The device is configured, and this many lower reads were sent for upper reads parked before
+    /// ([`issue_backlog_reads`]).
     pub configured: Option<usize>,
     /// The mode switch failed and the mode-recovery timer was started.
     pub recovery_timer_started: bool,
@@ -123,7 +123,7 @@ pub enum RecoveryTimer {
         set_state: NtStatus,
         /// What followed from it.
         action: RecoveryAction,
-        /// Lower reads issued for parked upper reads, when the device became configured.
+        /// Lower reads sent for parked upper reads, when the device became configured.
         issued: usize,
     },
 }
@@ -170,9 +170,10 @@ pub fn recovery_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> Recove
 }
 
 /// The read-retry timer, a passive-level callback after a lower read could not be issued or failed:
-/// issues the lower reads that parked upper reads are missing, and returns how many. A timer started
-/// before the last suspend, or one that finds the device unconfigured, issues nothing (`None`): the
-/// configuration of the new power cycle issues its own backlog (audit R5).
+/// issues the lower reads that parked upper reads are missing, and returns how many were sent
+/// ([`issue_backlog_reads`]). A timer started before the last suspend, or one that finds the device
+/// unconfigured (or failed), issues nothing (`None`): the configuration of the new power cycle
+/// issues its own backlog (audit R5).
 pub fn read_retry_timer<Io: SpiIo>(io: &mut Io) -> Option<usize> {
     let due = io.with_pipeline(|_, pipeline| pipeline.session.read_retry_due(&pipeline.reads));
     due.then(|| issue_backlog_reads(io))

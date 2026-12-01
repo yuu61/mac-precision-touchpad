@@ -32,6 +32,10 @@ use DeviceStatus::{D0ActiveAndConfigured as ON, D0ActiveAndUnconfigured as UNCON
 
 const FAIL: &str = "c0000001";
 const SEND_FAILS: &str = "WdfRequestSend";
+/// No `WdfDeviceSetFailed` yet.
+const NOT_FAILED: [Escalation; 0] = [];
+/// A lower-read failure that does not say the device is gone (`STATUS_UNSUCCESSFUL`).
+const FAILED: i32 = 0xC000_0001_u32 as i32;
 
 fn smio(kind: &str, status: &str) -> String {
     format!("{kind}(lower_setfeature={status})")
@@ -236,11 +240,11 @@ fn failed_recovery_timer_retries_then_escalates() {
     ]);
     for _ in 1..MAX_RECOVERY_RETRIES {
         let _ret = dev.step(&cb_fail, &[]);
-        assert_eq!(dev.io.ext.failed, None);
+        assert_eq!(dev.io.ext.failed, NOT_FAILED);
         assert_eq!(dev.timer(), ARMED);
     }
     let _ret = dev.step(&cb_fail, &[]);
-    assert_eq!(dev.io.ext.failed, Some(Escalation::ModeRecovery));
+    assert_eq!(dev.io.ext.failed, [Escalation::ModeRecovery]);
     assert_eq!(dev.timer(), FIRED);
 }
 
@@ -285,9 +289,18 @@ fn lower_read_failure_replenishes_with_backoff_and_escalates() {
     }
     assert_eq!(dev.hidq(), "u1,u2,u3,u4,u5,u6");
 
-    // Each run of the timer that fails is a round of its own.
+    // Each run of the timer that fails is a round of its own. It tries a read for each parked read
+    // and sends none.
     for round in 1..MAX_READ_RETRIES {
-        assert_eq!(retry_with_failing_sends(&mut dev), Some(6));
+        assert_eq!(retry_with_failing_sends(&mut dev), Some(0));
+        assert_eq!(
+            dev.calls
+                .iter()
+                .filter(|call| call.starts_with("WdfRequestSend("))
+                .count(),
+            6,
+            "round {round}"
+        );
         let due = READ_RETRY_INITIAL_DUE_TIME * (1_i64 << round.min(5));
         let starts: Vec<_> = dev
             .calls
@@ -299,7 +312,7 @@ fn lower_read_failure_replenishes_with_backoff_and_escalates() {
             [&format!("WdfTimerStart(retry,{due})")],
             "round {round}"
         );
-        assert_eq!(dev.io.ext.failed, None);
+        assert_eq!(dev.io.ext.failed, NOT_FAILED);
         assert_eq!(dev.inflight(), "-");
     }
 
@@ -321,9 +334,9 @@ fn lower_read_failure_replenishes_with_backoff_and_escalates() {
     for _ in 1..MAX_READ_RETRIES {
         let _issued = retry_with_failing_sends(&mut dev);
     }
-    assert_eq!(dev.io.ext.failed, None);
+    assert_eq!(dev.io.ext.failed, NOT_FAILED);
     let _issued = retry_with_failing_sends(&mut dev);
-    assert_eq!(dev.io.ext.failed, Some(Escalation::ReadReplenish));
+    assert_eq!(dev.io.ext.failed, [Escalation::ReadReplenish]);
     assert!(
         dev.calls
             .iter()
@@ -331,6 +344,43 @@ fn lower_read_failure_replenishes_with_backoff_and_escalates() {
         "{:?}",
         dev.calls
     );
+}
+
+/// The lower driver fails every read in flight with `status`, oldest first. Returns the framework
+/// calls of their completions.
+fn fail_in_flight(dev: &mut Device, status: i32) -> Vec<String> {
+    let mut calls = Vec::new();
+    for label in dev.inflight().split(',') {
+        let read: u32 = label
+            .strip_prefix('l')
+            .and_then(|n| n.parse().ok())
+            .unwrap();
+        let (memory, ticket) = dev.io.complete_lower(read);
+        let completion = lower_read_completed(
+            &mut dev.io,
+            &dev.rt,
+            dev.trackpad,
+            CompletedRead {
+                read,
+                memory,
+                ticket,
+                status,
+                information: 0,
+                packet: &[],
+            },
+        );
+        assert_eq!(completion, ReadCompletion::LowerFailed(status));
+        calls.extend(dev.io.take_calls());
+    }
+    calls
+}
+
+/// `WdfDeviceSetFailed` calls among `calls`.
+fn set_failed(calls: &[String]) -> usize {
+    calls
+        .iter()
+        .filter(|call| call.starts_with("WdfDeviceSetFailed"))
+        .count()
 }
 
 /// Every read in flight fails at once, as when the lower driver loses the device: one round, and a
@@ -351,41 +401,16 @@ fn reads_failing_together_spend_one_round_or_none() {
         (STATUS_NO_SUCH_DEVICE, READ_RETRY_MAX_DUE_TIME),
         (0xC000_0001_u32 as i32, READ_RETRY_INITIAL_DUE_TIME),
     ] {
-        let mut starts = Vec::new();
-        let pending = dev.io.fw.pending_labels();
-        for label in pending.split(',') {
-            let read: u32 = label
-                .strip_prefix('l')
-                .and_then(|n| n.parse().ok())
-                .unwrap();
-            let (memory, ticket) = dev.io.complete_lower(read);
-            let completion = lower_read_completed(
-                &mut dev.io,
-                &dev.rt,
-                dev.trackpad,
-                CompletedRead {
-                    read,
-                    memory,
-                    ticket,
-                    status,
-                    information: 0,
-                    packet: &[],
-                },
-            );
-            assert_eq!(completion, ReadCompletion::LowerFailed(status));
-            starts.extend(
-                dev.io
-                    .take_calls()
-                    .into_iter()
-                    .filter(|call| call.starts_with("WdfTimerStart")),
-            );
-        }
+        let starts: Vec<_> = fail_in_flight(&mut dev, status)
+            .into_iter()
+            .filter(|call| call.starts_with("WdfTimerStart"))
+            .collect();
         assert_eq!(
             starts,
             [format!("WdfTimerStart(retry,{due})")],
             "{status:#x}"
         );
-        assert_eq!(dev.io.ext.failed, None);
+        assert_eq!(dev.io.ext.failed, NOT_FAILED);
         assert_eq!(read_retry_timer(&mut dev.io), Some(8));
         let _calls = dev.io.take_calls();
     }
@@ -426,4 +451,105 @@ fn a_failed_lower_read_arms_the_retry_timer() {
         ]
     );
     assert_eq!(dev.hidq(), "u1", "the upstream read waits for the retry");
+}
+
+/// The round past the budget fails the device once, however many reads fail in it: each call of
+/// `WdfDeviceSetFailed(AttemptRestart)` can spend one of the restarts KMDF allows in a short time. The
+/// failed device sends no more lower reads and arms no timer until the next `D0Entry`, which starts
+/// with a full budget.
+#[test]
+fn the_round_past_the_budget_fails_the_device_once() {
+    let init = smio("SelfManagedIoInit", "00000000");
+    let mut dev = run(&[
+        ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
+        (&init, ON, "-", "-", OFF),
+    ]);
+    for upper in 1..=8 {
+        let _ret = dev.step(&format!("READ_REPORT(u{upper},outlen=30)"), &[]);
+    }
+    for round in 1..=MAX_READ_RETRIES {
+        let calls = fail_in_flight(&mut dev, FAILED);
+        assert_eq!(set_failed(&calls), 0, "round {round}");
+        assert_eq!(read_retry_timer(&mut dev.io), Some(8), "round {round}");
+        let _calls = dev.io.take_calls();
+    }
+
+    // Every read of the last round fails: the first spends the budget, the others find the device
+    // failed.
+    let calls = fail_in_flight(&mut dev, FAILED);
+    assert_eq!(set_failed(&calls), 1, "{calls:?}");
+    assert_eq!(dev.io.ext.failed, [Escalation::ReadReplenish]);
+    assert!(
+        !calls.iter().any(|call| call.starts_with("WdfTimerStart")),
+        "{calls:?}"
+    );
+    assert_eq!(dev.status(), UNCONF);
+    assert_eq!(read_retry_timer(&mut dev.io), None);
+
+    // A read that arrives now is parked without a lower read.
+    let _ret = dev.step("READ_REPORT(u9,outlen=30)", &[]);
+    assert_eq!(dev.calls, ["WdfRequestForwardToIoQueue(u9)=00000000"]);
+    assert_eq!(dev.hidq(), "u1,u2,u3,u4,u5,u6,u7,u8,u9");
+    assert_eq!(dev.inflight(), "-");
+
+    // `D0Exit` drains the parked reads; the next power cycle has its budget again.
+    let _ret = dev.step("D0Exit(target=D3)", &[]);
+    let completions = dev.completions();
+    assert_eq!(completions.len(), 9);
+    assert!(
+        completions
+            .iter()
+            .all(|call| call.contains(",c0000120,info=0)")),
+        "{completions:?}"
+    );
+    assert_eq!(dev.hidq(), "-");
+    let _ret = dev.step("D0Entry(prev=D3)", &[]);
+    let _ret = dev.step(&smio("SelfManagedIoRestart", "00000000"), &[]);
+    assert_eq!(dev.status(), ON);
+    let _ret = dev.step("READ_REPORT(u10,outlen=30)", &[]);
+    assert_eq!(dev.inflight().split(',').count(), 1);
+    let calls = fail_in_flight(&mut dev, FAILED);
+    assert_eq!(
+        calls.first().map(String::as_str),
+        Some(format!("WdfTimerStart(retry,{READ_RETRY_INITIAL_DUE_TIME})").as_str())
+    );
+    assert_eq!(dev.io.ext.failed, [Escalation::ReadReplenish]);
+}
+
+/// The same through the backlog: the read-retry timer of the round past the budget issues a lower
+/// read for each parked upper read, and every send fails.
+#[test]
+fn the_backlog_of_the_round_past_the_budget_fails_the_device_once() {
+    let init = smio("SelfManagedIoInit", "00000000");
+    let mut dev = run(&[
+        ("D0Entry(prev=D3)", UNCONF, "-", "-", OFF),
+        (&init, ON, "-", "-", OFF),
+    ]);
+    for upper in 1..=6 {
+        let _ret = dev.step(
+            &format!("READ_REPORT(u{upper},outlen=30)"),
+            &failing(SEND_FAILS),
+        );
+    }
+    for _ in 1..MAX_READ_RETRIES {
+        let _issued = retry_with_failing_sends(&mut dev);
+    }
+    assert_eq!(dev.io.ext.failed, NOT_FAILED);
+
+    // The first read fails the device, and the backlog stops there.
+    assert_eq!(retry_with_failing_sends(&mut dev), Some(0));
+    assert_eq!(set_failed(&dev.calls), 1, "{:?}", dev.calls);
+    assert_eq!(
+        dev.calls.last().map(String::as_str),
+        Some("WdfDeviceSetFailed(ReadReplenish)")
+    );
+    assert_eq!(
+        dev.calls
+            .iter()
+            .filter(|call| call.starts_with("WdfRequestCreate"))
+            .count(),
+        1
+    );
+    assert_eq!(dev.io.ext.failed, [Escalation::ReadReplenish]);
+    assert_eq!(dev.hidq(), "u1,u2,u3,u4,u5,u6");
 }
