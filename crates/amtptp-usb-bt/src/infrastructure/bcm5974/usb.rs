@@ -62,7 +62,7 @@ impl UsbMsg {
     #[must_use]
     pub const fn for_type(format: TrackpadType) -> Self {
         match format {
-            TrackpadType::Type1 | TrackpadType::Type2 | TrackpadType::Type3 => Self {
+            TrackpadType::Type2 | TrackpadType::Type3 => Self {
                 value: 0x300,
                 index: 0,
                 mode_offset: 0,

@@ -8,12 +8,12 @@ pub const USB_VENDOR_ID_APPLE: u16 = 0x05AC;
 /// Magic Trackpad 2 USB product ID (also used in its Bluetooth identification).
 pub const MAGIC_TRACKPAD_2_PID: u16 = 0x0265;
 
-/// `enum TRACKPAD_TYPE` (AppleDefinition.h:71-77). Ordinals as in C: TYPE1 = 0 ... TYPE5 = 4.
+/// `enum TRACKPAD_TYPE` (AppleDefinition.h:71-77). Ordinals as in C: TYPE2 = 1 ... TYPE5 = 4. C's
+/// `TYPE1` (0, the plain trackpads WS1 and WS2) had no table row and its input was never parsed
+/// (UM-B24), so the port has no such variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TrackpadType {
-    /// `TYPE1`: plain trackpad (WS1, WS2). Input is never parsed (UM-B24).
-    Type1 = 0,
     /// `TYPE2`: button integrated in trackpad (WS3..WS7A).
     Type2 = 1,
     /// `TYPE3`: additional header fields since June 2013 (WS8). No mode-switch I/O.
@@ -30,7 +30,6 @@ impl TrackpadType {
     pub const fn header(self) -> i32 {
         // `n * sizeof(USHORT)`
         match self {
-            Self::Type1 => 13 * 2,
             Self::Type2 => 15 * 2,
             Self::Type3 => 19 * 2,
             Self::Type4 => 23 * 2,
@@ -42,7 +41,6 @@ impl TrackpadType {
     #[must_use]
     pub const fn button(self) -> i32 {
         match self {
-            Self::Type1 => 0,
             Self::Type2 => 15,
             Self::Type3 => 23,
             Self::Type4 => 31,
@@ -54,7 +52,7 @@ impl TrackpadType {
     #[must_use]
     pub const fn finger_size(self) -> i32 {
         match self {
-            Self::Type1 | Self::Type2 | Self::Type3 => 14 * 2,
+            Self::Type2 | Self::Type3 => 14 * 2,
             Self::Type4 => 15 * 2,
             Self::Type5 => 9,
         }
@@ -65,12 +63,12 @@ impl TrackpadType {
     pub const fn delta(self) -> i32 {
         match self {
             Self::Type4 => 2,
-            Self::Type1 | Self::Type2 | Self::Type3 | Self::Type5 => 0,
+            Self::Type2 | Self::Type3 | Self::Type5 => 0,
         }
     }
 
     /// Continuous-reader transfer length of `AmtPtpConfigContReaderForInterruptEndPoint`
-    /// (InputInterrupt.c:23-40): `HEADER_TYPEn + FSIZE_TYPEn * MAX_FINGERS` = 474/478/486/526/156.
+    /// (InputInterrupt.c:23-40): `HEADER_TYPEn + FSIZE_TYPEn * MAX_FINGERS` = 478/486/526/156 (TYPE2 to TYPE5).
     #[must_use]
     pub const fn reader_transfer_length(self) -> usize {
         // All operands are small positive constants; the C computes this in `size_t`.

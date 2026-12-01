@@ -69,10 +69,14 @@ impl UsbModel {
     }
 }
 use TrackpadType::{Type2, Type3, Type4};
-/// Generic geometry used for the explicitly listed fallback devices.
+/// T2 product IDs without a geometry of their own: they get [`FALLBACK_CONFIG`]'s.
+pub const FALLBACK_PIDS: &[u16] = &[0x0277, 0x027e, 0x027f, 0x0280, 0x0340];
+
+/// Generic geometry: the row of the [`FALLBACK_PIDS`] and of any product ID without a row. Its
+/// identification `0xFFFF` matches no device.
 pub const FALLBACK_CONFIG: UsbModel = UsbModel::new(
     0xffff,
-    &[],
+    FALLBACK_PIDS,
     Type4,
     (-10000, 10000),
     (-2000, 10000),
@@ -95,8 +99,8 @@ pub static CONFIG_TABLE: &[UsbModel] = &[
     FALLBACK_CONFIG,
     T2_13_CONFIG,
     UsbModel { identification: 0x027b, ..T2_13_CONFIG },
-    UsbModel { identification: 0x027c, ..FALLBACK_CONFIG },
-    UsbModel { identification: 0x027d, ..FALLBACK_CONFIG },
+    UsbModel { identification: 0x027c, aliases: &[], ..FALLBACK_CONFIG },
+    UsbModel { identification: 0x027d, aliases: &[], ..FALLBACK_CONFIG },
     UsbModel::new(0x0236, &[0x0237, 0x0238], Type2, (-4460, 5166), (-75, 6700), (1050, 760), Firmware::Legacy),
     UsbModel::new(0x0245, &[0x0246, 0x0247], Type2, (-4415, 5050), (-55, 6680), (1050, 810), Firmware::Legacy),
     UsbModel::new(0x024c, &[0x024d, 0x024e, 0x0249, 0x024a, 0x024b], Type2, (-4620, 5140), (-150, 6600), (1067, 762), Firmware::Legacy),
@@ -105,17 +109,8 @@ pub static CONFIG_TABLE: &[UsbModel] = &[
     UsbModel::new(0x0272, &[0x0273, 0x0274], Type4, (-4828, 5345), (-203, 6803), (1045, 750), Firmware::Legacy),
     UsbModel::with_profile(MAGIC_TRACKPAD_2_PID, &[], MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, Firmware::Legacy),
 ];
-/// T2 PIDs using the generic geometry.
-pub const FALLBACK_PIDS: [u16; 5] = [0x0277, 0x027e, 0x027f, 0x0280, 0x0340];
-
 /// Index of the generic fallback row ([`FALLBACK_CONFIG`]) that unknown PIDs get.
 pub const FALLBACK_CONFIG_INDEX: usize = 0;
-
-/// Whether `product_id` is one of the [`FALLBACK_PIDS`].
-#[must_use]
-pub fn uses_listed_fallback(product_id: u16) -> bool {
-    FALLBACK_PIDS.contains(&product_id)
-}
 
 /// `AmtPtpGetDeviceConfig`: the index of the row whose `identification` equals `product_id`, scanning
 /// from row 0; [`FALLBACK_CONFIG_INDEX`] when no row matches (the C traces "Selected a generic fallback
@@ -170,23 +165,22 @@ mod tests {
     }
 
     #[test]
-    fn listed_fallback_pids_have_no_row() {
-        for pid in FALLBACK_PIDS {
+    fn listed_fallback_pids_get_the_fallback_row() {
+        for &pid in FALLBACK_PIDS {
             assert_eq!(
                 config_index_for_pid(pid),
                 FALLBACK_CONFIG_INDEX,
                 "{pid:04x}"
             );
-            assert!(uses_listed_fallback(pid));
         }
         for row in &CONFIG_TABLE[1..] {
-            assert!(!uses_listed_fallback(row.identification));
+            assert!(!FALLBACK_PIDS.contains(&row.identification));
+            assert!(row.aliases.iter().all(|pid| !FALLBACK_PIDS.contains(pid)));
         }
     }
 
     #[test]
     fn reader_lengths() {
-        assert_eq!(reader_transfer_length(TrackpadType::Type1), 474);
         assert_eq!(reader_transfer_length(TrackpadType::Type2), 478);
         assert_eq!(reader_transfer_length(TrackpadType::Type3), 486);
         assert_eq!(reader_transfer_length(TrackpadType::Type4), 526);

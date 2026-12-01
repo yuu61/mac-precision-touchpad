@@ -193,4 +193,28 @@ mod tests {
             assert_eq!((a[3], b[3]), (0x05, 0x04));
         }
     }
+
+    /// The descriptors' logical maxima are the sensor spans of the models of each family
+    /// (`SPI_MODELS`, which the input reports are scaled against): a model whose range changed
+    /// without its family's axes would report coordinates past the declared maximum.
+    #[test]
+    fn logical_maxima_are_the_model_spans() {
+        use crate::spi::device::SPI_MODELS;
+        for model in &SPI_MODELS {
+            let axes = model.family.axes();
+            let info = model.trackpad;
+            assert_eq!(
+                i32::from(axes.x_logical_max),
+                i32::from(info.x_max) - i32::from(info.x_min),
+                "{:04x} x",
+                info.product_id
+            );
+            assert_eq!(
+                i32::from(axes.y_logical_max),
+                i32::from(info.y_max) - i32::from(info.y_min),
+                "{:04x} y",
+                info.product_id
+            );
+        }
+    }
 }
