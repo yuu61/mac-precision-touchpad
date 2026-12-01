@@ -1,5 +1,6 @@
 use super::*;
 use crate::application::usb::wellspring::{ModeRetry, ModeSwitch};
+use amtptp_core::hid::status::{STATUS_CANCELLED, STATUS_DEVICE_NOT_CONNECTED};
 
 const fn pipe(pipe_type: UsbPipeType, endpoint_address: u8) -> UsbPipeInfo {
     UsbPipeInfo {

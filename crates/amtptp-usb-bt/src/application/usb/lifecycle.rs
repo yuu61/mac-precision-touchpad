@@ -8,8 +8,7 @@
 //! which are ignored, and every context update live here.
 
 use amtptp_core::hid::status::{
-    NtStatus, STATUS_CANCELLED, STATUS_DELETE_PENDING, STATUS_DEVICE_NOT_CONNECTED,
-    STATUS_INVALID_DEVICE_STATE, STATUS_NO_SUCH_DEVICE, STATUS_SUCCESS, nt_success,
+    NtStatus, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS, is_device_gone, nt_success,
 };
 
 use super::state::{DeviceState, UsbDeviceIds};
@@ -308,21 +307,16 @@ pub enum ReaderFailureAction {
     FailDevice,
 }
 
-/// Evaluates a continuous-reader failure against terminal removal/cancellation statuses and the
-/// consecutive-restart budget ([`MAX_READER_RESTARTS`]).
+/// Evaluates a continuous-reader failure against the statuses of a device that is gone or going
+/// ([`is_device_gone`], the list the SPI read retries use) and the consecutive-restart budget
+/// ([`MAX_READER_RESTARTS`]).
 #[must_use]
 pub fn on_readers_failed(
     state: &DeviceState,
     status: NtStatus,
     _usbd_status: i32,
 ) -> ReaderFailureAction {
-    if matches!(
-        status,
-        STATUS_CANCELLED
-            | STATUS_DEVICE_NOT_CONNECTED
-            | STATUS_NO_SUCH_DEVICE
-            | STATUS_DELETE_PENDING
-    ) {
+    if is_device_gone(status) {
         return ReaderFailureAction::Stop;
     }
     if state.note_reader_failure() <= MAX_READER_RESTARTS {
