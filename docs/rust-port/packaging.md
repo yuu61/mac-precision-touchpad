@@ -6,8 +6,10 @@ dependencies). This replaces `AmtPtpDriver.sln`, the driver `.vcxproj` files and
 
 ## Requirements
 
-- Rust stable with the `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` targets
-  (`rustup target add aarch64-pc-windows-msvc`).
+- The Rust toolchain pinned in [`rust-toolchain.toml`](../../rust-toolchain.toml), with Clippy,
+  rustfmt and the `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` targets. rustup selects it
+  for every cargo command in the repository, and `rustup toolchain install` there installs it. Use
+  `cargo +<toolchain>` to run another one.
 - Visual Studio Build Tools (MSVC linker, x64 and ARM64).
 - Windows SDK + WDK 10.0.28000 (or newer), including stampinf, Inf2Cat and InfVerif. An
   installed WDK and an eWDK prompt both work.
@@ -133,7 +135,9 @@ cargo xtask help
   `restriction` groups and records the reasons for individual exceptions. The Cargo manifests
   enable the `cargo` group and check dependency versions at the workspace level.
   [`clippy.toml`](../../clippy.toml) configures the lints, including allowances for test
-  assertions. Warnings fail `cargo xtask check`. The strict profile was verified with Clippy 1.100.
+  assertions. Warnings fail `cargo xtask check`. Because whole groups are denied, the lints that run
+  depend on the Clippy version: [`rust-toolchain.toml`](../../rust-toolchain.toml) pins it for
+  `cargo xtask check` and CI alike, so a toolchain change is where new lints show up.
   Fix lint findings in the code. For an unavoidable local exception, use
   `#[expect(lint, reason = "...")]` where the lint reliably fires. Document recurring
   exceptions once in the shared configuration.

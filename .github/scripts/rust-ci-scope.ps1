@@ -123,9 +123,12 @@ if ($fullRun) {
 }
 else {
     foreach ($path in $normalizedFiles) {
-        # Global Rust, Clippy, and CI configuration affects every workspace and support crate.
+        # Global Rust, Clippy, toolchain and CI configuration affects every workspace and support crate.
         if (
-            $path -in @('.cargo/config.toml', 'clippy.toml', 'Cargo.toml', '.github/workflows/rust-ci.yml') -or
+            $path -in @(
+                '.cargo/config.toml', 'clippy.toml', 'rust-toolchain.toml', 'Cargo.toml',
+                '.github/workflows/rust-ci.yml'
+            ) -or
             $path -like '.github/scripts/rust-ci*.ps1'
         ) {
             $fullRun = $true
@@ -232,18 +235,14 @@ $hostPackages = @($AllHostPackages | Where-Object { $hostSet.Contains($_) })
 $kmPackages = @($AllKmPackages | Where-Object { $kmSet.Contains($_) })
 
 $driverInclude = [System.Collections.Generic.List[object]]::new()
-$arches = @(
-    @{ Name = 'x64'; Target = 'x86_64-pc-windows-msvc' },
-    @{ Name = 'arm64'; Target = 'aarch64-pc-windows-msvc' }
-)
+$arches = @('x64', 'arm64')
 
 if ($kmPackages.Count -gt 0) {
     $kmPkgStr = $kmPackages -join ' '
     foreach ($a in $arches) {
         $driverInclude.Add([ordered]@{
                 label        = 'KMDF'
-                arch         = $a.Name
-                target       = $a.Target
+                arch         = $a
                 packages     = $kmPkgStr
             })
     }
