@@ -53,6 +53,16 @@ the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged.
   KMDF/UMDF and executing them (`crates/*/tests/*/fixtures/README.md` describes each fixture set).
   Every record is replayed; records whose C result is undefined behavior or a P2 defect are
   checked against the fixed behavior instead and counted explicitly.
+- The USB driver's records come from C's AmtPtpDeviceUsbKm, whose table held only the T2 Macs:
+  the T2 rows and the fallback row (Type4) replay its 5,676 input records. The older Wellspring
+  MacBooks, which C served from the UMDF driver, are covered more thinly. Their descriptors are
+  compared with that driver's (`crates/amtptp-usb-bt/tests/hid/fixtures/um.txt`). Their decoding is
+  checked against C with one frame per family, the vectors in
+  `crates/amtptp-usb-bt/tests/usb/fixtures/legacy_usb.txt`: the UMDF driver's 13,292 records, its
+  packet corpora included, were removed with it in c39b7bf (PR #16). For WS3 to WS8 (Type2 and
+  Type3), those 8 vectors and the unit tests of `amtptp_usb_bt::wellspring::input` are the whole
+  check. WS9 (0x0272, Type4) decodes like the T2 rows, but its geometry has one vector and its
+  descriptor is checked only against the WS8 row's. No Wellspring or T2 MacBook has run the port.
 - The WDF glue under `drivers/` is not covered by those fixtures. It was reviewed against the C
   sources function by function, with every request path (completed or forwarded exactly once)
   and every callback (IRQL, code section) accounted for. Since audit S1 the glue makes one framework

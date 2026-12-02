@@ -53,6 +53,8 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 
 ## Fixture coverage (`crates/amtptp-usbum-core/tests/fixtures_replay.rs`)
 
+The crate and its fixtures (13,292 records) were removed in c39b7bf (PR #16); this section gives the counts as they were then. Ten input records remain as the vectors of [`legacy_usb.txt`](../../crates/amtptp-usb-bt/tests/usb/fixtures/README.md#legacy_usbtxt).
+
 Every record of every file is replayed through the core with the fake framework and device of `tests/common/mod.rs`, which follows the fixture README model. Record counts are asserted per file, and so is the size of every group below.
 
 The "fake-decided" column counts records whose final failing status was produced by the fake framework or device model and only passed through by the core. These are asserted against the fakes, so they verify the core's call order and pass-through, not the framework status itself. Examples are `0xc0000023` from `Retrieve*`, `0xc0000206` from `WdfMemoryCopyFromBuffer`, string-query failures, `xs`-scripted transfer failures, the `WdfUsbTargetDeviceCreate` failure and the `IoTargetStart` failure. The driver's own checks are not counted: GET_FEATURE/GET_STRING `0xc0000206` length checks, `0xc0000184` and `0xc00000bb`.

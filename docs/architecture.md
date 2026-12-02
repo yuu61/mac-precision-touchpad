@@ -68,7 +68,9 @@ and asks for a restart only when it cannot build a lower read.
 
 - **C oracle**: the original C drivers were compiled against a recording fake of KMDF and run; the
   crates' tests replay those records (`crates/*/tests/*/fixtures/`). Intentional fixes are checked
-  against the fixed behaviour and counted.
+  against the fixed behaviour and counted. The records of the retired UMDF driver went with it, so
+  the older Wellspring MacBooks keep one C vector per family
+  ([port records](rust-port/README.md#how-the-port-was-verified)).
 - **Framework model**: `crates/amtptp-core/tests/support/framework.rs` records the framework calls
   the crates order for the glue and panics on calls a driver must not make (double completion,
   deleting a request in flight, cancelling without a reference).
