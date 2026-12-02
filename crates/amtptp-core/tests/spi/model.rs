@@ -4,16 +4,21 @@
 #[path = "../support/framework.rs"]
 pub mod framework;
 
-use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS};
+use amtptp_core::hid::status::{
+    NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
+};
 use amtptp_core::io::pipeline::CompletedRead;
-use amtptp_core::spi::device::{APPLE_VENDOR_ID, SpiTrackpadInfo, lookup_trackpad};
+use amtptp_core::spi::device::{
+    APPLE_VENDOR_ID, DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, PARAMETERS_KEY_ACCESS,
+    SharedDeviceConfig, SpiTrackpadInfo, lookup_trackpad,
+};
 use amtptp_core::spi::io::{
-    Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, read_report,
-    recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
+    Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, prepare_hardware,
+    read_report, recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
 };
 use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::session::{DeviceStatus, SpiSession};
-use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
+use amtptp_core::spi::wire::{LOWER_ATTRIBUTES_IOCTL, LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN};
 use framework::{Model, st};
 
 use super::common::{prefill, to_hex};
@@ -46,6 +51,11 @@ pub struct SpiFramework {
     /// Runs once when a mode switch is sent, before it reaches the lower driver: another callback
     /// whose own switch gets there first.
     pub during_set_state: Option<fn(&mut Spi)>,
+    /// How the lower driver answers `IOCTL_HID_GET_DEVICE_ATTRIBUTES`: the status and the 32 bytes.
+    pub lower_attributes: (NtStatus, [u8; LOWER_ATTRIBUTES_LEN]),
+    /// `DesiredReportType` in the fixtures' notation: `nokey` (the key does not open), `novalue`,
+    /// `dword:N` and `binary4:N` (4 bytes), `qword:N` (8 bytes, too many for the 4-byte buffer).
+    pub registry: String,
 }
 
 pub type Spi = Model<SpiFramework, SpiSession>;
@@ -104,12 +114,58 @@ impl SpiIo for Spi {
         self.ext.failed.push(reason);
         self.call(format!("WdfDeviceSetFailed({reason:?})"));
     }
+
+    fn query_lower_attributes(&mut self, attributes: &mut [u8; LOWER_ATTRIBUTES_LEN]) -> NtStatus {
+        let (status, bytes) = self.ext.lower_attributes;
+        *attributes = bytes;
+        self.call(format!(
+            "WdfIoTargetSendInternalIoctlSynchronously(ioctl={LOWER_ATTRIBUTES_IOCTL:08x},out={LOWER_ATTRIBUTES_LEN})={}",
+            st(status)
+        ));
+        status
+    }
+
+    fn query_desired_report_type(
+        &mut self,
+        value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
+    ) -> Option<NtStatus> {
+        let open = |status| {
+            format!(
+                "WdfDriverOpenParametersRegistryKey(access=0x{PARAMETERS_KEY_ACCESS:08x})={}",
+                st(status)
+            )
+        };
+        let spec = self.ext.registry.clone();
+        let status = match spec.split_once(':') {
+            None if spec == "nokey" => {
+                self.call(open(STATUS_OBJECT_NAME_NOT_FOUND));
+                return None;
+            }
+            None if spec == "novalue" => STATUS_OBJECT_NAME_NOT_FOUND,
+            Some(("dword" | "binary4", number)) => {
+                let number: u32 = number.parse().expect("a 32-bit value");
+                *value = number.to_le_bytes();
+                STATUS_SUCCESS
+            }
+            Some(("qword", _)) => STATUS_BUFFER_OVERFLOW,
+            _ => panic!("registry {spec}"),
+        };
+        self.call(open(STATUS_SUCCESS));
+        self.call(format!(
+            "WdfRegistryQueryValue(name=DesiredReportType,len={DESIRED_REPORT_TYPE_VALUE_LEN})={}",
+            st(status)
+        ));
+        self.call("WdfRegistryClose".to_owned());
+        Some(status)
+    }
 }
 
 /// One SPI trackpad (0x0272) and its driver state.
 pub struct Device {
     pub io: Spi,
     pub rt: DeviceRuntime,
+    /// What `PrepareHardware` stores.
+    pub config: SharedDeviceConfig,
     pub trackpad: &'static SpiTrackpadInfo,
     /// The framework calls of the last [`Device::step`].
     pub calls: Vec<String>,
@@ -122,6 +178,7 @@ impl Device {
         Self {
             io: Spi::new(SpiFramework::default()),
             rt: DeviceRuntime::new(),
+            config: SharedDeviceConfig::new(),
             trackpad: lookup_trackpad(APPLE_VENDOR_ID, 0x0272).expect("0272"),
             calls: Vec::new(),
             completion: None,
@@ -177,6 +234,20 @@ impl Device {
     /// The output buffer of upper read `label` (`u<n>`).
     pub fn output(&self, label: &str) -> String {
         to_hex(&self.io.fw.uppers[&number(label, 'u')].output)
+    }
+
+    /// `PrepareHardware` with a lower driver that answers the attributes request with `lower` and
+    /// the registry `registry` ([`SpiFramework::registry`]).
+    pub fn prepare_hardware(
+        &mut self,
+        lower: (NtStatus, [u8; LOWER_ATTRIBUTES_LEN]),
+        registry: &str,
+    ) -> Result<DeviceConfig, NtStatus> {
+        self.io.ext.lower_attributes = lower;
+        registry.clone_into(&mut self.io.ext.registry);
+        let prepared = prepare_hardware(&mut self.io, &self.config, &self.rt);
+        self.calls = self.io.take_calls();
+        prepared
     }
 
     /// Runs one event (fixture notation) with the framework failures of `wdf` (the record's `wdf`

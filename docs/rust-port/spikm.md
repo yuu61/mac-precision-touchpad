@@ -97,7 +97,7 @@ Some records have a result decided by the stub KMDF (a `wdf=` entry). For those,
 | `feature.txt` | 572 | GET 278: success 12, driver error 266. SET 294: success 21, driver error 260, SET 0x06 decoded from byte 1 13 (P3, includes the 2 `oob=1` records). None has `wdf`. |
 | `descriptors.txt` | 85 | driver success 63; `STATUS_NOT_FOUND` from injected states 10; framework output retrieval (outlen 0 or < 32) 7; framework copy too small 5 |
 | `ioctl.txt` | 76 | not supported 64; GET_STRING forwarded 2; framework GET_STRING send failure 4; READ_REPORT queued 4; framework forward-to-queue failure 2 |
-| `wire.txt` | 46 | PrepareHardware 28; PrepareHardware twice 10; mode switch + SMIO/timer 3; lower read issued 1; framework lower-read creation/format/send failure 4 |
+| `wire.txt` | 46 | PrepareHardware 28; PrepareHardware twice 10 (both run `spi::io::prepare_hardware` on the model; its calls, with their statuses, are compared with C's ops); mode switch + SMIO/timer 3; lower read issued 1; framework lower-read creation/format/send failure 4 |
 | `power.txt` | 100 | 12 sequences: D0Entry 15, SMIO init/restart 15, timer 5, READ_REPORT 31, lower completion 22, D0Exit 11, framework cancellation 1. 6 sequences (50 records) are replayed with `SelfManagedIoSuspend` before each D0Exit; the 6 that recorded SPI-B12/B13 (50 records) are rewritten as tests of the fixed behavior in `fixture_power/recovery.rs`. The replay runs the driver's own callbacks (`amtptp_core::spi::io`) on a recording framework model (`tests/support/framework.rs`), and compares the names and the order of the framework calls with the record's `ops`; the calls only the port makes are listed in `fixture_power.rs`. |
 | `setup.txt` | 12 | success with constants asserted 2; driver status no-I/O-target `c0000184` 1; framework-injected failures 7 (AddDevice/DriverEntry sequence; the WDF call order is checked in stage 2); no driver logic (cleanup, empty `EvtIoStop`) 2 |
 
@@ -140,7 +140,7 @@ The calls, their arguments and their order are the same, apart from the differen
 |---|---|---|
 | `DriverEntry`, `AmtPtpDeviceSpiKmEvtDriverContextCleanup`, `AmtPtpDeviceSpiKmEvtDeviceAdd` (Driver.c) | `lib.rs`: `driver_entry` (INIT); `evt_driver_context_cleanup` and `evt_device_add` (PAGE) | - |
 | `AmtPtpDeviceSpiKmCreateDevice` (Device.c) | `device.rs`: `create_device` + `initialize_device` (PAGE) | `wire` constants |
-| `AmtPtpEvtDevicePrepareHardware` | `device.rs`: `evt_device_prepare_hardware`, `query_desired_report_type` | `DeviceConfig::identify`, `desired_report_type_value`, `apply_desired_report_type`, `SharedDeviceConfig` |
+| `AmtPtpEvtDevicePrepareHardware` | `device/identify.rs`: `evt_device_prepare_hardware`, `query_lower_attributes`, `query_desired_report_type` | `spi::io::prepare_hardware`: `DeviceConfig::identify`, `desired_report_type_value`, `apply_desired_report_type`, `SharedDeviceConfig` |
 | `AmtPtpEvtDeviceD0Entry` / `D0Exit` | `device.rs`: `evt_device_d0_entry` / `evt_device_d0_exit` | `spi::io::{d0_entry, d0_exit}`: `SpiSession::{enter_d0, suspend}`, `DeviceRuntime::restart_clock` |
 | (not in C) `EvtDeviceSelfManagedIoSuspend` | `device.rs`: `evt_device_self_managed_io_suspend`, `cancel_in_flight_reads` | `spi::io::self_managed_io_suspend`: `SpiSession::suspend` |
 | `AmtPtpEvtDeviceSelfManagedIoInitOrRestart` | `device.rs`: `evt_device_self_managed_io_init_or_restart` | `spi::io::self_managed_io_init_or_restart`: `SpiSession::mode_switched`, `spi::io::issue_backlog_reads` |

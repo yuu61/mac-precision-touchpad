@@ -339,7 +339,8 @@ pub const PARAMETERS_KEY_ACCESS: u32 = 0x0002_0019;
 /// uninitialized, so a 1-3 byte value had garbage upper bytes). The value type and returned length are not
 /// checked, as in C, so any value of up to 4 bytes is accepted. Returns `None` when the query failed
 /// (`!NT_SUCCESS`, e.g. missing value or `STATUS_BUFFER_OVERFLOW` for a larger value). When the key could
-/// not be opened, the glue passes `None` to [`DeviceConfig::apply_desired_report_type`] directly.
+/// not be opened, [`crate::spi::io::prepare_hardware`] passes `None` to
+/// [`DeviceConfig::apply_desired_report_type`] directly.
 #[must_use]
 pub const fn desired_report_type_value(
     query_status: NtStatus,

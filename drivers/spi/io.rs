@@ -9,10 +9,12 @@ use amtptp_core::io::pipeline::{
     Clock, CompletedRead, Delivery, DeliveryStep, Issued, LowerReads, ReadRefused, UpperReads,
 };
 use amtptp_core::io::read_tracker::ReadTicket;
+use amtptp_core::spi::device::DESIRED_REPORT_TYPE_VALUE_LEN;
 use amtptp_core::spi::io::{Escalation, ReadCompletion, SpiIo, lower_read_completed};
 use amtptp_core::spi::session::SpiSession;
 use amtptp_core::spi::wire::{
-    LOWER_READ_IOCTL, SET_STATE_IOCTL, SET_STATE_PACKET_LEN, with_set_state_packet,
+    LOWER_ATTRIBUTES_LEN, LOWER_READ_IOCTL, SET_STATE_IOCTL, SET_STATE_PACKET_LEN,
+    with_set_state_packet,
 };
 use tracelogging as tlg;
 use wdf_support::device::fail_and_restart;
@@ -24,7 +26,7 @@ use wdf_support::pipeline::{
 use wdf_support::time;
 use wdk_sys::{NTSTATUS, ULONG, call_unsafe_wdf_function_binding};
 
-use crate::device::{DeviceContext, LOWER_READS, SpiPipeline};
+use crate::device::{DeviceContext, LOWER_READS, SpiPipeline, identify};
 use crate::{PROVIDER, keyword};
 
 /// The device's framework calls, for one callback.
@@ -323,6 +325,21 @@ impl SpiIo for Io<'_> {
         }
         // SAFETY: a live device (`new`); IRQL <= DISPATCH_LEVEL.
         unsafe { fail_and_restart(self.ctx.device.get()) };
+    }
+
+    fn query_lower_attributes(&mut self, attributes: &mut [u8; LOWER_ATTRIBUTES_LEN]) -> NTSTATUS {
+        // SAFETY: a live device (`new`); the core sends it from PrepareHardware only, at
+        // PASSIVE_LEVEL.
+        unsafe { identify::query_lower_attributes(self.ctx, attributes) }
+    }
+
+    fn query_desired_report_type(
+        &mut self,
+        value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
+    ) -> Option<NTSTATUS> {
+        // SAFETY: a live device (`new`); the core reads it from PrepareHardware only, at
+        // PASSIVE_LEVEL.
+        unsafe { identify::query_desired_report_type(self.ctx.device.get(), value) }
     }
 }
 

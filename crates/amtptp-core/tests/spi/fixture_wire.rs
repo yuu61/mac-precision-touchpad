@@ -1,29 +1,25 @@
 //! Replays `wire.txt`: `PrepareHardware` (lower `GET_DEVICE_ATTRIBUTES`, table lookup, `DesiredReportType`),
 //! the mode-switch `SET_FEATURE` buffer and the lower `READ_REPORT` issue.
 //!
-//! The registry is the KMDF model from the fixture README: `nokey` -> the key does not open (`None`);
-//! `novalue` -> `c0000034`; `dword:N` / `binary4:N` -> 4 bytes; `qword:N` -> 8 bytes, larger than the
-//! 4-byte buffer -> `STATUS_BUFFER_OVERFLOW`.
+//! `PrepareHardware` runs as the driver runs it ([`amtptp_core::spi::io::prepare_hardware`] on the
+//! model, [`Device::prepare_hardware`]): its calls are compared with C's, and the configuration it
+//! stored with C's fields. The registry is the KMDF model of the fixture README
+//! ([`crate::model::SpiFramework::registry`]).
 
 use super::common;
 use crate::model::Device;
 
-use amtptp_core::hid::status::{
-    NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
-    STATUS_UNSUCCESSFUL,
-};
+use amtptp_core::domain::FeatureChange;
+use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
 use amtptp_core::io::read_tracker::ReadTracker;
-use amtptp_core::spi::device::{
-    DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, PARAMETERS_KEY_ACCESS, ReportType,
-    desired_report_type_value,
-};
+use amtptp_core::spi::device::{DeviceConfig, ReportType};
 use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::session::{
     DeviceStatus, ModeSwitched, RECOVERY_TIMER_DUE_TIME, RecoveryAction, SpiSession,
 };
 use amtptp_core::spi::wire::{
-    LOWER_ATTRIBUTES_IOCTL, LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN, LOWER_READ_IOCTL,
-    SET_STATE_IOCTL, SET_STATE_PACKET_LEN, with_set_state_packet,
+    LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN, LOWER_READ_IOCTL, SET_STATE_IOCTL,
+    SET_STATE_PACKET_LEN, with_set_state_packet,
 };
 use common::{Record, Tally, load, to_hex, wdf_failures};
 
@@ -52,48 +48,55 @@ fn recovery_backlog(queued: usize) -> usize {
         .count()
 }
 
-/// The registry model: what `desired_report_type_value` sees, plus whether a query happened.
-fn registry(spec: &str) -> Option<u32> {
-    let (status, data): (NtStatus, [u8; DESIRED_REPORT_TYPE_VALUE_LEN]) = match spec {
-        "nokey" => return None,
-        "novalue" => (STATUS_OBJECT_NAME_NOT_FOUND, [0; 4]),
-        _ => {
-            let Some((kind, value)) = spec.split_once(':') else {
-                panic!("invalid registry fixture {spec}");
-            };
-            let Ok(value) = value.parse::<u64>() else {
-                panic!("invalid registry fixture value in {spec}");
-            };
-            match kind {
-                "dword" | "binary4" => (STATUS_SUCCESS, (value as u32).to_le_bytes()),
-                // 8 bytes do not fit the 4-byte buffer: nothing is copied.
-                "qword" => (STATUS_BUFFER_OVERFLOW, [0; 4]),
-                other => panic!("reg kind {other}"),
-            }
-        }
-    };
-    desired_report_type_value(status, data)
-}
-
 fn attrs(r: &Record) -> [u8; LOWER_ATTRIBUTES_LEN] {
     r.bytes("lower_attr")
         .try_into()
         .expect("32 attribute bytes")
 }
 
-/// One `PrepareHardware` run as the glue performs it. Returns the status and whether the registry was used.
-fn prepare(
-    cfg: &mut DeviceConfig,
-    lower_status: NtStatus,
-    lower: &[u8; 32],
-    reg: &str,
-) -> (NtStatus, bool) {
-    if let Err(s) = cfg.identify(lower_status, lower) {
-        (s, false)
-    } else {
-        cfg.apply_desired_report_type(registry(reg));
-        (STATUS_SUCCESS, true)
-    }
+/// The 32 bytes of `HID_DEVICE_ATTRIBUTES` for `vid`, `pid` and `version`.
+fn lower_attributes(vid: u16, pid: u16, version: u16) -> [u8; LOWER_ATTRIBUTES_LEN] {
+    let mut lower = [0_u8; LOWER_ATTRIBUTES_LEN];
+    lower[..4].copy_from_slice(&32_u32.to_le_bytes());
+    lower[4..6].copy_from_slice(&vid.to_le_bytes());
+    lower[6..8].copy_from_slice(&pid.to_le_bytes());
+    lower[8..10].copy_from_slice(&version.to_le_bytes());
+    lower
+}
+
+/// The value of `key` in the arguments of a C call: up to the next `,` or `)`.
+fn field<'a>(args: &'a str, key: &str) -> &'a str {
+    let (_, rest) = args
+        .split_once(key)
+        .unwrap_or_else(|| panic!("{key} in {args}"));
+    rest.split([',', ')']).next().unwrap_or(rest)
+}
+
+/// C's `ops` of a `PrepareHardware` record in the model's notation: the call, the arguments the
+/// driver chooses, and the status.
+fn c_prepare_calls(ops: &str) -> Vec<String> {
+    ops.split(';')
+        .map(|op| {
+            let (name, args) = op.split_once('(').expect("a call");
+            let status = args.rsplit_once(")=").map(|(_, status)| status);
+            let kept = match name {
+                "WdfIoTargetSendInternalIoctlSynchronously" => format!(
+                    "ioctl={},out={}",
+                    field(args, "ioctl="),
+                    field(args, "out=buf(len=")
+                ),
+                "WdfDriverOpenParametersRegistryKey" => {
+                    format!("access={}", field(args, "access="))
+                }
+                "WdfRegistryQueryValue" => {
+                    format!("name={},len={}", field(args, "name="), field(args, "len="))
+                }
+                "WdfRegistryClose" => return name.to_owned(),
+                other => panic!("call {other}"),
+            };
+            format!("{name}({kept})={}", status.expect("a status"))
+        })
+        .collect()
 }
 
 fn check_config(r: &Record, cfg: &DeviceConfig, ctx: &str) {
@@ -113,44 +116,45 @@ fn check_config(r: &Record, cfg: &DeviceConfig, ctx: &str) {
     );
 }
 
-fn check_prepare_ops(r: &Record, used_registry: bool, ctx: &str) {
-    let ops = r.get("ops");
-    assert!(
-        ops.starts_with(&format!(
-            "WdfIoTargetSendInternalIoctlSynchronously(target=lower,req=null,ioctl={LOWER_ATTRIBUTES_IOCTL:08x},in=null,out=buf(len={LOWER_ATTRIBUTES_LEN},"
-        )),
-        "{ctx}: identification request"
-    );
+/// Checks what `PrepareHardware` left on `dev` against the record: the stored configuration, and
+/// `DeviceStatus`, which it leaves alone (D3 from `CreateDevice`).
+fn check_prepared(r: &Record, dev: &Device, ctx: &str) {
+    check_config(r, &dev.config.load(), ctx);
+    assert_eq!(dev.status() as u32, r.dec::<u32>("ds_out"), "{ctx}: ds_out");
+    assert_eq!(dev.calls, c_prepare_calls(r.get("ops")), "{ctx}: calls");
+}
+
+/// The status of `PrepareHardware` on `dev`. A success returns what it stored; the selective
+/// reporting switches, turned off before, are back on only after a success.
+fn prepare(
+    dev: &mut Device,
+    lower: (NtStatus, [u8; LOWER_ATTRIBUTES_LEN]),
+    registry: &str,
+    ctx: &str,
+) -> NtStatus {
+    dev.rt.reporting().apply(FeatureChange::InputMode {
+        ptp_input_on: false,
+    });
+    let prepared = dev.prepare_hardware(lower, registry);
     assert_eq!(
-        ops.contains("WdfDriverOpenParametersRegistryKey"),
-        used_registry,
-        "{ctx}: registry only after a table match"
+        dev.rt.reporting().input_on(),
+        prepared.is_ok(),
+        "{ctx}: reporting reset"
     );
-    if used_registry {
-        assert!(
-            ops.contains(&format!("access=0x{PARAMETERS_KEY_ACCESS:08x}")),
-            "{ctx}"
-        );
-        if r.get("reg") != "nokey" {
-            assert!(
-                ops.contains(&format!(
-                    "WdfRegistryQueryValue(name=DesiredReportType,len={DESIRED_REPORT_TYPE_VALUE_LEN},"
-                )),
-                "{ctx}"
-            );
+    match prepared {
+        Ok(config) => {
+            assert_eq!(config, dev.config.load(), "{ctx}: stored");
+            STATUS_SUCCESS
         }
+        Err(status) => status,
     }
 }
 
 /// A device brought up like the harness: `PrepareHardware` with PID 0x0272 and no registry value, `D0Entry`.
 fn bring_up() -> (DeviceConfig, DeviceRuntime, SpiSession) {
-    let mut cfg = DeviceConfig::new();
-    let mut lower = [0_u8; 32];
-    lower[..10].copy_from_slice(&[0x20, 0, 0, 0, 0xac, 0x05, 0x72, 0x02, 0x02, 0x01]);
-    assert_eq!(
-        prepare(&mut cfg, STATUS_SUCCESS, &lower, "novalue"),
-        (STATUS_SUCCESS, true)
-    );
+    let mut dev = Device::new();
+    let lower = (STATUS_SUCCESS, lower_attributes(0x05ac, 0x0272, 0x0102));
+    let cfg = dev.prepare_hardware(lower, "novalue").expect("0272");
     let rt = DeviceRuntime::new();
     rt.restart_clock(QPC_FREQUENCY);
     let mut session = SpiSession::new();
@@ -168,31 +172,33 @@ fn wire_records() {
         let case = r.case();
         if case.starts_with("prep-restart-") {
             // These records carry no `lower_attr`: the lower device answers with the recorded IDs.
-            let mut cfg = DeviceConfig::new();
-            let mut lower = [0_u8; 32];
-            lower[..4].copy_from_slice(&32_u32.to_le_bytes());
-            lower[4..6].copy_from_slice(&r.hex16("hid_vid").to_le_bytes());
-            lower[6..8].copy_from_slice(&r.hex16("hid_pid").to_le_bytes());
-            lower[8..10].copy_from_slice(&r.hex16("hid_ver").to_le_bytes());
-            let (s1, _) = prepare(&mut cfg, STATUS_SUCCESS, &lower, r.get("reg1"));
-            assert_eq!(s1, r.status("status1"), "{ctx}: status1");
-            assert_eq!(cfg.report_type, ReportType(r.dec("rt_in")), "{ctx}: rt_in");
-            let (s2, used) = prepare(&mut cfg, STATUS_SUCCESS, &lower, r.get("reg"));
-            assert_eq!(s2, r.status("status"), "{ctx}: status");
-            check_config(r, &cfg, &ctx);
-            check_prepare_ops(r, used, &ctx);
-            assert_eq!(r.get("ds_out"), "0", "{ctx}");
+            let mut dev = Device::new();
+            let lower = (
+                STATUS_SUCCESS,
+                lower_attributes(r.hex16("hid_vid"), r.hex16("hid_pid"), r.hex16("hid_ver")),
+            );
+            let status1 = prepare(&mut dev, lower, r.get("reg1"), &ctx);
+            assert_eq!(status1, r.status("status1"), "{ctx}: status1");
+            assert_eq!(
+                dev.config.load().report_type,
+                ReportType(r.dec("rt_in")),
+                "{ctx}: rt_in"
+            );
+            let status = prepare(&mut dev, lower, r.get("reg"), &ctx);
+            assert_eq!(status, r.status("status"), "{ctx}: status");
+            check_prepared(r, &dev, &ctx);
             tally.add(PREP_RESTART);
         } else if case.starts_with("prep-") {
-            let mut cfg = DeviceConfig::new();
-            assert_eq!(cfg.report_type, ReportType(r.dec("rt_in")), "{ctx}: rt_in");
-            let lower_status = r.status("lower_st");
-            let (status, used) = prepare(&mut cfg, lower_status, &attrs(r), r.get("reg"));
+            let mut dev = Device::new();
+            assert_eq!(
+                dev.config.load().report_type,
+                ReportType(r.dec("rt_in")),
+                "{ctx}: rt_in"
+            );
+            let lower = (r.status("lower_st"), attrs(r));
+            let status = prepare(&mut dev, lower, r.get("reg"), &ctx);
             assert_eq!(status, r.status("status"), "{ctx}: status");
-            check_config(r, &cfg, &ctx);
-            check_prepare_ops(r, used, &ctx);
-            // DeviceStatus is untouched by PrepareHardware (D3 from CreateDevice).
-            assert_eq!(SpiSession::new().status() as u32, r.dec::<u32>("ds_out"));
+            check_prepared(r, &dev, &ctx);
             tally.add(PREP);
         } else if case.starts_with("setstate-") {
             let (cfg, rt, mut session) = bring_up();

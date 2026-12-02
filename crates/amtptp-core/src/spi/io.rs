@@ -2,16 +2,17 @@
 //! framework calls.
 //!
 //! The driver crate implements [`SpiIo`] (and the traits of [`crate::io::pipeline`]) with one
-//! framework call per method and calls these functions from its callbacks. The host tests implement
+//! framework call per method (the registry read of [`SpiIo::query_desired_report_type`] is three)
+//! and calls these functions from its callbacks. The host tests implement
 //! the same traits with a recording model, so they run what the driver runs.
 //!
-//! The read path is here; PnP, power and the timers are in `power`.
+//! The read path is here; `PrepareHardware`, PnP, power and the timers are in `power`.
 
 mod power;
 
 pub use power::{
-    D0Exited, RecoveryTimer, SelfManagedIo, Suspended, d0_entry, d0_exit, read_retry_timer,
-    recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
+    D0Exited, RecoveryTimer, SelfManagedIo, Suspended, d0_entry, d0_exit, prepare_hardware,
+    read_retry_timer, recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
 };
 
 use crate::hid::status::{NtStatus, nt_success};
@@ -20,10 +21,11 @@ use crate::io::pipeline::{
     admit_owed, owed_reads,
 };
 use crate::io::read_tracker::LowerReadOrigin;
-use crate::spi::device::SpiTrackpadInfo;
+use crate::spi::device::{DESIRED_REPORT_TYPE_VALUE_LEN, SpiTrackpadInfo};
 use crate::spi::feature;
 use crate::spi::runtime::DeviceRuntime;
 use crate::spi::session::{ReadFailure, ReplenishAction, SpiSession};
+use crate::spi::wire::LOWER_ATTRIBUTES_LEN;
 
 /// Why the driver gives up on the device ([`SpiIo::fail_device`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +59,19 @@ pub trait SpiIo: LowerReads<Target = (), Session = SpiSession> {
 
     /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`.
     fn fail_device(&mut self, reason: Escalation);
+
+    /// [`crate::spi::wire::LOWER_ATTRIBUTES_IOCTL`] to the local I/O target, sent synchronously with
+    /// `attributes` as its output buffer. Only called from [`prepare_hardware`], at `PASSIVE_LEVEL`.
+    fn query_lower_attributes(&mut self, attributes: &mut [u8; LOWER_ATTRIBUTES_LEN]) -> NtStatus;
+
+    /// Opens the driver's `Parameters` key ([`crate::spi::device::PARAMETERS_KEY_ACCESS`]), reads
+    /// [`crate::spi::device::DESIRED_REPORT_TYPE_VALUE_NAME`] into `value` (a value length of
+    /// [`DESIRED_REPORT_TYPE_VALUE_LEN`]) and closes the key. Returns the status of the query, or
+    /// `None` when the key does not open. Only called from [`prepare_hardware`], at `PASSIVE_LEVEL`.
+    fn query_desired_report_type(
+        &mut self,
+        value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
+    ) -> Option<NtStatus>;
 }
 
 /// What [`read_report`] did with an upper read.

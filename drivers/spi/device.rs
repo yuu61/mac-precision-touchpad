@@ -22,7 +22,7 @@ use wdk_sys::{
 
 use crate::{PROVIDER, keyword, queue};
 
-mod identify;
+pub(crate) mod identify;
 mod power;
 
 use identify::evt_device_prepare_hardware;

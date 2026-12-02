@@ -40,25 +40,16 @@
 //! callback) and a [`crate::io::pipeline::ReadPipeline`] with a [`session::SpiSession`] behind a
 //! `WDFSPINLOCK`, plus the WDF handles.
 //!
-//! The callbacks of the read path and of power management are the functions of [`io`]. The driver crate
-//! implements [`io::SpiIo`] with one framework call per method and calls them; nothing about their order
-//! is left to the driver crate. What remains there:
+//! `PrepareHardware`, the callbacks of the read path and those of power management are the functions of
+//! [`io`]. The driver crate implements [`io::SpiIo`] with one framework call per method (the registry
+//! read is three: open, query, close) and calls them; nothing about their order is left to the driver
+//! crate. What remains there:
 //!
 //! **`AddDevice`** (`WdfFdoInitSetFilter`; no `WdfPdoInitAllowForwardingRequestToParent`): the lookaside list
 //! uses [`wire::LOWER_READ_BUFFER_LEN`] and [`wire::POOL_TAG`] (parent: the device); the passive-level
 //! one-shot timers have period [`runtime::RECOVERY_TIMER_PERIOD`]; no local I/O target gives
 //! [`wire::NO_IO_TARGET_STATUS`]; the context starts as [`runtime::DeviceRuntime::new`],
 //! [`session::SpiSession::new`] and [`device::SharedDeviceConfig::new`].
-//!
-//! **`PrepareHardware`**:
-//! 1. Send [`wire::LOWER_ATTRIBUTES_IOCTL`] synchronously with a zeroed [`wire::LOWER_ATTRIBUTES_LEN`]-byte
-//!    output buffer, then `config = shared.load(); r = config.identify(status, &buf); shared.store(&config)`
-//!    (the IDs are stored even when the lookup fails). On `Err(s)` return `s` (no registry access).
-//!    Otherwise `runtime.reporting().reset()`.
-//! 2. Open the driver's Parameters key ([`device::PARAMETERS_KEY_ACCESS`]); if that fails use `None`, else
-//!    query [`device::DESIRED_REPORT_TYPE_VALUE_NAME`] into a **zeroed** 4-byte buffer and use
-//!    [`device::desired_report_type_value`] with `query_status` and `buf`, then close the key.
-//!    `config.apply_desired_report_type(value)`, `shared.store(&config)` and return `STATUS_SUCCESS`.
 //!
 //! **`EvtIoInternalDeviceControl`** dispatches according to [`ioctl::classify_internal_ioctl`].
 //! - `GetDeviceDescriptor` / `GetReportDescriptor`: `WdfRequestRetrieveOutputMemory` (fail: complete with

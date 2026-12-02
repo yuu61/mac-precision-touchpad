@@ -1,11 +1,12 @@
-//! SPI model discovery and device settings read during `PrepareHardware`.
+//! `PrepareHardware`: the callback, and the framework calls of [`amtptp_core::spi::io::prepare_hardware`]
+//! (the identification request and the registry read).
 
 use core::ptr::null_mut;
 
 use amtptp_core::spi::device::{
     DESIRED_REPORT_TYPE_VALUE_LEN, DESIRED_REPORT_TYPE_VALUE_NAME, PARAMETERS_KEY_ACCESS,
-    desired_report_type_value,
 };
+use amtptp_core::spi::io::prepare_hardware;
 use amtptp_core::spi::wire::{LOWER_ATTRIBUTES_IOCTL, LOWER_ATTRIBUTES_LEN};
 use tracelogging as tlg;
 use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
@@ -15,7 +16,8 @@ use wdk_sys::{
     call_unsafe_wdf_function_binding,
 };
 
-use super::device_context;
+use super::{DeviceContext, device_context};
+use crate::io::Io;
 use crate::{PROVIDER, keyword};
 
 /// The 32-byte `HID_DEVICE_ATTRIBUTES` output buffer of the identification request, aligned like the C
@@ -29,15 +31,8 @@ const LOWER_ATTRIBUTES_DESCRIPTOR_LEN: ULONG = {
     LOWER_ATTRIBUTES_LEN as ULONG
 };
 
-/// `AmtPtpEvtDevicePrepareHardware` (Device.c:166-317), `PASSIVE_LEVEL` (non-paged, as in C).
-///
-/// 1. Synchronous lower `IOCTL_HID_GET_DEVICE_ATTRIBUTES` into a zeroed 32-byte buffer (no timeout:
-///    SPI-B23, preserved). Failure returns that status.
-/// 2. Store VID/PID/version, then look the device up in the config table: no match returns
-///    `STATUS_NOT_FOUND` (the IDs stay stored, as in C).
-/// 3. Turn both selective-reporting switches on (not in C, which never used them).
-/// 4. Read `DesiredReportType` from the driver's Parameters key (zero-initialized value buffer: SPI-B24).
-/// 5. Return `STATUS_SUCCESS` whatever the registry step did.
+/// `AmtPtpEvtDevicePrepareHardware` (Device.c:166-317), `PASSIVE_LEVEL` (non-paged, as in C). What it
+/// does is [`prepare_hardware`]; this traces the result.
 pub(super) unsafe extern "C" fn evt_device_prepare_hardware(
     device: WDFDEVICE,
     _resource_list: WDFCMRESLIST,
@@ -48,13 +43,54 @@ pub(super) unsafe extern "C" fn evt_device_prepare_hardware(
         // C: the (unreachable) `pDeviceContext == NULL` branch, Device.c:197-207.
         return STATUS_INVALID_DEVICE_STATE;
     };
+    // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL.
+    let mut io = unsafe { Io::new(context) };
+    match prepare_hardware(&mut io, &context.config, &context.runtime) {
+        Ok(config) => {
+            tlg::write_event!(
+                PROVIDER,
+                "PrepareHardware",
+                level(Informational),
+                keyword(keyword::DRIVER),
+                u16_hex("VendorId", &config.hid_vendor_id),
+                u16_hex("ProductId", &config.hid_product_id),
+                u16_hex("VersionNumber", &config.hid_version_number),
+                u32("ReportType", &config.report_type.0)
+            );
+            STATUS_SUCCESS
+        }
+        Err(status) => {
+            // The IDs are stored even when the table lookup failed.
+            let config = context.config.load();
+            tlg::write_event!(
+                PROVIDER,
+                "PrepareHardwareFailed",
+                level(Error),
+                keyword(keyword::DRIVER),
+                win_ntstatus("Status", &status),
+                u16_hex("VendorId", &config.hid_vendor_id),
+                u16_hex("ProductId", &config.hid_product_id)
+            );
+            status
+        }
+    }
+}
 
-    let mut attributes = LowerAttributesBuffer([0; LOWER_ATTRIBUTES_LEN]);
+/// `PrepareHardware` step 1 (Device.c:210-236): the synchronous lower `IOCTL_HID_GET_DEVICE_ATTRIBUTES`
+/// into a zeroed, aligned 32-byte buffer, copied to `attributes`. Not in C: the wait is bounded by
+/// `SYNC_IO_TIMEOUT` (SPI-B23), for a lower driver that never completes it.
+///
+/// # Safety
+/// `context` is the context of a live device; `PASSIVE_LEVEL`.
+pub(crate) unsafe fn query_lower_attributes(
+    context: &DeviceContext,
+    attributes: &mut [u8; LOWER_ATTRIBUTES_LEN],
+) -> NTSTATUS {
+    let mut buffer = LowerAttributesBuffer([0; LOWER_ATTRIBUTES_LEN]);
     let mut output = memory_descriptor_init_buffer(
-        attributes.0.as_mut_ptr().cast(),
+        buffer.0.as_mut_ptr().cast(),
         LOWER_ATTRIBUTES_DESCRIPTOR_LEN,
     );
-    // Not in C (no options): bound the wait for a lower driver that never completes (B-3).
     let mut options = sync_send_options(0);
     // SAFETY: PASSIVE_LEVEL; valid local I/O target; `output` describes the
     // 32-byte local buffer, which outlives this synchronous call (also on a
@@ -72,45 +108,8 @@ pub(super) unsafe extern "C" fn evt_device_prepare_hardware(
             null_mut()
         )
     };
-
-    let mut config = context.config.load();
-    let identified = config.identify(status, &attributes.0);
-    // C writes HidVendorID/HidProductID/HidVersionNumber before the table lookup, so they are stored
-    // even when the lookup fails (identify leaves `config` unchanged when the lower request failed).
-    context.config.store(&config);
-    if let Err(status) = identified {
-        tlg::write_event!(
-            PROVIDER,
-            "PrepareHardwareFailed",
-            level(Error),
-            keyword(keyword::DRIVER),
-            win_ntstatus("Status", &status),
-            u16_hex("VendorId", &config.hid_vendor_id),
-            u16_hex("ProductId", &config.hid_product_id)
-        );
-        return status;
-    }
-
-    // Selective reporting is not kept across a (re)start: report contacts and the button again.
-    // (The contacts are forgotten by D0Entry, which always follows.)
-    context.runtime.reporting().reset();
-
-    // SAFETY: valid device handle, PASSIVE_LEVEL.
-    let desired_report_type = unsafe { query_desired_report_type(device) };
-    config.apply_desired_report_type(desired_report_type);
-    context.config.store(&config);
-
-    tlg::write_event!(
-        PROVIDER,
-        "PrepareHardware",
-        level(Informational),
-        keyword(keyword::DRIVER),
-        u16_hex("VendorId", &config.hid_vendor_id),
-        u16_hex("ProductId", &config.hid_product_id),
-        u16_hex("VersionNumber", &config.hid_version_number),
-        u32("ReportType", &config.report_type.0)
-    );
-    STATUS_SUCCESS
+    *attributes = buffer.0;
+    status
 }
 
 /// `ASCII_NAME` as a NUL-terminated UTF-16 array of `N` code units (`N` = length + 1), for a
@@ -155,11 +154,15 @@ const DESIRED_REPORT_TYPE_QUERY_LEN: ULONG = {
 
 /// `PrepareHardware` step 4 (Device.c:268-303): `WdfDriverOpenParametersRegistryKey(KEY_READ)` on the
 /// driver (`...\Services\AmtPtpDeviceSpiKm\Parameters`, driver-wide), `WdfRegistryQueryValue(
-/// "DesiredReportType", 4 bytes)`, `WdfRegistryClose`. Returns the value when the query succeeded.
+/// "DesiredReportType", 4 bytes)` into `value`, `WdfRegistryClose`. Returns the status of the query,
+/// or `None` when the key does not open.
 ///
 /// # Safety
 /// `device` is a live WDFDEVICE; `PASSIVE_LEVEL`.
-unsafe fn query_desired_report_type(device: WDFDEVICE) -> Option<u32> {
+pub(crate) unsafe fn query_desired_report_type(
+    device: WDFDEVICE,
+    value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
+) -> Option<NTSTATUS> {
     // SAFETY: valid device handle.
     let driver = unsafe { call_unsafe_wdf_function_binding!(WdfDeviceGetDriver, device) };
     let mut key: WDFKEY = null_mut();
@@ -183,12 +186,10 @@ unsafe fn query_desired_report_type(device: WDFDEVICE) -> Option<u32> {
         // WDF only reads the name (C: DECLARE_CONST_UNICODE_STRING).
         Buffer: DESIRED_REPORT_TYPE_NAME.as_ptr().cast_mut(),
     };
-    // Zero-initialized (SPI-B24): a 1-3 byte value leaves defined zero upper bytes.
-    let mut value: u32 = 0;
     let mut length: ULONG = 0;
     let mut value_type: ULONG = 0;
     // SAFETY: `key` is the open key; `name` points at a 'static UTF-16 string;
-    // `value` is a 4-byte writable buffer matching ValueLength; the two
+    // `value` is a writable buffer of ValueLength bytes; the two
     // out-parameters are valid.
     let query_status = unsafe {
         call_unsafe_wdf_function_binding!(
@@ -196,15 +197,12 @@ unsafe fn query_desired_report_type(device: WDFDEVICE) -> Option<u32> {
             key,
             &raw const name,
             DESIRED_REPORT_TYPE_QUERY_LEN,
-            (&raw mut value).cast(),
+            value.as_mut_ptr().cast(),
             &raw mut length,
             &raw mut value_type
         )
     };
     // SAFETY: `key` was opened above and is closed exactly once.
     unsafe { call_unsafe_wdf_function_binding!(WdfRegistryClose, key) };
-
-    // The registry wrote raw little-endian bytes into `value`; the native byte order of the u32 is
-    // those bytes again.
-    desired_report_type_value(query_status, value.to_le_bytes())
+    Some(query_status)
 }
