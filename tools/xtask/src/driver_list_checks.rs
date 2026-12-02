@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::driver_list::DRIVERS;
-use crate::drivers::toml_value;
+use crate::drivers::{LIBRARIES, toml_value};
 use crate::paths::repo_root;
 
 fn read(relative: &str) -> String {
@@ -30,7 +30,7 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 }
 
 /// The member directories of the driver workspace, in manifest order.
-fn driver_members() -> Vec<PathBuf> {
+fn workspace_members() -> Vec<PathBuf> {
     let manifest = read("drivers/Cargo.toml");
     quoted(between(&manifest, "\nmembers = [", "]"), '"')
         .into_iter()
@@ -38,16 +38,31 @@ fn driver_members() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The member directories of the drivers: the members before the libraries.
+fn driver_members() -> Vec<PathBuf> {
+    let mut members = workspace_members();
+    members.truncate(DRIVERS.len());
+    members
+}
+
 fn unquote(value: &str) -> &str {
     value.trim_matches('"')
 }
 
-/// Each member names its package and its `[lib]` (the binary) as listed.
+/// The members are the listed drivers, then the listed libraries. Each driver names its package
+/// and its `[lib]` (the binary) as listed, and each library its package.
 #[test]
 fn driver_workspace_members_are_the_listed_drivers() {
-    let members = driver_members();
-    assert_eq!(members.len(), DRIVERS.len());
-    for (member, driver) in members.iter().zip(&DRIVERS) {
+    let members = workspace_members();
+    assert_eq!(members.len(), DRIVERS.len() + LIBRARIES.len());
+    let (drivers, libraries) = members.split_at(DRIVERS.len());
+    for (member, library) in libraries.iter().zip(LIBRARIES) {
+        let path = member.join("Cargo.toml");
+        let manifest = fs::read_to_string(&path).unwrap();
+        let package = toml_value(&manifest, "package", "name").unwrap();
+        assert_eq!(unquote(&package), library, "{}", path.display());
+    }
+    for (member, driver) in drivers.iter().zip(&DRIVERS) {
         let path = member.join("Cargo.toml");
         let manifest = fs::read_to_string(&path).unwrap();
         let ctx = path.display();

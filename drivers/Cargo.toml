@@ -3,7 +3,9 @@
 # Build from this directory. wdk-build locates this manifest by walking up
 # from OUT_DIR to the first Cargo.lock, so keep the target dir in this workspace.
 #
-# Shared dependencies live in wdf-support/, build-support/ and ../crates/.
+# The members are the four drivers, in package order, then the WDF glue they
+# share (wdf-support). The shared build script lives in build-support/, and the
+# host crates in ../crates/.
 [workspace]
 resolver = "3"
 members = [
@@ -11,8 +13,8 @@ members = [
     "spi",
     "bt-hid-filter",
     "bth-filter",
+    "wdf-support",
 ]
-exclude = ["wdf-support"]
 
 [workspace.package]
 version = "0.1.0"

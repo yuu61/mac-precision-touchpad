@@ -2,7 +2,7 @@
 xtask = "run --quiet --package xtask --"
 
 [build]
-# Clippy policy for the host, KMDF, and UMDF workspaces. Driver configs append
+# Clippy policy for the host and driver workspaces. Driver configs append
 # their CRT flags to this array. Plain rustc ignores the Clippy tool lints.
 rustflags = [
     "-Dclippy::all",
