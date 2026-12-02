@@ -33,7 +33,9 @@ pub struct Suspended {
 /// 2. Every read that was in flight is cancelled. Their completions are not waited for.
 /// 3. Both timers are stopped without waiting. A callback that runs anyway, now or after the next
 ///    `D0Entry`, finds that its start belongs to an earlier epoch and does nothing; one that is
-///    already past that check has its result ignored by the epoch check that follows.
+///    already past that check has its result ignored by the epoch check that follows. The mode
+///    switch of such a mode-recovery callback is still sent, and it can reach the trackpad after
+///    the switch back to mouse mode of [`d0_exit`] (SPI-X13).
 pub fn self_managed_io_suspend<Io: SpiIo>(io: &mut Io) -> Suspended {
     let cancelled = pipeline::cancel_in_flight_reads(io, |pipeline| {
         pipeline.delivery.contacts.reset();

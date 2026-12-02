@@ -84,6 +84,8 @@ impl<T, const N: usize> CompletionQueue<T, N> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     #[test]
@@ -135,5 +137,107 @@ mod tests {
         assert_eq!(q.next_to_complete(), Some(11));
         assert_eq!(q.next_to_complete(), Some(12));
         assert_eq!(q.next_to_complete(), None);
+    }
+
+    /// Where a producer is: about to enqueue its item under the lock, the drainer completing an
+    /// item outside the lock, the drainer about to take the next item under the lock, or done.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Producer {
+        Enqueue(u32),
+        Complete(u32),
+        Next,
+        Done,
+    }
+
+    /// One run of the search: the queue, the producers, and the items in the order they were
+    /// enqueued and completed.
+    #[derive(Debug)]
+    struct Run {
+        queue: CompletionQueue<u32, 3>,
+        producers: std::vec::Vec<Producer>,
+        enqueued: std::vec::Vec<u32>,
+        completed: std::vec::Vec<u32>,
+    }
+
+    impl Run {
+        /// Producer `actor` takes its next step.
+        fn step(&mut self, actor: usize) {
+            self.producers[actor] = match self.producers[actor] {
+                Producer::Enqueue(item) => {
+                    self.enqueued.push(item);
+                    match self.queue.enqueue(item) {
+                        EnqueueOutcome::StartDrain(first) => Producer::Complete(first),
+                        EnqueueOutcome::Queued => Producer::Done,
+                        EnqueueOutcome::Overflow(item) => panic!("{item} overflowed"),
+                    }
+                }
+                Producer::Complete(item) => {
+                    self.completed.push(item);
+                    Producer::Next
+                }
+                Producer::Next => self
+                    .queue
+                    .next_to_complete()
+                    .map_or(Producer::Done, Producer::Complete),
+                Producer::Done => panic!("producer {actor} is done"),
+            };
+        }
+    }
+
+    /// Runs `schedule` with `producers` producers, then every continuation of it; returns how many
+    /// complete schedules there were and how many of them queued a report behind a drainer.
+    fn explore(producers: u32, schedule: &mut std::vec::Vec<usize>) -> (usize, usize) {
+        let mut run = Run {
+            queue: CompletionQueue::new(),
+            producers: (1..=producers).map(Producer::Enqueue).collect(),
+            enqueued: std::vec::Vec::new(),
+            completed: std::vec::Vec::new(),
+        };
+        let mut queued = 0;
+        for &actor in schedule.iter() {
+            let before = run.producers[actor];
+            run.step(actor);
+            queued += usize::from(
+                matches!(before, Producer::Enqueue(_)) && run.producers[actor] == Producer::Done,
+            );
+        }
+        let drainers = run
+            .producers
+            .iter()
+            .filter(|p| matches!(p, Producer::Complete(_) | Producer::Next))
+            .count();
+        assert!(drainers <= 1, "two drainers: {schedule:?}");
+        let enabled: std::vec::Vec<usize> = (0..run.producers.len())
+            .filter(|&actor| run.producers[actor] != Producer::Done)
+            .collect();
+        if enabled.is_empty() {
+            assert_eq!(run.completed, run.enqueued, "FIFO: {schedule:?}");
+            assert_eq!(run.completed.len(), producers as usize, "{schedule:?}");
+            assert_eq!(
+                run.queue.enqueue(9),
+                EnqueueOutcome::StartDrain(9),
+                "idle: {schedule:?}"
+            );
+            return (1, usize::from(queued > 0));
+        }
+        let mut totals = (0, 0);
+        for actor in enabled {
+            schedule.push(actor);
+            let (runs, queued) = explore(producers, schedule);
+            let _last = schedule.pop();
+            totals = (totals.0 + runs, totals.1 + queued);
+        }
+        totals
+    }
+
+    /// Every order of the steps of up to three producers that each make one report: one drainer at
+    /// a time, every item completed once and in the order it was enqueued, and the queue idle at
+    /// the end.
+    #[test]
+    fn every_order_of_producers_and_drainers_completes_in_fifo_order() {
+        // One producer: enqueue, complete, next.
+        assert_eq!(explore(1, &mut std::vec::Vec::new()), (1, 0));
+        let (runs, queued) = explore(3, &mut std::vec::Vec::new());
+        assert!(runs > 50 && queued > 0, "{runs} runs, {queued} queued");
     }
 }

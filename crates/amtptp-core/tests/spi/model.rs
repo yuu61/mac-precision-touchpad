@@ -43,6 +43,9 @@ pub struct SpiFramework {
     pub mode_switches: Vec<bool>,
     /// Every `WdfDeviceSetFailed`, in order.
     pub failed: Vec<Escalation>,
+    /// Runs once when a mode switch is sent, before it reaches the lower driver: another callback
+    /// whose own switch gets there first.
+    pub during_set_state: Option<fn(&mut Spi)>,
 }
 
 pub type Spi = Model<SpiFramework, SpiSession>;
@@ -79,6 +82,9 @@ impl SpiIo for Spi {
     }
 
     fn set_state(&mut self, enabled: bool) -> NtStatus {
+        if let Some(during_set_state) = self.ext.during_set_state.take() {
+            during_set_state(self);
+        }
         self.ext.mode_switches.push(enabled);
         // The fixtures only fail the switch to multitouch.
         let status = if enabled {
