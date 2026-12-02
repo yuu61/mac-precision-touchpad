@@ -1,6 +1,6 @@
 # AmtPtpDeviceSpiKm: Rust port record
 
-The SPI report descriptor now has 496 bytes. The settings collection and its vendor report have been removed. The figures below describe the original port.
+The SPI report descriptor has 496 bytes (`spi::descriptors::REPORT_DESCRIPTOR_LEN`): PR #16 removed C's settings collection and its vendor report.
 
 The C driver is `src/AmtPtpDeviceSpiKm` at commit 2edb0f2. The Rust port has two parts:
 
@@ -23,7 +23,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | SPI-B4 | PRESERVED (P1/P3) | GET/SET_FEATURE never set Information, so it stays 0. SET does not validate `reportBufferLen`. Bytes past it read as 0 (see the P2 extras). |
 | SPI-B5 | FIXED (P2) | The input report is zero-initialized (`SpiPtpReport::EMPTY`). Unused contacts and the padding bits 5-7 are 0 and no longer carry stack bytes. |
 | SPI-B6 | FIXED (P3) | `ContactCount` is `min(NumOfFingers, 5)`. A lower read that does not hold every finger record `NumOfFingers` declares (`46 + 30 * n` bytes) completes the upstream read with `STATUS_DEVICE_DATA_ERROR` (`input::check_declared_fingers`). |
-| SPI-B7 | FIXED (Step 2) | `amtptp_core::domain::ContactTracker` assigns persistent slot IDs `0..=4` by nearest-neighbor matching, synthesizes 1-frame `TipSwitch = 0` liftoff reports, and latches `Confidence = 0` palms. The SPI descriptors declare a contact-ID logical maximum of 4 (`SPI_CONTACT_ID_LOGICAL_MAX`), include `GLOBAL_RESET` after all five finger collections and `Scan Time`, and set `Input Mode` logical maximum to 3 (`519` bytes). |
+| SPI-B7 | FIXED (Step 2) | `amtptp_core::domain::ContactTracker` assigns persistent slot IDs `0..=4` by nearest-neighbor matching, synthesizes 1-frame `TipSwitch = 0` liftoff reports, and latches `Confidence = 0` palms. The SPI descriptors declare a contact-ID logical maximum of 4 (`SPI_CONTACT_ID_LOGICAL_MAX`), include `GLOBAL_RESET` after all five finger collections and `Scan Time`, and set `Input Mode` logical maximum to 3 (`REPORT_DESCRIPTOR_LEN`, 496 bytes; C: 501 with the settings collection). |
 | SPI-B8 | FIXED (PR #7) | `amtptp_core::io::scan_time::ScanClock` reports the time since the first report of the session in 100 µs units: the first report is 0 and the 16-bit value wraps every 6.5536 s. D0Entry and every successful SelfManagedIo init, restart or recovery cache the QPC frequency and start a new session (`runtime::DeviceRuntime`). The read path samples the counter, the return value of `KeQueryPerformanceCounter(NULL)`, once after the length gates. |
 | SPI-B9a | PRESERVED (P3) | Of a lower read that succeeded, only the length is checked (`input::lower_read_length`): `(LONG)Information >= 46`, as in C, and `Information <= 1024`, the lookaside buffer. A longer read completes the upstream read with `STATUS_DEVICE_DATA_ERROR` (P3: C built a report from the 1024 bytes and delivered it). C ignored the lower `IoStatus.Status`. The port does not: a read whose status fails is a read failure (SPI-X14), and the upstream read stays parked. |
 | SPI-B9b | PRESERVED (P3) | When the length is below 46, the request completes with `STATUS_DEVICE_DATA_ERROR`. The "re-enable" that C traces is never performed. |
@@ -67,7 +67,8 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 - **Identity**:
   - VID 0x8910.
   - The real PID and version, for any PID.
-  - Information is 32 for the attributes, 9 for the HID descriptor and 519 for the report descriptor.
+  - Information is 32 for the attributes and 9 for the HID descriptor. For the report descriptor it is
+    `REPORT_DESCRIPTOR_LEN` (496; C: 501).
 - **`ReportType`**:
   - It is a raw `u32`. Values other than 0 and 1 give `STATUS_NOT_FOUND` for the report descriptor only.
   - A missing value, missing key or an unknown value keeps the previous `ReportType` across restarts of the same device.
@@ -80,7 +81,6 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 - **Glue items that stay as in the spec**:
   - The timer's `AutomaticSerialization` is FALSE. It has no behavioral difference under sync scope None.
   - `EvtIoStop` is omitted.
-  - The device interface `{f271e39d-d211-4a6e-a439-63e51940d210}` is kept.
 
 ## Fixture coverage (`crates/amtptp-core/tests/spi/`)
 
@@ -177,6 +177,7 @@ Their sizes differ from C. That is fine because they are WDF context blobs, not 
 | (spec §2.4) | The recovery timer has `AutomaticSerialization = FALSE` instead of TRUE. Under synchronization scope None the behavior is the same, and FALSE avoids the documented-invalid combination of a passive timer and a dispatch-level parent. | Yes (`autoserial=0`) |
 | (spec §2.7) | The empty template `EvtIoStop` is not registered. On a non-power-managed queue it would run only at removal, for driver-owned requests, and an `EvtIoStop` that does not acknowledge behaves exactly like none. | Yes (`IoStop=0`) |
 | - | D0Entry reads the QPC frequency before it stores `DeviceStatus`, while C stored the status first. Nothing can observe the order of these two writes. | No |
+| - | No device interface (PR #16). C called `WdfDeviceCreateDeviceInterface(device, {f271e39d-d211-4a6e-a439-63e51940d210}, NULL)` before the queues; nothing opened it. | Yes (C's `adddevice` records make the call; the port's AddDevice makes one call fewer) |
 
 Every request that is presented to the dispatcher or retrieved from `HidQueue` goes through `wdf_support::request::Request`. It is handled exactly once:
 
@@ -208,8 +209,6 @@ Lower reads that the driver creates itself are never wrapped in `Request`. They 
   - `DO_POWER_PAGABLE`/`INRUSH`;
   - the device type;
   - the characteristics.
-
-  The device interface `{f271e39d-d211-4a6e-a439-63e51940d210}` is still registered.
 
 ### Tracing
 

@@ -142,7 +142,8 @@ null device. On Windows 11 the separate `Col01` installation gets its function d
   two reads in flight were cancelled), reopened it on arrival and sent the mode switch (success).
 * After a reboot (no detour patch left in memory from earlier builds): input works.
 
-Not verified: sleep and resume, ARM64 on hardware.
+Sleep and resume ran in later sessions (PR #17, #27 and #28; see the
+[HidFilter record](hidfilter.md#sleep-and-resume-on-hardware)). Not verified: ARM64 on hardware.
 
 ## Tracing
 

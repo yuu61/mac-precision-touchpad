@@ -126,12 +126,12 @@ pub fn hid_descriptor_for(config: &DeviceConfig) -> Result<&'static [u8], NtStat
 }
 
 /// `AmtPtpGetReportDescriptor` (Hid.c:364-531) after `WdfRequestRetrieveOutputMemory` succeeded: the
-/// 501 bytes to copy to offset 0 of the output memory, or `STATUS_NOT_FOUND` when the PID is outside the
-/// switch or `ReportType` is neither 0 nor 1.
+/// [`REPORT_DESCRIPTOR_LEN`] bytes to copy to offset 0 of the output memory, or `STATUS_NOT_FOUND` when
+/// the PID is outside the switch or `ReportType` is neither 0 nor 1.
 ///
-/// The glue copies them with `WdfMemoryCopyFromBuffer` (shorter than 501 bytes: `STATUS_BUFFER_TOO_SMALL`)
-/// and sets Information to `bytes.len()` (501). C's `CopiedSize == 0` branch
-/// (`STATUS_INVALID_DEVICE_STATE`) is unreachable because the length is the constant 501.
+/// The glue copies them with `WdfMemoryCopyFromBuffer` (a shorter buffer: `STATUS_BUFFER_TOO_SMALL`)
+/// and sets Information to `bytes.len()` ([`REPORT_DESCRIPTOR_LEN`]; C: 501). C's `CopiedSize == 0`
+/// branch (`STATUS_INVALID_DEVICE_STATE`) is unreachable because the length is a non-zero constant.
 ///
 /// # Errors
 /// Returns `STATUS_NOT_FOUND` if the product or report type has no descriptor.

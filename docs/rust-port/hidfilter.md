@@ -77,7 +77,7 @@ The port reads the trackpad as an ordinary HID client instead:
 | HF-B25 | FIXED (P2) | Without an open source `issue_lower_read` sends nothing, and GET_STRING completes with `STATUS_INVALID_DEVICE_STATE` until the source's strings are known. C used a NULL handle before the detour. |
 | HF-B26 | REMOVED (data source) | C patched HIDCLASS's `MajorFunction[0x0F]` globally and never reverted it (the port kept it until 2026-11-27). The detour is gone: no undocumented structure is read and no driver object is written. |
 | HF-B27 | FIXED (P3) | The synchronous mode switch is sent with a timeout (`wdf_support::init::SYNC_IO_TIMEOUT`, 5 s), and so are the string queries when the source opens. A timed-out mode switch fails like any other and the 2 s recovery timer retries it; on a timeout the framework cancels the request and waits for it to complete, so the stack transfer buffer stays valid. (The attribute query it also bounded is gone.) |
-| HF-B28 | PRESERVED (P1) | The device interface `{FF969022-3111-4441-8F88-875440172C2E}` is registered with no handler (`config::DEVICE_INTERFACE_GUID`). |
+| HF-B28 | REMOVED (PR #16) | C registered the device interface `{FF969022-3111-4441-8F88-875440172C2E}` with no handler. Nothing opened it, and the port registers none. |
 | HF-B29 | FIXED (P3) | `Information` is the packet length as is. A value above the 1024-byte buffer is `LowerReadClass::Oversize` and arms the 3 s timer like a malformed packet. C took the low 32 bits sign-extended, so some such values were small valid lengths and others huge ones. |
 | HF-B30 | FIXED (P3) | C's PrepareHardware zeroed VID, PID and version, which only SelfManagedIoInit set, so after a PnP stop the mode switch failed with `STATUS_NOT_SUPPORTED` forever and the descriptor queries failed too. The port's identity is a constant (audit S2), so the restart sends the mode switch again. Successful configurations issue the lower reads parked upper reads are missing. |
 
@@ -197,7 +197,6 @@ The crate decides which call happens, and when. Each WDF callback is one call in
 ### Configuration, unchanged from C
 
 * The device is a filter (`WdfFdoInitSetFilter`) with five PnP/power callbacks: PrepareHardware, D0Entry, D0Exit, SelfManagedIoInit and SelfManagedIoRestart. Nothing else is registered: no ReleaseHardware, no power policy, no file object, no device cleanup and no `EvtDriverUnload`.
-* The device interface `{FF969022-3111-4441-8F88-875440172C2E}` has no reference string.
 * The lookaside list holds 1024-byte `NonPagedPoolNx` buffers with tag `'LTPA'` and no memory attributes.
 * The timer is one-shot and passive-level (`ExecutionLevel = WdfExecutionLevelPassive`), with parent = device. Because it is passive-level, the synchronous mode switch it triggers runs at PASSIVE_LEVEL, as in C.
 * The work item's parent is the device.
@@ -222,10 +221,10 @@ The crate decides which call happens, and when. Each WDF callback is one call in
 | HF-B17 | A NULL WDM device object returns SUCCESS. | `STATUS_UNSUCCESSFUL`. |
 | Data races | Context fields are plain, shared without locks. | `DeviceState` uses relaxed atomics. The handles are `AtomicPtr`: `Relaxed` for the handles stored once in AddDevice, and `Release`/`Acquire` for `HidIoTarget`, which the data source stores and clears (the C detour stored it once). No `&mut` to a context is formed after its initializing `ptr.write`. |
 | NULL `reportBuffer` in a feature packet (no spec ID) | C writes or reads through it. | It becomes an empty slice. GET 0x07/0x08 then returns `STATUS_INVALID_BUFFER_SIZE`. SET 0x04 fails with `STATUS_INVALID_BUFFER_SIZE` and SET 0x06 changes nothing and returns `STATUS_SUCCESS`, as in HF-B23. |
-| NULL IRP for a feature request (no spec ID, defensive, unreachable) | `WdfRequestWdmGetIrp(Request)->UserBuffer` (Hid.c:200, Hid.c:287) dereferences the returned IRP without checking it, so a NULL IRP would be a NULL dereference. | `wdf_support::wdm::request_user_buffer` returns NULL when there is no IRP. GET/SET_FEATURE then treat it as a NULL `UserBuffer` and complete with `STATUS_INVALID_DEVICE_REQUEST`, after the same 16-byte length check. A request presented to `EvtIoInternalDeviceControl` always carries its IRP, so this cannot happen. |
+| NULL IRP for a feature request (no spec ID, defensive, unreachable) | `WdfRequestWdmGetIrp(Request)->UserBuffer` (Hid.c:200, Hid.c:287) dereferences the returned IRP without checking it, so a NULL IRP would be a NULL dereference. | `wdf_support::hid::read_xfer_packet` returns `None` when there is no IRP. GET/SET_FEATURE then treat it as a NULL `UserBuffer` and complete with `STATUS_INVALID_DEVICE_REQUEST`, after the same 16-byte length check. A request presented to `EvtIoInternalDeviceControl` always carries its IRP, so this cannot happen. |
 | Alignment | The `UCHAR[32]` mode-switch buffer is not guaranteed to be 8-aligned. | `XferBuffer` is `align(8)`. The attribute query uses a real `HID_DEVICE_ATTRIBUTES` local, not the core's `[u8; 32]`. `HID_XFER_PACKET` fields are read with `read_unaligned`. |
 | NULL handles to WDF (defensive, unreachable) | HF-B25: a NULL `HidIoTarget` is sent to WDF, which bugchecks (the port's target is the data source's; it is NULL while the source is closed). The lower-read completion dereferences the `WdfMemoryGetBuffer` result without a check (Input.c:151, 202-203, 221). | The glue hands the target out only through `FilterIo::source_target`, which returns `None` for a NULL one: a lower read is then not created, and the mode switch returns `STATUS_INVALID_DEVICE_STATE`; nothing reaches WDF. The crate rarely gets there: it checks `source_open` first. `WdfRequestRetrieveOutputBuffer` succeeding with a NULL buffer gives `STATUS_INVALID_DEVICE_REQUEST` instead of a write through NULL. A NULL `WdfMemoryGetBuffer` result in the lower-read completion routine (`wdf_support::pipeline::memory_buffer`) becomes an empty slice. Every finger and button byte then reads as 0, and the parked upper read is completed with that report. This is unreachable: a live lookaside WDFMEMORY always has its buffer, because `WdfMemoryCreateFromLookaside` fails otherwise and the read is never sent. |
-| HF-B9 (core) | The upper request leaks. | Completed with the failure status. `WdfDeviceSetFailed` is still called. |
+| HF-B9 (core) | The upper request leaks, and the device is failed (`WdfDeviceSetFailed(AttemptRestart)`). | Completed with the failure status. The device is not failed. |
 
 Exactly-once completion:
 
@@ -235,7 +234,6 @@ Exactly-once completion:
 
 ### Preserved driver-side issues (P1/P3)
 
-* **HF-B28.** The device interface is registered with no handler.
 * **`EvtIoStop`** is registered and empty. It neither acknowledges nor completes.
 * **KMDF version.** The C project bound the WDK default, KMDF 1.15. The Rust workspace targets KMDF 1.31 for all four drivers. See [the framework version and OS floor](packaging.md#framework-version-and-os-floor).
 
@@ -258,11 +256,17 @@ With the data source no reader competes: HIDCLASS is the only reader of HidBth, 
 
 The traces used: `logman` with the filter providers, BTHPORT `{8a1f9517-3a8c-4a9e-a018-4f17a200f277}` level 5 (event 402 carries the HCI packet heads), and HIDCLASS `{6465DA78-E7A0-4F39-B084-8F53C7C30DC6}` (event 3: per-device read counters).
 
+### Sleep and resume on hardware
+
+PR #17 (2026-11-28) put a Magic Trackpad 2 on Bluetooth through sleep and resume: all 1,008 request
+completions recorded after the resume succeeded. PR #27 (2026-11-30) and PR #28 (2026-11-30 to 12-01) did
+it again with the data source: the restart's mode switch hit the 5 s timeout, the 2 s timer's switch
+succeeded, and input came back.
+
 ### Not verified (no device test on this machine)
 
 * That KMDF 1.31 returns the expected framework statuses on the `wdf=`/stub-model paths, for example `STATUS_BUFFER_TOO_SMALL` for a short output buffer.
 * That a passive-level timer with `AutomaticSerialization = FALSE` creates under a Dispatch-level parent. The WDF documentation says it should, but this was not run on a device.
-* Sleep and resume with the data source.
 
 ### Tracing
 

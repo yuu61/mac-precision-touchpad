@@ -26,11 +26,11 @@
 //!   [`io::SpiIo`].
 //! - [`wire`]: the bytes and parameters of the requests sent to the lower device, and `AddDevice` constants.
 //!
-//! Behavior follows the C driver at commit 2edb0f2 byte for byte (policy P1), except for the P2 fixes
-//! recorded in `docs/rust-port/spikm.md` (zeroed input reports, packet bytes past the lower length read as
-//! 0, no out-of-bounds read in `SET_FEATURE` 0x06, zero-initialized registry value, atomics) and the
-//! stop/resume fixes (SPI-B12/B13/B14). The fixtures under `tests/spi/fixtures/` (produced by running the real
-//! C code) are replayed by the integration tests.
+//! Behavior follows the C driver at commit 2edb0f2 (policy P1) except where `docs/rust-port/spikm.md`
+//! records a difference: its `SPI-B*` decisions and `SPI-X*` additions, such as the P2 fixes, the
+//! stop/resume fixes (SPI-B12/B13/B14), the contact tracking and the 496-byte report descriptor
+//! without C's settings collection. The fixtures under `tests/spi/fixtures/` (produced by running the
+//! real C code) are replayed by the integration tests.
 //!
 //! # How the driver uses this
 //!

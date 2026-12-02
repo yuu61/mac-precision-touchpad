@@ -73,8 +73,8 @@ fn trace_hid_failure(step: &[u8], what: &[u8], status: NTSTATUS) {
 }
 
 /// `AmtPtpGetHidDescriptor` (Hid.c:107-304), `IOCTL_HID_GET_DEVICE_DESCRIPTOR`: the 9-byte HID
-/// descriptor `09 21 00 01 00 01 22 f5 01`, Information 9; a PID outside the family switch gives
-/// `STATUS_NOT_FOUND` (unreachable after a successful `PrepareHardware`).
+/// descriptor `09 21 00 01 00 01 22 f0 01` (C: `f5 01`), Information 9; a PID outside the family
+/// switch gives `STATUS_NOT_FOUND` (unreachable after a successful `PrepareHardware`).
 pub(crate) fn get_hid_descriptor(context: &DeviceContext, request: &Request) -> NTSTATUS {
     copy_descriptor(
         request,
@@ -83,9 +83,9 @@ pub(crate) fn get_hid_descriptor(context: &DeviceContext, request: &Request) -> 
     )
 }
 
-/// `AmtPtpGetReportDescriptor` (Hid.c:364-531), `IOCTL_HID_GET_REPORT_DESCRIPTOR`: the family's 501-byte
-/// Touch Pad or Touch Screen report descriptor (by `ReportType`), Information 501; an unknown PID or
-/// report type gives `STATUS_NOT_FOUND`.
+/// `AmtPtpGetReportDescriptor` (Hid.c:364-531), `IOCTL_HID_GET_REPORT_DESCRIPTOR`: the family's Touch
+/// Pad or Touch Screen report descriptor (by `ReportType`), Information `REPORT_DESCRIPTOR_LEN` (496;
+/// C: 501); an unknown PID or report type gives `STATUS_NOT_FOUND`.
 pub(crate) fn get_report_descriptor(context: &DeviceContext, request: &Request) -> NTSTATUS {
     copy_descriptor(
         request,

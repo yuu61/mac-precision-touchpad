@@ -14,8 +14,8 @@ pub const APPLE_VENDOR_ID: u16 = 0x05ac;
 
 /// `SPI_TRACKPAD_INFO` (Device.h): the coordinate range of one trackpad model.
 ///
-/// Only `x_min` and `y_max` are used by the input path (spec §7.3); `x_max` and `y_min` are stored but
-/// never read, as in C.
+/// C's input path read only `x_min` and `y_max` (spec §7.3). The port reads all four: each coordinate
+/// is clamped to the span of its axis (SPI-B19, `input::build_report`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpiTrackpadInfo {
     /// `VendorId`.
@@ -24,9 +24,9 @@ pub struct SpiTrackpadInfo {
     pub product_id: u16,
     /// `XMin`: subtracted from the raw X coordinate.
     pub x_min: i16,
-    /// `XMax`: never read.
+    /// `XMax`: with `x_min`, the X span that X is clamped to.
     pub x_max: i16,
-    /// `YMin`: never read.
+    /// `YMin`: with `y_max`, the Y span that Y is clamped to.
     pub y_min: i16,
     /// `YMax`: the raw Y coordinate is subtracted from it (Y is inverted).
     pub y_max: i16,

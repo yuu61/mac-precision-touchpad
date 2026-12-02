@@ -380,11 +380,10 @@ impl DeviceState {
         self.reader_failures.note_failure()
     }
 
-    /// `PtpReportTouch` / `PtpReportButton`: whether the reader completion parses contacts (and applies
-    /// the more-than-5-fingers `DATA_ERROR` check) and reports the button byte. Set at device creation
-    /// and at the end of every successful `PrepareHardware` (the power-on state of selective
-    /// reporting); `SET_FEATURE` 0x06 sets them from the Surface and Button Switches (P3 fix of spec
-    /// B15: C never changed them). C also gated the `D0Entry` mode switch on `PtpReportButton`; the
+    /// `PtpReportTouch` / `PtpReportButton`: whether the reader completion parses contacts and reports
+    /// the button byte. Set at device creation and at the end of every successful `PrepareHardware`
+    /// (the power-on state of selective reporting); `SET_FEATURE` 0x06 sets them from the Surface and
+    /// Button Switches (P3 fix of spec B15: C never changed them). C also gated the `D0Entry` mode switch on `PtpReportButton`; the
     /// port switches the mode unconditionally.
     pub fn reporting(&self) -> Reporting {
         self.reporting.switches()
