@@ -48,7 +48,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | KM-B24 | PRESERVED (P1) *glue* | `Irp->UserBuffer` is checked only for NULL (`feature::*` closure returns `None`). The glue builds the report slice from `(reportBuffer, reportBufferLen)` and trusts hidclass. |
 | KM-B25 | PRESERVED (P3) | READ_REPORT is forwarded to the InputQueue without a length check (`hid::InternalIoctl::ReadReport`). A short buffer fails at dequeue: with B6/B7 fixed, it is completed with `STATUS_BUFFER_TOO_SMALL` instead of leaking. |
 | KM-B26 | N/A | WPP is replaced by TraceLogging, so the format mismatch no longer exists. |
-| KM-B27 | FIXED (P2) *glue* | The transfer buffer comes from non-paged memory (`wellspring::TRANSFER_BUFFER_POOL_TYPE` = NonPagedPoolNx, tag `POOL_TAG_PTP_CONTROL` = `'PTPC'`), because it is a URB transfer buffer. |
+| KM-B27 | FIXED (P2) *glue* | The transfer buffer is non-paged, as a URB transfer buffer must be: it is the 4-byte buffer under the mode-switch lock in the device context (KM-B4), not pool memory. C allocated it from PagedPool with tag `'PTPC'`. |
 | KM-B28 | PRESERVED (P1) | `select_interrupt_interface` calls `SetNoMaximumPacketSizeCheck` on every visited pipe. `prepare_hardware` always runs it before `configure_continuous_reader`. |
 
 ### Other P2 fixes (no spec bug ID)
@@ -70,9 +70,9 @@ and unreachable. `UsbDeviceTraits` is stored for tracing.
 
 ## Fixture coverage
 
-Each fixture file has one test (`tests/descriptors.rs`, `ioctl.rs`, `feature.rs`, `input.rs`, `wire.rs`). Each test
+Each fixture file has one test (`tests/usb/descriptors.rs`, `ioctl.rs`, `feature.rs`, `input.rs`, `wire.rs`). Each test
 puts every record into exactly one named bucket and asserts both the per-file total and every bucket count. The
-fake WDF USB side is `tests/common/fake.rs`, which follows the fixture README's harness model. `tests/golden.rs`
+fake WDF USB side is `tests/usb/fake.rs`, which follows the fixture README's harness model. `tests/usb/golden.rs`
 holds the spec's golden vectors (§7.4 A/B/B′/C/D, §6.3 wire bytes, §5.3/5.5/5.6, Appendices A/B), typed in from the
 spec.
 
@@ -94,7 +94,7 @@ Details:
   `c_memory_layout`). It holds the field offsets of the C `DEVICE_CONTEXT`, and the Rust context is a different type
   that nothing outside the driver sees. The other `layout` record is asserted key by key, so an unknown key fails.
   The sentinel `config_row idx=5` is asserted as all-zero, at index `CONFIG_TABLE.len()`. `consts.paged_pool=1`
-  documents the C PagedPool. The port asserts NonPagedPoolNx (B27).
+  documents the C PagedPool. The port's buffer is in the non-paged device context (KM-B27).
 - **input_*.txt**:
   - The `kind=defaults` line is consumed as the defaults of the 1000 random records (bucket `defaults_line`).
   - Of the successful reports, 278, 242, 287, 280 and 305 (`027a`, `027b`, `027c`, `027d`, `ffff`) are compared

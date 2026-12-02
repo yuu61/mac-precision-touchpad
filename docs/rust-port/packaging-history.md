@@ -32,7 +32,7 @@ The following comparison and verification records describe the original port. St
   - every service name and flag;
   - every string;
   - the two-INF split, in which the universal and HidFilter INFs claim the MT2 USB device in
-    conflicting ways (crosscut C2), until the HidFilter INF was removed (see [One INF](#one-inf)).
+    conflicting ways (crosscut C2), until the HidFilter INF was removed (see [One INF](packaging.md#one-inf)).
 - `src/AmtPtpDeviceUniversalPkg/AmtPtpDevice.inf` and the models body of the `...17134` section
   were diffed mechanically. They are byte-identical apart from line endings.
 
@@ -88,7 +88,7 @@ The following comparison and verification records describe the original port. St
   installed. P1 forbids that.
 - Under `/u` the same findings are `WARNING(2084)`. They are accepted, as they were for the C
   package. With changes 1 to 3, `/u` reports no errors.
-- The current pipeline uses `/w` with the [build-specific install sections](#framework-version-and-os-floor).
+- The current pipeline uses `/w` with the [build-specific install sections](packaging.md#framework-version-and-os-floor).
 
 ## The old MSBuild / Azure DevOps pipeline no longer applies
 

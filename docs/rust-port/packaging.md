@@ -108,6 +108,15 @@ cargo xtask help
   - `fmt`: `cargo fmt --all -- --check` in the host and driver workspaces.
   - `spi-deps`: `cargo tree` shows no `amtptp-usb-bt` among the normal and build dependencies of
     the MIT SPI driver, for each target.
+  - `docs`: every relative link of every Markdown file git lists names a file or folder git lists
+    (in the same case), and its anchor is one of the target's GitHub heading anchors, or a line
+    anchor (`#L29`) within a file that is not Markdown. Every path in backticks that starts with
+    `amtptp_core::`, `amtptp_usb_bt::` or `wdf_support::` names modules that exist and items that
+    occur in their code; the specs and the two history records (`usbum.md`,
+    `packaging-history.md`) are left out, and paths without a crate name are not checked. Then
+    `cargo doc --no-deps --workspace` runs in the host workspace with `-D warnings`. The driver
+    workspace's rustdoc is not checked: it needs the WDK, and the SPI driver's crate docs link to
+    private modules.
   - `host`: `cargo test` and Clippy on all targets in the host workspace (core crates and xtask).
   - `drivers`: Clippy in the driver workspace for each target, with `clippy-driver` as the
     compiler wrapper of `cargo check`. This also lints the shared WDF crate and the host crates

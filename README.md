@@ -74,8 +74,9 @@ Use Rust stable with the MSVC target for each architecture you build, the Visual
 tools, the Windows SDK and WDK, and LLVM for bindgen. See the [build requirements](docs/rust-port/packaging.md#requirements).
 
 `cargo xtask check` runs every check of Rust CI: the 600-line limit on Rust files (comments, blank
-lines and tests count), rustfmt, the SPI driver's dependency graph (no `amtptp-usb-bt`), the host
-tests, and strict Clippy for the host workspace and for the drivers on x64 and ARM64. It needs the
+lines and tests count), rustfmt, the SPI driver's dependency graph (no `amtptp-usb-bt`), the
+documents' links, anchors and crate paths with the host workspace's rustdoc, the host tests, and
+strict Clippy for the host workspace and for the drivers on x64 and ARM64. It needs the
 `rustfmt` and `clippy` components and both MSVC targets.
 
 ```

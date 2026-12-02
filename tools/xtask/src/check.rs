@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::cli::{Arch, CheckOpts, Step};
+use crate::doc_checks::docs;
 use crate::driver_list::DRIVERS;
 use crate::drivers::{RUSTFLAGS_ENV, cargo_program, driver_cargo, driver_dir};
 use crate::paths::repo_root;
@@ -35,6 +36,7 @@ pub fn check(opts: &CheckOpts) -> Result<(), String> {
             Step::Lines => lines(),
             Step::Fmt => fmt(),
             Step::SpiDeps => spi_deps(&opts.arches),
+            Step::Docs => docs(),
             Step::Host if opts.packages.is_empty() || !host_packages.is_empty() => {
                 host(&host_packages)
             }
@@ -65,8 +67,9 @@ fn line_count(bytes: &[u8]) -> usize {
     bytes.split_inclusive(|&b| b == b'\n').count()
 }
 
-/// Every Rust file git tracks or would add (not ignored) has at most `MAX_LINES` lines.
-fn lines() -> Result<(), String> {
+/// The files that git tracks or would add (not ignored) and that exist, matching `pathspecs` (all
+/// files if empty), relative to the repository root with `/` separators.
+pub fn git_files(pathspecs: &[&str]) -> Result<Vec<String>, String> {
     let root = repo_root();
     let output = Command::new("git")
         .arg("-C")
@@ -78,23 +81,31 @@ fn lines() -> Result<(), String> {
             "--others",
             "--exclude-standard",
             "--",
-            "*.rs",
         ])
+        .args(pathspecs)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|e| format!("could not run git ls-files: {e}"))?;
     if !output.status.success() {
         return Err(format!("git ls-files failed ({})", output.status));
     }
+    Ok(output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|n| !n.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        // Git still lists files deleted from the working tree until the deletion is staged.
+        .filter(|name| root.join(name).is_file())
+        .collect())
+}
+
+/// Every Rust file git tracks or would add (not ignored) has at most `MAX_LINES` lines.
+fn lines() -> Result<(), String> {
+    let root = repo_root();
     let mut checked = 0_usize;
     let mut too_long = Vec::new();
-    for name in output.stdout.split(|&b| b == 0).filter(|n| !n.is_empty()) {
-        let name = String::from_utf8_lossy(name);
-        let path = root.join(&*name);
-        // Git still lists files deleted from the working tree until the deletion is staged.
-        if !path.is_file() {
-            continue;
-        }
+    for name in git_files(&["*.rs"])? {
+        let path = root.join(&name);
         let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         checked += 1;
         let lines = line_count(&bytes);

@@ -42,9 +42,9 @@ fn check_row(r: &Record, row: &UsbModel) {
     }
 }
 
-/// The IOCTL code each named constant must have, from ptp-hid (None = not defined there; the record is
-/// then checked for routing only).
-fn ptp_hid_code(name: &str) -> Option<u32> {
+/// The IOCTL code each named constant must have, from `amtptp_core::hid::ioctl` (None = not defined
+/// there; the record is then checked for routing only).
+fn ioctl_code(name: &str) -> Option<u32> {
     use amtptp_core::hid::ioctl::*;
     Some(match name {
         "IOCTL_HID_GET_DEVICE_DESCRIPTOR" => IOCTL_HID_GET_DEVICE_DESCRIPTOR,
@@ -161,7 +161,7 @@ fn descriptors_fixture() {
             "ioctl_code" => {
                 let name = r.req("name");
                 let code = num(r.req("code")) as u32;
-                if let Some(c) = ptp_hid_code(name) {
+                if let Some(c) = ioctl_code(name) {
                     assert_eq!(c, code, "{name}");
                 }
                 assert_eq!(route_internal_ioctl(code), expected_route(name), "{name}");

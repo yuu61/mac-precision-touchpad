@@ -13,7 +13,7 @@ on:
       - 'tools/tracing/**'
       - '**/*.rs'
       - 'packaging/*.inx'
-      - 'README.md'
+      - '**/*.md'
       - '.github/workflows/rust-ci.yml'
       - '.github/scripts/rust-ci*.ps1'
   push:
@@ -29,7 +29,7 @@ on:
       - 'tools/tracing/**'
       - '**/*.rs'
       - 'packaging/*.inx'
-      - 'README.md'
+      - '**/*.md'
       - '.github/workflows/rust-ci.yml'
       - '.github/scripts/rust-ci*.ps1'
   workflow_dispatch:
@@ -75,9 +75,9 @@ jobs:
         run: ./.github/scripts/rust-ci-scope.ps1 -EventName $env:EVENT_NAME -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA
 
   checks:
-    # The cheap whole-repository steps of `cargo xtask check`. None needs the WDK, so they run on
-    # Linux for every change, next to the scoped jobs.
-    name: File length, rustfmt and SPI dependencies
+    # The whole-repository steps of `cargo xtask check`. None needs the WDK, so they run on Linux
+    # for every change, next to the scoped jobs.
+    name: File length, rustfmt, SPI dependencies and documents
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -91,8 +91,8 @@ jobs:
       - name: Set up Rust and rustfmt
         run: ./.github/scripts/rust-ci-toolchain.ps1 -Toolchain $env:RUSTUP_TOOLCHAIN -Components rustfmt
 
-      - name: cargo xtask check lines fmt spi-deps
-        run: cargo xtask check lines fmt spi-deps
+      - name: cargo xtask check lines fmt spi-deps docs
+        run: cargo xtask check lines fmt spi-deps docs
 
   host:
     name: Host tests and Clippy

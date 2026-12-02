@@ -101,7 +101,7 @@ fn port_value(key: &str) -> Option<i128> {
         "IOCTL_HID_GET_INPUT_REPORT" => i128::from(ioctl::IOCTL_HID_GET_INPUT_REPORT),
         "IOCTL_HID_SET_OUTPUT_REPORT" => i128::from(ioctl::IOCTL_HID_SET_OUTPUT_REPORT),
         "IOCTL_HID_GET_INDEXED_STRING" => i128::from(ioctl::IOCTL_HID_GET_INDEXED_STRING),
-        // HID_OUT_CTL_CODE(102); not in ptp-hid because no driver handles it.
+        // HID_OUT_CTL_CODE(102); not in `amtptp_core::hid::ioctl` because no driver handles it.
         "IOCTL_GET_PHYSICAL_DESCRIPTOR" => i128::from(ioctl::hid_out_ctl_code(102)),
         "off_HID_XFER_PACKET_reportBuffer" => core_::XFER_REPORT_BUFFER_OFFSET as i128,
         "off_HID_XFER_PACKET_reportBufferLen" => core_::XFER_REPORT_BUFFER_LEN_OFFSET as i128,

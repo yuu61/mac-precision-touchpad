@@ -11,6 +11,7 @@
 
 mod check;
 mod cli;
+mod doc_checks;
 #[path = "../../../drivers/build-support/driver_list.rs"]
 #[expect(
     dead_code,

@@ -200,6 +200,10 @@ else {
         ) {
             [void]$hostSet.Add('xtask')
         }
+        # xtask's tests resolve a documented `wdf_support` path in this repository.
+        if ($path -like 'drivers/wdf-support/*') {
+            [void]$hostSet.Add('xtask')
+        }
 
         if ($path -like 'drivers/bt-hid-filter/*') {
             [void]$kmSet.Add('amtptp-hid-filter')
