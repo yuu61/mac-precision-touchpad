@@ -58,7 +58,7 @@ pub fn finish_tracked_report(
         contacts,
         ContactMatching::HardwareId,
         decoded,
-        u8::from(button_pressed),
+        button_pressed,
         reporting,
     );
     PtpReport::from_frame(&frame, scan_time).to_bytes()

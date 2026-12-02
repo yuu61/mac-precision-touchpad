@@ -120,7 +120,7 @@ impl PtpReport {
             contacts: frame.contacts().contacts().map(PtpContact::from),
             contact_count: frame.contacts().count(),
             scan_time,
-            is_button_clicked: frame.button(),
+            is_button_clicked: u8::from(frame.button()),
         }
     }
 
