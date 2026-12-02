@@ -26,13 +26,16 @@ The CI workflow builds unsigned packages for validation. Prepare the test machin
 then sign the local package before installation. [Microsoft's test-signing guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/test-signing) · [Package signing commands](docs/rust-port/packaging.md#signing)
 
 1. Uninstall Trackpad++ if it is installed for the device.
-2. Open an elevated terminal in the signed package directory and run
-   `pnputil /add-driver .\AmtPtpDevice.inf /install`.
+2. In an elevated terminal in the repository, run `cargo xtask install`. It installs the signed
+   package with pnputil, then checks every device node the INF matches and runs pnputil again for
+   a node it missed ([details](docs/rust-port/packaging.md#install-and-uninstall)). Without cargo,
+   run `pnputil /add-driver .\AmtPtpDevice.inf /install` in the signed package directory, twice
+   while a Bluetooth trackpad is connected: the first run can miss one of its HID collections.
 3. For a Bluetooth Magic Trackpad 2, pair it in Windows Settings.
 
-To uninstall, run `pnputil /enum-drivers` and find the published `oemNNN.inf` for
-`AmtPtpDevice.inf` by matching the provider and driver version. Then run
-`pnputil /delete-driver oemNNN.inf /uninstall` in an elevated terminal.
+To uninstall, run `cargo xtask uninstall` in an elevated terminal. It deletes every AmtPtpDevice
+package from the driver store. Deleting only one, with `pnputil /delete-driver`, hands the devices
+to the next older version in the store. The upstream C driver's package stays unless you add `--all`.
 
 The [upstream releases](https://github.com/imbushuo/mac-precision-touchpad/releases) and
 [Chocolatey package](https://community.chocolatey.org/packages/mac-precision-touchpad) distribute

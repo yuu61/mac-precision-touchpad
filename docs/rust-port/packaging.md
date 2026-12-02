@@ -53,8 +53,12 @@ cargo xtask build   [--arch x64|arm64|all] [--release]
 cargo xtask package [--arch x64|arm64|all] [--release]
                     [--driver-version a.b.c.d] [--sign <signtool sign args...>]
 cargo xtask check   [step...] [--arch x64|arm64|all] [--package <name>]...
+cargo xtask install
+cargo xtask uninstall [--all]
 cargo xtask help
 ```
+
+`install` and `uninstall` change the drivers of this PC; see [Install and uninstall](#install-and-uninstall).
 
 - `--arch`: defaults to the host architecture. `all` means x64 and arm64.
 - `--release`: uses the release profile. The default is the dev profile.
@@ -207,6 +211,44 @@ target/package/<x64|arm64>/
   still on the command lines of the cargo, xtask and signtool processes and in shell history.
   The MSBuild DriverSign flow took the certificate from a project property and passed no
   password.
+
+### Install and uninstall
+
+Run both from an elevated terminal. pnputil's text output is localized, so xtask reads none of it:
+it decides from exit codes, the package's INF, and properties that Windows PowerShell 5.1 reads.
+
+- `install` installs the signed package of the host architecture,
+  `target/package/<arch>/AmtPtpDevice/AmtPtpDevice.inf`, with
+  `pnputil /add-driver <inf> /install`. It then reads every device node, present or not, that one
+  of the INF's hardware IDs matches (`Get-PnpDevice`, `Get-PnpDeviceProperty`), and sorts each into
+  one of these states:
+  - updated: the node runs the version of the package's `DriverVer`.
+  - pending: the node is absent and its ConfigFlags have `CONFIGFLAG_REINSTALL` (0x20). It
+    installs its best driver when it next appears. Examples are the USB node while the trackpad is
+    on Bluetooth, and the HID collections while their BTHENUM node restarts.
+  - installing: present with that flag. xtask reads the nodes again, at most 10 more times.
+  - missed: anything else. xtask runs pnputil again, at most 3 runs in all, and then fails.
+  - outranked: the node runs a newer driver of the same provider (by `DriverVer` date, then
+    version), which pnputil does not replace. xtask fails at once; give the package a higher
+    `--driver-version`.
+- Why the rerun: with a Bluetooth trackpad connected, the install restarts its BTHENUM node, which
+  removes the HID collections for a few seconds. `setupapi.dev.log` showed the first run skip Col01
+  this way in 4 of 9 double runs, without marking it for reinstall; the second run installed it.
+  The first `cargo xtask install` on a Magic Trackpad 2 (2026-12-02) met the same skip and
+  recovered on its second run, although pnputil had printed Col01 as installed.
+- The same version counts as updated, whichever package it came from, so give each build its own
+  `--driver-version`.
+- pnputil's exit codes 259 (no device updated) and 3010 (a reboot finishes the install) are not
+  failures; xtask reports 3010.
+- `uninstall` lists the `AmtPtpDevice.inf` packages in the driver store (`Get-WindowsDriver
+  -Online`) and deletes each with `pnputil /delete-driver <oemNN.inf> /uninstall`. Packages that
+  no node uses go first. Then come the ones in use, oldest first: a node falls back to the best
+  package left, so the node on the newest package is reinstalled only once, at the end.
+  - The upstream C driver's package has the same INF name and provider. xtask tells it apart by
+    its catalog's signer, `Microsoft Windows Hardware Compatibility Publisher`, and keeps it
+    unless `--all` is given. While it is in the store, the devices fall back to the C driver.
+  - Afterwards, xtask lists the driver of each node and fails if a package it was to delete is
+    still in the store.
 
 ## Framework version and OS floor
 

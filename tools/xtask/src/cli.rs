@@ -13,6 +13,15 @@ Commands:
              driver's dependency graph, the documents and rustdoc, the host tests
              and strict Clippy in the host and KMDF workspaces (including the
              shared driver support crates).
+  install    Install the signed package of target/package/<host arch>/AmtPtpDevice/ with
+             `pnputil /add-driver /install`, then check each device node the INF matches,
+             present or not: it must run the package's version, or be absent and marked to
+             reinstall when it next appears. Runs pnputil again for a node it skipped, at
+             most 3 times in all. Needs an elevated terminal.
+  uninstall  Delete every AmtPtpDevice package from the driver store (the ones in use
+             last) and show what each device node runs afterwards. Keeps the upstream C
+             packages (signed by Microsoft) unless --all is given. Needs an elevated
+             terminal.
   help       Show this text.
 
 Options (build, package):
@@ -26,6 +35,9 @@ Options (check):
   --arch x64|arm64|all        Targets of spi-deps and drivers. Default: all (as in CI).
   --package, -p <name>        Limit host and drivers to these Cargo packages (repeatable). A
                               step with none of its workspace's packages listed is skipped.
+
+Options (uninstall):
+  --all                       Also delete the upstream C driver packages.
 
 Options (package only):
   --driver-version a.b.c.d    Version for the INF and driver binaries (each part 0-65535).
@@ -174,11 +186,19 @@ pub struct CheckOpts {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct UninstallOpts {
+    /// Also delete the upstream C packages.
+    pub all: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
     Build(BuildOpts),
     Package(PackageOpts),
     Check(CheckOpts),
+    Install,
+    Uninstall(UninstallOpts),
 }
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -204,8 +224,25 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }))
         }
         "check" => parse_check(rest).map(Command::Check),
+        "install" => match rest {
+            [] => Ok(Command::Install),
+            [arg, ..] => Err(format!("unknown option `{arg}` for `install`")),
+        },
+        "uninstall" => match rest
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [] => Ok(Command::Uninstall(UninstallOpts { all: false })),
+            ["--all"] => Ok(Command::Uninstall(UninstallOpts { all: true })),
+            _ => Err(format!(
+                "unknown options `{}` for `uninstall` (expected nothing or --all)",
+                rest.join(" ")
+            )),
+        },
         other => Err(format!(
-            "unknown command `{other}` (expected build, package, check or help; run `cargo xtask help`)"
+            "unknown command `{other}` (expected build, package, check, install, uninstall or help;              run `cargo xtask help`)"
         )),
     }
 }
@@ -416,6 +453,14 @@ mod tests {
         parse(&s(&["check", "--package"])).unwrap_err();
         parse(&s(&["check", "clippy"])).unwrap_err();
         parse(&s(&["test"])).unwrap_err();
+        parse(&s(&["install", "--arch", "x64"])).unwrap_err();
+        parse(&s(&["uninstall", "--all", "--all"])).unwrap_err();
+        parse(&s(&["uninstall", "--force"])).unwrap_err();
+        assert_eq!(parse(&s(&["install"])).unwrap(), Command::Install);
+        assert_eq!(
+            parse(&s(&["uninstall", "--all"])).unwrap(),
+            Command::Uninstall(UninstallOpts { all: true })
+        );
         parse(&s(&["frobnicate"])).unwrap_err();
     }
 

@@ -21,15 +21,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::cli::{Arch, PackageOpts, parse_driver_version};
+use crate::cli::{Arch, PackageOpts};
 use crate::driver_list::DRIVERS;
 use crate::drivers::{self, DriverBuild};
+use crate::inf::{DriverVer, strip_inf_comment};
 use crate::paths::{package_arch_dir, repo_root, root_target_dir};
 use crate::process;
 use crate::wdk::{Tools, Wdk};
 
 /// INF/CAT base name and package directory name of the driver package.
-const PACKAGE: &str = "AmtPtpDevice";
+pub const PACKAGE: &str = "AmtPtpDevice";
 
 /// The folder of `target/package/<arch>` that holds the unsigned package.
 const UNSIGNED: &str = "unsigned";
@@ -40,7 +41,7 @@ const UNSIGNED: &str = "unsigned";
 const OBSOLETE_PACKAGES: [&str; 2] = ["AmtPtpHidFilter", "AmtPtpHidFilter.symbols"];
 
 /// `packaging/AmtPtpDevice.inx`.
-fn inx() -> PathBuf {
+pub fn inx() -> PathBuf {
     repo_root().join("packaging").join(format!("{PACKAGE}.inx"))
 }
 
@@ -51,36 +52,6 @@ struct Context<'a> {
     kmdf: String,
     driver_ver: &'a DriverVer,
     build: DriverBuild<'a>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct DriverVer {
-    date: String,
-    version: String,
-}
-
-impl DriverVer {
-    fn from_inf(text: &str) -> Result<Self, String> {
-        let value = text
-            .lines()
-            .map(strip_inf_comment)
-            .filter_map(|line| line.split_once('='))
-            .find_map(|(key, value)| {
-                key.trim()
-                    .eq_ignore_ascii_case("DriverVer")
-                    .then_some(value)
-            })
-            .ok_or("no DriverVer in stamped INF")?;
-        let (date, version) = value
-            .split_once(',')
-            .filter(|(date, _)| !date.trim().is_empty())
-            .ok_or_else(|| format!("DriverVer = `{value}` was not stamped (date,version)"))?;
-        let [a, b, c, d] = parse_driver_version(version.trim())?;
-        Ok(Self {
-            date: date.trim().to_owned(),
-            version: format!("{a}.{b}.{c}.{d}"),
-        })
-    }
 }
 
 /// Stamp a minimal INF once so all architectures use the same local date and
@@ -373,19 +344,6 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 
 fn to_crlf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
-}
-
-/// The part of an INF line before a `;` comment (ignoring `;` inside quotes).
-fn strip_inf_comment(line: &str) -> &str {
-    let mut quoted = false;
-    for (i, c) in line.char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            ';' if !quoted => return line.get(..i).unwrap_or(line),
-            _ => {}
-        }
-    }
-    line
 }
 
 /// A stampinf keyword left in `line`, e.g. `$ARCH$` (but not `"$WINDOWS NT$"`).
