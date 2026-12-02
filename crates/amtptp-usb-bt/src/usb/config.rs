@@ -1,6 +1,9 @@
 //! USB model selection shared by enumeration, mode switching, input decoding and HID descriptors.
 
+use amtptp_core::hid::descriptor::declares_report_lengths;
+
 use crate::ptp::descriptor::{REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id};
+use crate::ptp::report::PTP_REPORT_LEN;
 use crate::wellspring::config::{Bcm5974Config, Bcm5974Param, TrackpadType};
 use crate::wellspring::config::{
     MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, MAGIC_TRACKPAD_2_PID,
@@ -107,6 +110,16 @@ pub static CONFIG_TABLE: &[UsbModel] = &[
     UsbModel::new(0x0272, &[0x0273, 0x0274], Type4, (-4828, 5345), (-203, 6803), (1045, 750), None),
     UsbModel::with_profile(MAGIC_TRACKPAD_2_PID, &[], MAGIC_TRACKPAD_2, MAGIC_TRACKPAD_2_PHYSICAL, None),
 ];
+// Each row's descriptor declares the input report `PtpReport` writes and the feature reports of
+// `amtptp_core::hid::feature`.
+const _: () = {
+    let mut rest = CONFIG_TABLE;
+    while let [row, after @ ..] = rest {
+        assert!(declares_report_lengths(&row.descriptor, PTP_REPORT_LEN));
+        rest = after;
+    }
+};
+
 /// Index of the generic fallback row ([`FALLBACK_CONFIG`]) that unknown PIDs get.
 pub(crate) const FALLBACK_CONFIG_INDEX: usize = 0;
 

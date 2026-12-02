@@ -32,7 +32,7 @@ and its measurements are in [rust-port/bthfilter.md](rust-port/bthfilter.md) and
 | Module | Licence | Responsibility |
 |---|---|---|
 | `amtptp_core::domain` | MIT | Contacts and the contact tracker (identity, confidence and liftoff across frames), the reporting settings `SET_FEATURE` writes, and the use case that applies them to a frame. |
-| `amtptp_core::hid` | MIT | HID wire formats: the report-descriptor template, feature reports, the SPI input report, IOCTL codes, statuses. |
+| `amtptp_core::hid` | MIT | HID wire formats: the report-descriptor template and a reader of its items, which checks each shipped descriptor's report lengths at compile time, feature reports, the SPI input report, IOCTL codes, statuses. |
 | `amtptp_core::io` | MIT | The read pipeline the drivers share: lower reads in flight and the epoch that makes a suspended device's reads stale, the order of upper completions, the Scan Time clock, failure runs. |
 | `amtptp_core::spi` | MIT | The SPI driver's logic. |
 | `amtptp_usb_bt::wellspring` | GPLv2 | Apple's raw packet formats and geometry (Wellspring, T2, Magic Trackpad 2). |
