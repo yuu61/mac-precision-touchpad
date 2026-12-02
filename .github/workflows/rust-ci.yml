@@ -208,7 +208,7 @@ jobs:
         run: cargo xtask package --arch $env:PACKAGE_ARCH --release
 
       - name: Check SYS versions against DriverVer
-        run: ./.github/scripts/rust-ci-package-version.ps1 -Arch $env:PACKAGE_ARCH
+        run: ./.github/scripts/rust-ci-package-version.ps1 -Arch $env:PACKAGE_ARCH -Unsigned
 
       - name: Check Cargo.lock files
         run: git diff --exit-code -- Cargo.lock drivers/Cargo.lock

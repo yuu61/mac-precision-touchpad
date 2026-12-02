@@ -85,7 +85,7 @@ file, so both run the same lints.
 cargo xtask check                                  # every Rust CI check
 cargo xtask check host                             # host tests and Clippy only
 cargo xtask build --arch all --release             # build the drivers for x64 and ARM64
-cargo xtask package --arch all --release           # unsigned packages under target/package/
+cargo xtask package --arch all --release           # unsigned, under target/package/<arch>/unsigned/
 ```
 
 Each package includes one INF, four drivers, and a catalog. `--driver-version a.b.c.d` sets the

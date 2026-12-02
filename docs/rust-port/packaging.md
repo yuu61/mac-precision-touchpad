@@ -65,13 +65,14 @@ cargo xtask help
   with that version. It uses `drivers/target/packaging/` for build output so plain Cargo builds
   can use the crate version in their own build directory. The one package template is
   `packaging/AmtPtpDevice.inx` (see [One INF](#one-inf)). Then, for each arch:
-  1. It empties `target/package/<arch>/AmtPtpDevice/` and `target/package/<arch>/AmtPtpDevice.symbols/`,
-     so no stale `.cat`, `.inf` or `.pdb` is left. It also removes, when they exist, the shared
+  1. It empties `target/package/<arch>/AmtPtpDevice/` and `target/package/<arch>/AmtPtpDevice.symbols/`
+     (with `--sign`), or the same two directories under `target/package/<arch>/unsigned/` (without
+     it), so no stale `.cat`, `.inf` or `.pdb` is left. It also removes, when they exist, the shared
      `target/package/<arch>/symbols/` directory and the standalone `AmtPtpHidFilter/` and
      `AmtPtpHidFilter.symbols/` package directories of older xtask versions.
   2. It copies the binaries. KMDF `<Name>.dll` becomes `<Name>.sys`, because the INF
-     lists those filenames in its `[SourceDisksFiles]` section. The matching PDBs go to
-     `target/package/<arch>/AmtPtpDevice.symbols/`.
+     lists those filenames in its `[SourceDisksFiles]` section. The matching PDBs go to the
+     `AmtPtpDevice.symbols/` directory next to the package.
   3. It writes `packaging/AmtPtpDevice.inx` as `AmtPtpDevice.inf` with CRLF line endings. The
      `.inx` is LF in git.
   4. It runs `stampinf -f <inf> -d <date> -a amd64|arm64 -c AmtPtpDevice.cat -v <version> -k 1.31`.
@@ -153,11 +154,20 @@ target/package/<x64|arm64>/
   AmtPtpDevice.symbols/      AmtPtpDeviceUsbKm.pdb
                              AmtPtpDeviceSpiKm.pdb  AmtPtpHidFilter.pdb
                              AmtPtpBthFilter.pdb
+  unsigned/
+    AmtPtpDevice/            the same files, from a run without --sign
+    AmtPtpDevice.symbols/
 ```
+
+- A run with `--sign` writes the package to `target/package/<arch>/`, and a run without it to
+  `unsigned/` below that. An unsigned run never replaces the signed package that an install is
+  about to use: once one did, and Windows asked about the publisher. Packages that xtask wrote
+  before this split can still be unsigned in the upper directory.
 
 - The package directory contains the INF, CAT and binaries. Pass the directory to
   `New-CabinetFile -ContentDirectory` after dot-sourcing [the CAB script](../../packaging/New-CabinetFile.ps1).
-- The directory does not record the profile. A dev-profile `package` overwrites a release one.
+- The directory does not record the profile. A dev-profile `package` overwrites a release one
+  with the same signing.
   Use `--release` for anything you distribute.
 - The `.symbols` directory is emptied together with the package, so its PDBs always match the
   package's binaries (every link stamps a new PDB GUID).

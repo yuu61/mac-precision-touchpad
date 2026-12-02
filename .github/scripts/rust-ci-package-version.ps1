@@ -4,13 +4,16 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('x64', 'arm64')]
-    [string]$Arch
+    [string]$Arch,
+
+    # Check the package of a run without --sign, which xtask writes under unsigned/.
+    [switch]$Unsigned
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$package = "target/package/$Arch/AmtPtpDevice"
+$package = if ($Unsigned) { "target/package/$Arch/unsigned/AmtPtpDevice" } else { "target/package/$Arch/AmtPtpDevice" }
 $inf = Get-Content -LiteralPath "$package/AmtPtpDevice.inf" -Raw
 $match = [regex]::Match($inf, '(?mi)^DriverVer\s*=\s*[^,\r\n]+,\s*(?<version>\d+\.\d+\.\d+\.\d+)\s*$')
 if (-not $match.Success) {

@@ -47,6 +47,28 @@ fn stamped_check() {
     assert!(check_stamped(&wrong_date, "1.23", "A.cat", &expected).is_err());
 }
 
+/// A run without `--sign` writes below `unsigned/`, so the directories it empties never hold the
+/// signed package, and a signed run never empties an unsigned one.
+#[test]
+fn unsigned_packages_have_their_own_directories() {
+    for arch in Arch::ALL {
+        let signed = package_dirs(arch, true);
+        let unsigned = package_dirs(arch, false);
+        let arch_dir = package_arch_dir(arch);
+        assert_eq!(signed.0, arch_dir.join("AmtPtpDevice"));
+        assert_eq!(unsigned.0, arch_dir.join("unsigned").join("AmtPtpDevice"));
+        for a in [&signed.0, &signed.1] {
+            for b in [&unsigned.0, &unsigned.1] {
+                assert!(!a.starts_with(b) && !b.starts_with(a), "{a:?} and {b:?}");
+            }
+        }
+        for (pkg, symbols) in [signed, unsigned] {
+            assert_eq!(pkg.parent(), symbols.parent());
+            assert_eq!(symbols.file_name().unwrap(), "AmtPtpDevice.symbols");
+        }
+    }
+}
+
 #[test]
 fn binaries_match_inx_source_disks_files() {
     let text = fs::read_to_string(inx()).unwrap();

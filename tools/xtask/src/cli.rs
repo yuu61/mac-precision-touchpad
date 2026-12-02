@@ -7,10 +7,12 @@ Commands:
   build      Build the driver workspace drivers (KMDF).
   package    Set the version, build, then assemble, verify, catalog and optionally sign
              the driver package (packaging/AmtPtpDevice.inx, all four drivers)
-             under target/package/<arch>/AmtPtpDevice/.
+             under target/package/<arch>/AmtPtpDevice/, or without --sign under
+             target/package/<arch>/unsigned/AmtPtpDevice/.
   check      Run the checks of Rust CI: the file length limit, rustfmt, the SPI
-             driver's dependency graph, the host tests and strict Clippy in the
-             host and KMDF workspaces (including the shared driver support crates).
+             driver's dependency graph, the documents and rustdoc, the host tests
+             and strict Clippy in the host and KMDF workspaces (including the
+             shared driver support crates).
   help       Show this text.
 
 Options (build, package):
