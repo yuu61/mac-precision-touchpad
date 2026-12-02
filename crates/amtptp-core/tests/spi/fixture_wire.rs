@@ -1,22 +1,23 @@
 //! Replays `wire.txt`: `PrepareHardware` (lower `GET_DEVICE_ATTRIBUTES`, table lookup, `DesiredReportType`),
 //! the mode-switch `SET_FEATURE` buffer and the lower `READ_REPORT` issue.
 //!
-//! `PrepareHardware` runs as the driver runs it ([`amtptp_core::spi::io::prepare_hardware`] on the
-//! model, [`Device::prepare_hardware`]): its calls are compared with C's, and the configuration it
-//! stored with C's fields. The registry is the KMDF model of the fixture README
-//! ([`crate::model::SpiFramework::registry`]).
+//! Every record runs the driver's own callbacks on the model ([`Device`]), and its framework calls are
+//! compared with C's `ops`. `PrepareHardware` ([`amtptp_core::spi::io::prepare_hardware`],
+//! [`Device::prepare_hardware`]) is compared with the arguments the driver chooses and the statuses,
+//! and the configuration it stored with C's fields; the registry is the KMDF model of the fixture
+//! README ([`crate::model::SpiFramework::registry`]). The mode switch and the lower-read issue are
+//! compared by name, apart from the listed differences (`fixture_power.rs`), on a device brought to
+//! the record's `DeviceStatus` by its callbacks.
 
 use super::common;
-use crate::model::Device;
+use crate::fixture_power::{c_calls, port_calls};
+use crate::model::{Device, hid_attributes};
 
+use crate::model::framework::st;
 use amtptp_core::domain::FeatureChange;
-use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
-use amtptp_core::io::read_tracker::ReadTracker;
+use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS};
 use amtptp_core::spi::device::{DeviceConfig, ReportType};
-use amtptp_core::spi::runtime::DeviceRuntime;
-use amtptp_core::spi::session::{
-    DeviceStatus, ModeSwitched, RECOVERY_TIMER_DUE_TIME, RecoveryAction, SpiSession,
-};
+use amtptp_core::spi::session::RECOVERY_TIMER_DUE_TIME;
 use amtptp_core::spi::wire::{
     LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN, LOWER_READ_IOCTL, SET_STATE_IOCTL,
     SET_STATE_PACKET_LEN, with_set_state_packet,
@@ -29,8 +30,6 @@ const SETSTATE: &str = "mode switch buffer + SMIO/timer decision";
 const READ_ISSUE_OK: &str = "lower READ_REPORT issued";
 const READ_ISSUE_FW: &str =
     "framework: lower READ_REPORT creation/format/send failed (request stays queued)";
-
-const QPC_FREQUENCY: i64 = 10_000_000;
 
 /// The lower reads the mode-recovery timer sends when its switch succeeds, with `queued` upstream
 /// reads parked while the device was unconfigured (SPI-B12).
@@ -52,16 +51,6 @@ fn attrs(r: &Record) -> [u8; LOWER_ATTRIBUTES_LEN] {
     r.bytes("lower_attr")
         .try_into()
         .expect("32 attribute bytes")
-}
-
-/// The 32 bytes of `HID_DEVICE_ATTRIBUTES` for `vid`, `pid` and `version`.
-fn lower_attributes(vid: u16, pid: u16, version: u16) -> [u8; LOWER_ATTRIBUTES_LEN] {
-    let mut lower = [0_u8; LOWER_ATTRIBUTES_LEN];
-    lower[..4].copy_from_slice(&32_u32.to_le_bytes());
-    lower[4..6].copy_from_slice(&vid.to_le_bytes());
-    lower[6..8].copy_from_slice(&pid.to_le_bytes());
-    lower[8..10].copy_from_slice(&version.to_le_bytes());
-    lower
 }
 
 /// The value of `key` in the arguments of a C call: up to the next `,` or `)`.
@@ -150,16 +139,38 @@ fn prepare(
     }
 }
 
-/// A device brought up like the harness: `PrepareHardware` with PID 0x0272 and no registry value, `D0Entry`.
-fn bring_up() -> (DeviceConfig, DeviceRuntime, SpiSession) {
-    let mut dev = Device::new();
-    let lower = (STATUS_SUCCESS, lower_attributes(0x05ac, 0x0272, 0x0102));
-    let cfg = dev.prepare_hardware(lower, "novalue").expect("0272");
-    let rt = DeviceRuntime::new();
-    rt.restart_clock(QPC_FREQUENCY);
-    let mut session = SpiSession::new();
-    session.enter_d0();
-    (cfg, rt, session)
+/// The status of the mode switch in a `setstate` record: the injected failure of the synchronous
+/// send, if any.
+fn set_state_status(r: &Record, ctx: &str) -> NtStatus {
+    match wdf_failures(r).first() {
+        Some((f, s)) => {
+            assert_eq!(f, "WdfIoTargetSendInternalIoctlSynchronously", "{ctx}");
+            u32::from_str_radix(s, 16).expect("a status") as NtStatus
+        }
+        None => STATUS_SUCCESS,
+    }
+}
+
+/// Brings `dev` to the record's `ds_in` (2: in D0, unconfigured) the way the C harness did, and
+/// returns the record's event in the model's notation.
+fn setstate_event(dev: &mut Device, r: &Record, status: NtStatus) -> String {
+    let _ret = dev.step("D0Entry(prev=D3)", &[]);
+    let ev = r.get("ev");
+    let name = if ev == "SelfManagedIoInit" {
+        "SelfManagedIoInit"
+    } else if ev.starts_with("SelfManagedIoRestart") {
+        // A restart after the D0Exit and D0Entry of a configured device.
+        let _ret = dev.step("SelfManagedIoInit(lower_setfeature=00000000)", &[]);
+        let _ret = dev.step("D0Exit(target=D3)", &[]);
+        let _ret = dev.step("D0Entry(prev=D3)", &[]);
+        "SelfManagedIoRestart"
+    } else {
+        assert_eq!(ev, "TimerCallback");
+        // The timer runs after a failed SelfManagedIoInit started it.
+        let _ret = dev.step("SelfManagedIoInit(lower_setfeature=c0000001)", &[]);
+        "TimerCallback"
+    };
+    format!("{name}(lower_setfeature={})", st(status))
 }
 
 #[test]
@@ -172,10 +183,10 @@ fn wire_records() {
         let case = r.case();
         if case.starts_with("prep-restart-") {
             // These records carry no `lower_attr`: the lower device answers with the recorded IDs.
-            let mut dev = Device::new();
+            let mut dev = Device::unprepared();
             let lower = (
                 STATUS_SUCCESS,
-                lower_attributes(r.hex16("hid_vid"), r.hex16("hid_pid"), r.hex16("hid_ver")),
+                hid_attributes(r.hex16("hid_vid"), r.hex16("hid_pid"), r.hex16("hid_ver")),
             );
             let status1 = prepare(&mut dev, lower, r.get("reg1"), &ctx);
             assert_eq!(status1, r.status("status1"), "{ctx}: status1");
@@ -189,7 +200,7 @@ fn wire_records() {
             check_prepared(r, &dev, &ctx);
             tally.add(PREP_RESTART);
         } else if case.starts_with("prep-") {
-            let mut dev = Device::new();
+            let mut dev = Device::unprepared();
             assert_eq!(
                 dev.config.load().report_type,
                 ReportType(r.dec("rt_in")),
@@ -201,13 +212,16 @@ fn wire_records() {
             check_prepared(r, &dev, &ctx);
             tally.add(PREP);
         } else if case.starts_with("setstate-") {
-            let (cfg, rt, mut session) = bring_up();
-            check_config(r, &cfg, &ctx);
-            assert_eq!(
-                session.status() as u32,
-                r.dec::<u32>("ds_in"),
-                "{ctx}: ds_in"
-            );
+            let mut dev = Device::new();
+            check_config(r, &dev.config.load(), &ctx);
+            let status = set_state_status(r, &ctx);
+            let event = setstate_event(&mut dev, r, status);
+            assert_eq!(dev.status() as u32, r.dec::<u32>("ds_in"), "{ctx}: ds_in");
+            let ret = dev.step(&event, &[]);
+            // SelfManagedIoInit/Restart return STATUS_SUCCESS whatever the switch did; the timer
+            // returns nothing.
+            assert_eq!(ret, r.get("status"), "{ctx}: status");
+            assert_eq!(dev.io.ext.mode_switches.last(), Some(&true), "{ctx}");
             // The 255-byte SET_FEATURE input buffer; bytes 0..8 are recorded as the offset from the buffer
             // start, so build the image for a buffer at address 0.
             let image = with_set_state_packet(true, |bytes| {
@@ -231,78 +245,49 @@ fn wire_records() {
                 "{ctx}"
             );
             assert!(ops.contains("relptr=0>16"), "{ctx}: self-pointer");
-            let lower_status = match wdf_failures(r).first() {
-                Some((f, s)) => {
-                    assert_eq!(f, "WdfIoTargetSendInternalIoctlSynchronously", "{ctx}");
-                    u32::from_str_radix(s, 16).unwrap() as i32
-                }
-                None => STATUS_SUCCESS,
-            };
-            let ev = r.get("ev");
-            if ev.starts_with("SelfManagedIo") {
-                let mut qpc = 0;
-                let switched = session.mode_switched(&ReadTracker::<u32>::new(), lower_status);
-                // The callback always returns STATUS_SUCCESS.
-                assert_eq!(r.status("status"), STATUS_SUCCESS, "{ctx}");
-                if let ModeSwitched::StartRecoveryTimer(due) = switched {
-                    assert_eq!(due, RECOVERY_TIMER_DUE_TIME);
-                    assert_eq!(r.get("timer_armed"), "1", "{ctx}");
-                    assert_eq!(r.dec::<i64>("timer_due"), due, "{ctx}");
-                    assert!(
-                        ops.contains(&format!("WdfTimerStart(timer,due={due})")),
-                        "{ctx}"
-                    );
-                } else {
-                    // Configured: the reporting clock restarts with the QPC frequency.
-                    qpc += 1;
-                    rt.restart_clock(QPC_FREQUENCY);
-                    assert!(!r.has("timer_armed"), "{ctx}");
-                    assert_eq!(rt.qpc_frequency(), r.dec::<i64>("lrt_out"), "{ctx}");
-                }
-                assert_eq!(
-                    qpc,
-                    ops.matches("KeQueryPerformanceCounter").count(),
-                    "{ctx}: QPC calls"
-                );
-            } else {
-                assert_eq!(ev, "TimerCallback", "{ctx}");
-                assert_eq!(r.get("status"), "-", "{ctx}");
-                let tracker = ReadTracker::<u32>::new();
-                // The timer runs after a failed SelfManagedIoInit started it.
-                let _switched = session.mode_switched(&tracker, STATUS_UNSUCCESSFUL);
-                let ticket = session
-                    .begin_recovery(&tracker)
-                    .expect("started, unconfigured device");
-                assert_eq!(
-                    session.finish_recovery(&tracker, ticket, lower_status),
-                    RecoveryAction::Configured
-                );
-                // SPI-B12 (P3): the C callback issued exactly one read whatever was queued; the port
+            let mut c = c_calls(ops, None);
+            if event.starts_with("TimerCallback") {
+                // SPI-B12 (P3): the C callback issued one lower read whatever was queued; the port
                 // issues one per queued upstream read, and nothing is queued in this record.
                 assert_eq!(r.dec::<u32>("lower_reads"), 1, "{ctx}: C lower_reads");
+                let issue = c.iter().position(|call| call == "WdfRequestCreate");
+                c.truncate(issue.expect("C's lower read"));
+                // SPI-B8: a recovery that configures the device restarts the reporting clock.
+                c.push("KeQueryPerformanceCounter".to_owned());
+                assert_eq!(dev.inflight(), "-", "{ctx}: lower_reads");
                 assert_eq!(recovery_backlog(0), 0, "{ctx}: lower_reads");
                 assert_eq!(recovery_backlog(1), 1, "{ctx}: lower_reads");
             }
-            assert_eq!(
-                session.status() as u32,
-                r.dec::<u32>("ds_out"),
-                "{ctx}: ds_out"
-            );
+            assert_eq!(port_calls(&dev), c, "{ctx}: calls {:?}", dev.calls);
+            if r.has("timer_armed") {
+                let timer = format!("{}:{}", r.get("timer_armed"), r.get("timer_due"));
+                assert_eq!(dev.timer(), timer, "{ctx}: timer");
+                assert_eq!(r.dec::<i64>("timer_due"), RECOVERY_TIMER_DUE_TIME, "{ctx}");
+            } else {
+                assert!(!dev.io.ext.recovery_timer.armed, "{ctx}: timer");
+            }
+            if r.has("lrt_out") {
+                assert_eq!(dev.rt.qpc_frequency(), r.dec::<i64>("lrt_out"), "{ctx}");
+            }
+            assert_eq!(dev.status() as u32, r.dec::<u32>("ds_out"), "{ctx}: ds_out");
             tally.add(SETSTATE);
         } else if case.starts_with("lower-read-") {
-            let (_, _rt, mut session) = bring_up();
-            assert_eq!(
-                session.mode_switched(&ReadTracker::<u32>::new(), STATUS_SUCCESS),
-                ModeSwitched::Configured
-            );
-            assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
-            assert_eq!(r.dec::<u32>("ds_in"), 1);
+            let mut dev = Device::new();
+            let _ret = dev.step("D0Entry(prev=D3)", &[]);
+            let _ret = dev.step("SelfManagedIoInit(lower_setfeature=00000000)", &[]);
+            assert_eq!(dev.status() as u32, r.dec::<u32>("ds_in"), "{ctx}: ds_in");
             assert_eq!(r.hex32("code"), LOWER_READ_IOCTL);
-            // The upstream read is queued and the driver decides to issue a lower read.
-            assert!(session.is_configured(), "{ctx}");
-            assert_eq!(r.get("completed"), "queued", "{ctx}");
-            assert_eq!(r.get("q_out"), "1", "{ctx}");
             let wdf = wdf_failures(r);
+            let ret = dev.step("READ_REPORT(u1,outlen=30)", &wdf);
+            assert_eq!(ret, r.get("completed"), "{ctx}: completed");
+            assert_eq!(dev.hidq(), "u1", "{ctx}: q_out");
+            assert_eq!(r.get("q_out"), "1", "{ctx}");
+            assert_eq!(
+                port_calls(&dev),
+                c_calls(r.get("ops"), None),
+                "{ctx}: calls {:?}",
+                dev.calls
+            );
             if wdf.is_empty() {
                 assert_eq!(r.hex32("lower_ioctl"), LOWER_READ_IOCTL, "{ctx}");
                 assert_eq!(
@@ -311,9 +296,11 @@ fn wire_records() {
                     "{ctx}"
                 );
                 assert_eq!(r.get("lower_reads"), "1", "{ctx}");
+                assert_eq!(dev.inflight(), "l1", "{ctx}: lower_reads");
                 tally.add(READ_ISSUE_OK);
             } else {
                 assert_eq!(r.get("lower_reads"), "0", "{ctx}");
+                assert_eq!(dev.inflight(), "-", "{ctx}: lower_reads");
                 tally.add(READ_ISSUE_FW);
             }
         } else {

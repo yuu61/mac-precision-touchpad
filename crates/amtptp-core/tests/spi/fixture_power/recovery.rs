@@ -359,7 +359,7 @@ fn fail_in_flight(dev: &mut Device, status: i32) -> Vec<String> {
         let completion = lower_read_completed(
             &mut dev.io,
             &dev.rt,
-            dev.trackpad,
+            &dev.config.trackpad_info(),
             CompletedRead {
                 read,
                 memory,
@@ -431,7 +431,7 @@ fn a_failed_lower_read_arms_the_retry_timer() {
     let completion = lower_read_completed(
         &mut dev.io,
         &dev.rt,
-        dev.trackpad,
+        &dev.config.trackpad_info(),
         CompletedRead {
             read: 1,
             memory,

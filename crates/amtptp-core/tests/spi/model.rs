@@ -10,7 +10,7 @@ use amtptp_core::hid::status::{
 use amtptp_core::io::pipeline::CompletedRead;
 use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, PARAMETERS_KEY_ACCESS,
-    SharedDeviceConfig, SpiTrackpadInfo, lookup_trackpad,
+    SharedDeviceConfig,
 };
 use amtptp_core::spi::io::{
     Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, prepare_hardware,
@@ -160,13 +160,23 @@ impl SpiIo for Spi {
     }
 }
 
-/// One SPI trackpad (0x0272) and its driver state.
+/// The 32 bytes of `HID_DEVICE_ATTRIBUTES` for `vid`, `pid` and `version`.
+pub fn hid_attributes(vid: u16, pid: u16, version: u16) -> [u8; LOWER_ATTRIBUTES_LEN] {
+    let mut lower = [0_u8; LOWER_ATTRIBUTES_LEN];
+    lower[..4].copy_from_slice(&32_u32.to_le_bytes());
+    lower[4..6].copy_from_slice(&vid.to_le_bytes());
+    lower[6..8].copy_from_slice(&pid.to_le_bytes());
+    lower[8..10].copy_from_slice(&version.to_le_bytes());
+    lower
+}
+
+/// One SPI trackpad and its driver state.
 pub struct Device {
     pub io: Spi,
     pub rt: DeviceRuntime,
-    /// What `PrepareHardware` stores.
+    /// What `PrepareHardware` stores. The lower-read completion reads the trackpad from it, as the
+    /// driver does.
     pub config: SharedDeviceConfig,
-    pub trackpad: &'static SpiTrackpadInfo,
     /// The framework calls of the last [`Device::step`].
     pub calls: Vec<String>,
     /// What the last lower-read completion did.
@@ -174,12 +184,29 @@ pub struct Device {
 }
 
 impl Device {
+    /// A device of PID 0x0272 after `PrepareHardware` ([`Device::prepared`]).
     pub fn new() -> Self {
+        Self::prepared(0x0272)
+    }
+
+    /// A device as the fixtures' harness brings it up: `PrepareHardware` with the lower attributes
+    /// VID 05ac, `pid`, version 0x0102, and no `DesiredReportType`. It is in D3.
+    pub fn prepared(pid: u16) -> Self {
+        let mut dev = Self::unprepared();
+        let lower = (STATUS_SUCCESS, hid_attributes(APPLE_VENDOR_ID, pid, 0x0102));
+        let _config = dev
+            .prepare_hardware(lower, "novalue")
+            .unwrap_or_else(|status| panic!("{pid:04x} not prepared: {}", st(status)));
+        dev.calls.clear();
+        dev
+    }
+
+    /// A device context as `AddDevice` leaves it, before `PrepareHardware`.
+    pub fn unprepared() -> Self {
         Self {
             io: Spi::new(SpiFramework::default()),
             rt: DeviceRuntime::new(),
             config: SharedDeviceConfig::new(),
-            trackpad: lookup_trackpad(APPLE_VENDOR_ID, 0x0272).expect("0272"),
             calls: Vec::new(),
             completion: None,
         }
@@ -250,6 +277,44 @@ impl Device {
         prepared
     }
 
+    /// The lower driver completes lower read `l<read>` with `status`, `information` and the lookaside
+    /// buffer `packet`, and its completion routine runs.
+    pub fn complete_read(
+        &mut self,
+        read: u32,
+        status: NtStatus,
+        information: usize,
+        packet: &[u8],
+    ) -> ReadCompletion {
+        let completion = self.lower_read_completed(read, status, information, packet);
+        self.completion = Some(completion);
+        self.calls = self.io.take_calls();
+        completion
+    }
+
+    fn lower_read_completed(
+        &mut self,
+        read: u32,
+        status: NtStatus,
+        information: usize,
+        packet: &[u8],
+    ) -> ReadCompletion {
+        let (memory, ticket) = self.io.complete_lower(read);
+        lower_read_completed(
+            &mut self.io,
+            &self.rt,
+            &self.config.trackpad_info(),
+            CompletedRead {
+                read,
+                memory,
+                ticket,
+                status,
+                information,
+                packet,
+            },
+        )
+    }
+
     /// Runs one event (fixture notation) with the framework failures of `wdf` (the record's `wdf`
     /// field) and returns the callback's `ret` field.
     pub fn step(&mut self, ev: &str, wdf: &[(String, String)]) -> String {
@@ -257,6 +322,7 @@ impl Device {
         for (function, status) in wdf {
             let failure = (status != "false").then(|| hex_status(status));
             match function.as_str() {
+                "WdfRequestForwardToIoQueue" => self.io.faults.park = failure,
                 "WdfRequestCreate" => self.io.faults.create = failure,
                 "WdfMemoryCreateFromLookaside" => self.io.faults.memory = failure,
                 "WdfIoTargetFormatRequestForInternalIoctl" => self.io.faults.format = failure,
@@ -296,20 +362,7 @@ impl Device {
                 let read = number(args.split(',').next().expect("label"), 'l');
                 assert_eq!(arg(args, "pkt"), "pkt1");
                 let information: usize = arg(args, "len").parse().expect("len");
-                let (memory, ticket) = self.io.complete_lower(read);
-                self.completion = Some(lower_read_completed(
-                    &mut self.io,
-                    &self.rt,
-                    self.trackpad,
-                    CompletedRead {
-                        read,
-                        memory,
-                        ticket,
-                        status: 0,
-                        information,
-                        packet: &pkt1(),
-                    },
-                ));
+                self.completion = Some(self.lower_read_completed(read, 0, information, &pkt1()));
                 "-".to_owned()
             }
             "D0Exit" => {

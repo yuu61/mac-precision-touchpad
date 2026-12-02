@@ -1,9 +1,18 @@
 //! Replays `input_f{1,2,3a,3b}.txt`: lower `IOCTL_HID_READ_REPORT` completion -> PTP input report.
 //!
-//! Each record runs [`DeviceRuntime::complete_lower_read`] on a Configured device whose `LastReportTime`
-//! is `lrt_in`, with the lookaside buffer = `in` + zeros to 1024 bytes, `Information` = `len` and the
-//! QPC out-parameter = `qpcf`. The upstream copy (`WdfRequestRetrieveOutputMemory` +
-//! `WdfMemoryCopyFromBuffer`) is the KMDF model from the fixture README.
+//! Each record runs the driver's own callbacks on the model ([`Device`]), as the README's harness ran
+//! C's: `PrepareHardware` with the record's PID, `D0Entry`, a successful `SelfManagedIoInit`, then an
+//! upstream `READ_REPORT` with an `outlen`-byte prefilled buffer, which issues lower read `l1`. `l1`
+//! completes with the lookaside buffer = `in` + zeros to 1024 bytes and `Information` = `len`, and
+//! the completion routine ([`amtptp_core::spi::io::lower_read_completed`]) runs. The status,
+//! `Information` and bytes of the upstream read are the model's; the upstream copy
+//! (`WdfRequestRetrieveOutputMemory` + `WdfMemoryCopyFromBuffer`) follows the KMDF rules of the
+//! fixture README there. Where the record has C's `ops`, the calls are compared with them.
+//!
+//! C ignored the lower status (`lowst`); the port fails a read whose lower status fails (SPI-X14) and
+//! leaves the upstream read parked. So C's result is the oracle of a read that succeeded: a record
+//! whose `lowst` fails runs with `STATUS_SUCCESS`, and then again with its `lowst`, where the read
+//! must fail with that status, complete nothing and sample no clock.
 //!
 //! Decisions checked here:
 //! - SPI-B5 (P2): the report is zero-initialized, so every bit flagged in `undef` must be 0.
@@ -19,17 +28,19 @@
 //!   compared with that byte reduced to bit 0.
 
 use super::common;
+use crate::fixture_power::{c_calls, port_calls};
+use crate::model::Device;
+use crate::model::framework::LowerState;
 
-use amtptp_core::domain::ContactTracker;
 use amtptp_core::hid::input::SPI_PTP_REPORT_SCAN_TIME_OFFSET;
-use amtptp_core::hid::status::{STATUS_BUFFER_TOO_SMALL, STATUS_DEVICE_DATA_ERROR, STATUS_SUCCESS};
-use amtptp_core::io::read_tracker::ReadTracker;
+use amtptp_core::hid::status::{NtStatus, STATUS_DEVICE_DATA_ERROR, STATUS_SUCCESS, nt_success};
+use amtptp_core::io::pipeline::DeliveryStep;
 use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, Family, SpiTrackpadInfo, family_for_product, lookup_trackpad,
 };
 use amtptp_core::spi::input::{MAX_FILLED_CONTACTS, packet_len_for};
-use amtptp_core::spi::runtime::DeviceRuntime;
-use amtptp_core::spi::session::{DeviceStatus, ModeSwitched, SpiSession};
+use amtptp_core::spi::io::ReadCompletion;
+use amtptp_core::spi::session::DeviceStatus;
 use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
 use common::{Tally, load, prefill, wdf_failures};
 
@@ -184,6 +195,64 @@ struct Expect {
     oversize: usize,
     fw_retrieve: usize,
     fw_copy: usize,
+    /// Records whose lower status fails, run a second time with it.
+    failed_lower: usize,
+    /// Records whose framework calls are compared with C's `ops`.
+    compared_calls: usize,
+}
+
+/// A configured device of `pid` with upstream read `u1` (`outlen` bytes, prefilled) parked and lower
+/// read `l1` in flight: the README's preconditions, reached through the driver's callbacks.
+fn reading(pid: u16, outlen: usize) -> Device {
+    let mut dev = Device::prepared(pid);
+    let _ret = dev.step("D0Entry(prev=D3)", &[]);
+    let _ret = dev.step("SelfManagedIoInit(lower_setfeature=00000000)", &[]);
+    let _ret = dev.step(&format!("READ_REPORT(u1,outlen={outlen})"), &[]);
+    assert_eq!(dev.status(), DeviceStatus::D0ActiveAndConfigured);
+    assert_eq!((dev.hidq().as_str(), dev.inflight().as_str()), ("u1", "l1"));
+    dev
+}
+
+/// The lower read and its memory were deleted.
+fn released(dev: &Device) -> bool {
+    dev.io.fw.lowers[&1].state == LowerState::Deleted && dev.io.memories[&1]
+}
+
+/// What the model's upstream read `u1` ended with: status, `Information`, the output buffer, and
+/// whether `WdfRequestSetInformation` was called.
+fn upstream(dev: &Device) -> (NtStatus, u64, Vec<u8>, u32) {
+    let upper = &dev.io.fw.uppers[&1];
+    let status = upper.completed.expect("u1 completed");
+    let infoset = dev
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("WdfRequestSetInformation(u1,"))
+        .count();
+    (
+        status,
+        upper.information as u64,
+        upper.output.clone(),
+        infoset as u32,
+    )
+}
+
+/// The second run of a record whose lower status fails: the read fails with it, and the upstream
+/// read stays parked (SPI-X14; C ignored the status).
+fn replay_failed_lower(
+    pid: u16,
+    outlen: usize,
+    lowst: NtStatus,
+    len: usize,
+    buffer: &[u8],
+    ctx: &str,
+) {
+    let mut dev = reading(pid, outlen);
+    let completion = dev.complete_read(1, lowst, len, buffer);
+    assert_eq!(completion, ReadCompletion::LowerFailed(lowst), "{ctx}");
+    assert_eq!(dev.hidq(), "u1", "{ctx}: the upstream read stays parked");
+    assert_eq!(dev.io.fw.uppers[&1].completed, None, "{ctx}");
+    assert_eq!(dev.qpc_calls(), 0, "{ctx}: no clock sample");
+    assert!(released(&dev), "{ctx}: l1 and m1 deleted");
 }
 
 fn replay(e: &Expect) -> Tally {
@@ -192,6 +261,8 @@ fn replay(e: &Expect) -> Tally {
     let mut tally = Tally::default();
     let mut b9 = 0_usize;
     let mut exact_c_matches = 0_usize;
+    let mut failed_lower = 0_usize;
+    let mut compared_calls = 0_usize;
     for r in &recs {
         let ctx = format!("{}:{} {}", e.file, r.line, r.case());
         let pid = r.hex16("pid");
@@ -201,53 +272,52 @@ fn replay(e: &Expect) -> Tally {
         assert_eq!(i64::from(info.x_min), r.dec::<i64>("xmin"), "{ctx}: xmin");
         assert_eq!(i64::from(info.y_max), r.dec::<i64>("ymax"), "{ctx}: ymax");
 
-        let lrt_in: i64 = r.dec("lrt_in");
-        let qpcf: i64 = r.dec("qpcf");
-        // Bring the device to Configured with LastReportTime = lrt_in, as D0Entry and
-        // SelfManagedIoInit do.
-        let rt = DeviceRuntime::new();
-        let mut session = SpiSession::new();
-        rt.restart_clock(lrt_in);
-        session.enter_d0();
-        assert_eq!(
-            session.mode_switched(&ReadTracker::<u32>::new(), STATUS_SUCCESS),
-            ModeSwitched::Configured
-        );
-        rt.restart_clock(lrt_in);
-        assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
-        assert_eq!(rt.qpc_frequency(), lrt_in);
-
         let input = r.bytes("in");
         let mut buffer = vec![0_u8; LOWER_READ_BUFFER_LEN];
         buffer[..input.len()].copy_from_slice(&input);
         let len: u64 = r.dec("len");
-        let mut qpc_calls = 0_u32;
-        let mut contacts = ContactTracker::new();
-        let result = rt.complete_lower_read(info, &mut contacts, len, &buffer, || {
-            qpc_calls += 1;
-            qpcf
-        });
+        let information = usize::try_from(len).expect("a 64-bit host");
+        let outlen: usize = r.dec("outlen");
+        let lowst = r.status("lowst");
+        let mut dev = reading(pid, outlen);
+        assert_eq!(dev.config.trackpad_info(), *info, "{ctx}: TrackpadInfo");
+        let lower_status = if nt_success(lowst) {
+            lowst
+        } else {
+            failed_lower += 1;
+            replay_failed_lower(pid, outlen, lowst, information, &buffer, &ctx);
+            STATUS_SUCCESS
+        };
+        let completion = dev.complete_read(1, lower_status, information, &buffer);
+        let ReadCompletion::Delivered(failure) = completion else {
+            panic!("{ctx}: {completion:?}");
+        };
+        assert!(released(&dev), "{ctx}: l1 and m1 deleted");
+        assert_eq!(dev.status(), DeviceStatus::D0ActiveAndConfigured);
+        let (status, info_out, out, infoset) = upstream(&dev);
+        let qpc_calls = dev.qpc_calls() as u32;
         let is_b9 = r.opt("b9") == Some("1");
         b9 += usize::from(is_b9);
 
-        // P3: the valid bytes must hold every declared finger record.
+        // P3: the valid bytes must hold every declared finger record, and no more than the buffer.
         let num_of_fingers = buffer[30];
         let gate_len = len as u32 as i32;
         let valid = usize::try_from(gate_len).map_or(0, |l| l.min(LOWER_READ_BUFFER_LEN));
-        if gate_len >= 46 && valid < packet_len_for(num_of_fingers) {
-            assert_eq!(result, Err(STATUS_DEVICE_DATA_ERROR), "{ctx}: short frame");
-            assert_eq!(qpc_calls, 0, "{ctx}: no clock sample for a rejected frame");
-            tally.add(SHORT_FRAME);
-            continue;
-        }
-        if len > LOWER_READ_BUFFER_LEN as u64 && gate_len >= 46 {
+        let short = gate_len >= 46 && valid < packet_len_for(num_of_fingers);
+        if short || (len > LOWER_READ_BUFFER_LEN as u64 && gate_len >= 46) {
             assert_eq!(
-                result,
-                Err(STATUS_DEVICE_DATA_ERROR),
-                "{ctx}: oversize frame (> 1024)"
+                failure,
+                Some((DeliveryStep::Report, STATUS_DEVICE_DATA_ERROR)),
+                "{ctx}: P3 frame"
             );
-            assert_eq!(qpc_calls, 0, "{ctx}: no clock sample for an oversize frame");
-            tally.add(OVERSIZE);
+            assert_eq!(
+                (status, info_out, infoset),
+                (STATUS_DEVICE_DATA_ERROR, 0, 0),
+                "{ctx}"
+            );
+            assert_eq!(out, prefill(outlen), "{ctx}: nothing written");
+            assert_eq!(qpc_calls, 0, "{ctx}: no clock sample for a rejected frame");
+            tally.add(if short { SHORT_FRAME } else { OVERSIZE });
             continue;
         }
         assert!(
@@ -255,53 +325,64 @@ fn replay(e: &Expect) -> Tally {
             "{ctx}: a b9 record reads past len, so it is a short frame"
         );
 
-        // KMDF model of the upstream copy.
-        let outlen: usize = r.dec("outlen");
-        let mut out = prefill(outlen);
         let wdf = wdf_failures(r);
-        let (status, information, infoset) = match result {
-            Ok(_) if outlen == 0 => {
+        match failure {
+            None => {
+                assert!(wdf.is_empty(), "{ctx}");
+                tally.add(DELIVERED);
+            }
+            Some((DeliveryStep::Report, _)) => {
+                assert!(wdf.is_empty(), "{ctx}");
+                assert!(gate_len < 46, "{ctx}: the length gate");
+                tally.add(LENGTH_GATE);
+            }
+            Some((DeliveryStep::OutputMemory, _)) => {
                 assert_eq!(
                     wdf,
-                    [("WdfRequestRetrieveOutputMemory".into(), "c0000023".into())]
+                    [("WdfRequestRetrieveOutputMemory".into(), "c0000023".into())],
+                    "{ctx}"
                 );
+                assert_eq!(outlen, 0, "{ctx}");
                 tally.add(FW_RETRIEVE);
-                (STATUS_BUFFER_TOO_SMALL, 0_u64, 0_u32)
             }
-            Ok(_) if outlen < REPORT_LEN => {
-                assert_eq!(wdf, [("WdfMemoryCopyFromBuffer".into(), "c0000023".into())]);
+            Some((DeliveryStep::Copy, _)) => {
+                assert_eq!(
+                    wdf,
+                    [("WdfMemoryCopyFromBuffer".into(), "c0000023".into())],
+                    "{ctx}"
+                );
+                assert!(outlen < REPORT_LEN, "{ctx}");
                 tally.add(FW_COPY);
-                (STATUS_BUFFER_TOO_SMALL, 0, 0)
             }
-            Ok(bytes) => {
-                assert!(wdf.is_empty(), "{ctx}");
-                out[..REPORT_LEN].copy_from_slice(&bytes);
-                tally.add(DELIVERED);
-                (STATUS_SUCCESS, REPORT_LEN as u64, 1)
-            }
-            Err(s) => {
-                assert!(wdf.is_empty(), "{ctx}");
-                tally.add(LENGTH_GATE);
-                (s, 0, 0)
-            }
-        };
+        }
         assert_eq!(status, r.status("status"), "{ctx}: status");
-        assert_eq!(information, r.dec::<u64>("info"), "{ctx}: info");
+        assert_eq!(info_out, r.dec::<u64>("info"), "{ctx}: info");
         assert_eq!(infoset, r.dec::<u32>("infoset"), "{ctx}: infoset");
-        assert_eq!(rt.qpc_frequency(), lrt_in, "{ctx}: cached frequency");
         assert_eq!(qpc_calls, r.dec::<u32>("qpc_calls"), "{ctx}: qpc_calls");
-        assert_eq!(session.status(), DeviceStatus::D0ActiveAndConfigured);
         if let Some(ops) = r.opt("ops") {
-            let in_ops = ops
-                .matches("KeQueryPerformanceCounter(pfreq=nonnull)")
-                .count();
-            assert_eq!(in_ops as u32, qpc_calls, "{ctx}: QPC calls in ops");
+            compared_calls += 1;
+            assert_eq!(
+                port_calls(&dev),
+                c_calls(ops, Some(completion)),
+                "{ctx}: calls {:?}",
+                dev.calls
+            );
         }
 
         exact_c_matches += usize::from(verify_output_and_undef(
             r, &ctx, &buffer, info, status, &out,
         ));
     }
+    assert_eq!(
+        failed_lower, e.failed_lower,
+        "{}: records whose lower status fails",
+        e.file
+    );
+    assert_eq!(
+        compared_calls, e.compared_calls,
+        "{}: records whose calls are compared with C's",
+        e.file
+    );
     assert_eq!(
         exact_c_matches, e.exact_c,
         "{}: delivered reports compared byte for byte with C",
@@ -338,6 +419,8 @@ fn input_f1() {
         oversize: 7,
         fw_retrieve: 1,
         fw_copy: 2,
+        failed_lower: 35,
+        compared_calls: 124,
     });
 }
 
@@ -356,6 +439,8 @@ fn input_f2() {
         oversize: 9,
         fw_retrieve: 1,
         fw_copy: 2,
+        failed_lower: 40,
+        compared_calls: 124,
     });
 }
 
@@ -374,6 +459,8 @@ fn input_f3a() {
         oversize: 6,
         fw_retrieve: 1,
         fw_copy: 2,
+        failed_lower: 41,
+        compared_calls: 124,
     });
 }
 
@@ -392,5 +479,7 @@ fn input_f3b() {
         oversize: 9,
         fw_retrieve: 1,
         fw_copy: 2,
+        failed_lower: 31,
+        compared_calls: 124,
     });
 }

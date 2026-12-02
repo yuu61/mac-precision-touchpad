@@ -60,7 +60,7 @@ pub(crate) enum Phase {
 /// What a mode switch of `SelfManagedIoInit` / `SelfManagedIoRestart` leads to
 /// ([`SpiSession::mode_switched`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModeSwitched {
+pub(crate) enum ModeSwitched {
     /// The device is configured: restart the reporting clock and issue the backlog.
     Configured,
     /// The switch failed: start the mode-recovery timer with this due time.
@@ -69,11 +69,11 @@ pub enum ModeSwitched {
 
 /// The epoch a mode-recovery attempt started in ([`SpiSession::begin_recovery`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RecoveryTicket {
+pub(crate) struct RecoveryTicket {
     epoch: u32,
 }
 
-/// What follows a mode-switch attempt of the mode-recovery timer ([`SpiSession::finish_recovery`]).
+/// What follows a mode-switch attempt of the mode-recovery timer ([`crate::spi::io::recovery_timer`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryAction {
     /// The switch succeeded: restart the reporting clock and issue the backlog.
@@ -168,14 +168,14 @@ impl SpiSession {
     }
 
     /// `D0Entry`: the device is unconfigured, with a full recovery budget.
-    pub const fn enter_d0(&mut self) {
+    pub(crate) const fn enter_d0(&mut self) {
         self.phase = Phase::Unconfigured {
             recovery_failures: 0,
         };
     }
 
     /// The mode switch of `SelfManagedIoInit` / `SelfManagedIoRestart` returned `status`.
-    pub const fn mode_switched<R, const N: usize>(
+    pub(crate) const fn mode_switched<R, const N: usize>(
         &mut self,
         reads: &ReadTracker<R, N>,
         status: NtStatus,
@@ -197,7 +197,7 @@ impl SpiSession {
     /// The mode-recovery timer fired: the epoch to check the attempt against, if the timer was
     /// started in the current epoch and the device is still waiting for the mode switch.
     #[must_use]
-    pub fn begin_recovery<R, const N: usize>(
+    pub(crate) fn begin_recovery<R, const N: usize>(
         &mut self,
         reads: &ReadTracker<R, N>,
     ) -> Option<RecoveryTicket> {
@@ -210,7 +210,7 @@ impl SpiSession {
 
     /// The timer's mode switch returned `status`. Applies only while the device has stayed in the
     /// epoch of `ticket` and is still unconfigured.
-    pub const fn finish_recovery<R, const N: usize>(
+    pub(crate) const fn finish_recovery<R, const N: usize>(
         &mut self,
         reads: &ReadTracker<R, N>,
         ticket: RecoveryTicket,
