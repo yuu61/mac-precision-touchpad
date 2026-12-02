@@ -2,6 +2,8 @@
 # Set default behavior to automatically normalize line endings.
 ###############################################################################
 * text=auto eol=lf
+# The script's Authenticode signature covers its CRLF text; with LF it is NotSigned.
+packaging/New-CabinetFile.ps1 text eol=crlf
 
 *.c linguist-language=C
 *.h linguist-language=C
