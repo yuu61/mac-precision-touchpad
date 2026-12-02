@@ -41,16 +41,6 @@ pub struct ModeSwitch {
     pub payload: &'static [u8],
 }
 
-/// `offsetof(HID_XFER_PACKET, reportBuffer)`.
-pub const XFER_REPORT_BUFFER_OFFSET: usize = 0;
-/// `offsetof(HID_XFER_PACKET, reportBufferLen)`.
-pub const XFER_REPORT_BUFFER_LEN_OFFSET: usize = 8;
-/// `offsetof(HID_XFER_PACKET, reportId)`.
-pub const XFER_REPORT_ID_OFFSET: usize = 12;
-/// `HID_XFER_PACKET_SIZE` (Device.h:12): the 32-byte buffer that holds the mode-switch packet followed
-/// by its report bytes. It is both the preallocated WDFMEMORY (input length 32) and `Irp->UserBuffer`.
-pub const HID_XFER_PACKET_SIZE: usize = 32;
-
 use crate::wellspring::input::MT2_FINGER_LEN as FINGER_RECORD_LEN;
 
 /// Whether a report of `length` bytes holds the header and only complete finger records.

@@ -1,8 +1,10 @@
-//! Framework-object configuration the glue must use (from `PtpFilterCreateDevice`, Device.c:10-102,
-//! and `PtpFilterIoQueueInitialize`, Queue.c:10-54), including the P2 deviations.
+//! Values the glue passes when it creates its framework objects (`PtpFilterCreateDevice`,
+//! Device.c:10-102): the recovery timer's due times, the lookaside list's pool tag and the recovery
+//! work item's `AutomaticSerialization` (a P2 deviation).
 //!
-//! These are plain values; the glue turns them into `WDF_*_CONFIG` structures with the wdf-support
-//! INIT helpers.
+//! The rest of the configuration comes from the wdf-support helpers the glue calls: the lookaside
+//! list parented to the device (HF-B15), the one-shot passive-level timer (HF-B16) and the two
+//! queues. The glue notes each deviation from C at the call.
 
 /// `WDF_REL_TIMEOUT_IN_SEC(n)`: a relative due time in 100 ns units (negative).
 #[must_use]
@@ -21,28 +23,11 @@ pub(crate) const TRANSPORT_RETRY_DUE_TIME: i64 = rel_timeout_in_sec(3);
 /// [`crate::bluetooth::REPORT_BUFFER_SIZE`]).
 pub const READ_BUFFER_POOL_TAG: u32 = u32::from_le_bytes(*b"APTL");
 
-/// The lookaside list's parent. C passes `WDF_NO_OBJECT_ATTRIBUTES`, which parents it to the WDFDRIVER
-/// and leaks one list per `AddDevice` (HF-B15). The port parents it to the device (port policy P2).
-pub const READ_BUFFER_LOOKASIDE_PARENT_IS_DEVICE: bool = true;
-
-/// `WDF_TIMER_CONFIG.Period` of the recovery timer: 0 (one-shot). Its attributes use
-/// `ExecutionLevel = WdfExecutionLevelPassive` and `ParentObject = device`.
-pub const RECOVERY_TIMER_PERIOD: u32 = 0;
-/// `WDF_TIMER_CONFIG.AutomaticSerialization` of the recovery timer. C sets TRUE, which can make
-/// `WdfTimerCreate` fail with `STATUS_WDF_INCOMPATIBLE_EXECUTION_LEVEL` (device execution level is
-/// Dispatch); with synchronization scope None it has no effect. The port uses FALSE (HF-B16).
-pub const RECOVERY_TIMER_AUTOMATIC_SERIALIZATION: bool = false;
-/// `WDF_WORKITEM_CONFIG.AutomaticSerialization` of the recovery work item (parent = device): FALSE
-/// for the same reason (HF-B16; C uses the INIT default TRUE).
+/// `WDF_WORKITEM_CONFIG.AutomaticSerialization` of the recovery work item (parent = device). C uses
+/// the INIT default TRUE, which can make the creation fail with
+/// `STATUS_WDF_INCOMPATIBLE_EXECUTION_LEVEL` (the device's execution level is Dispatch); with
+/// synchronization scope None it has no effect. The port uses FALSE (HF-B16).
 pub const RECOVERY_WORK_ITEM_AUTOMATIC_SERIALIZATION: bool = false;
-
-/// Default queue: `WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(WdfIoQueueDispatchParallel)` with
-/// `PowerManaged = WdfUseDefault` (not power-managed on a filter), `EvtIoInternalDeviceControl` and a
-/// no-op `EvtIoStop`. Its `QUEUE_CONTEXT.DeviceIoTarget` field is dropped (always NULL, HF-B19).
-pub const DEFAULT_QUEUE_PARALLEL: bool = true;
-/// `HidReadQueue`: `WDF_IO_QUEUE_CONFIG_INIT(WdfIoQueueDispatchManual)`, `PowerManaged = WdfFalse`,
-/// no callbacks, default attributes (parent = device).
-pub const READ_QUEUE_POWER_MANAGED: bool = false;
 
 #[cfg(test)]
 mod tests {
