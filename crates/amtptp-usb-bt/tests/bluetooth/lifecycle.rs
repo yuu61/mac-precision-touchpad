@@ -151,7 +151,7 @@ fn replay_add_device(record: &Rec, tally: &mut Tally) {
         }
     }
     if record.get("st_out") != "nodevice" {
-        // P3 / Step 2 (B-4): input mode and both selective-reporting switches start on.
+        // P3 / Step 2 (HF-B20): input mode and both selective-reporting switches start on.
         let mut expected = parse_state(record.get("st_out"));
         assert!(
             !expected.ptp_input_on && !expected.ptp_report_touch && !expected.ptp_report_button
@@ -288,7 +288,7 @@ fn replay_lifecycle() {
                     other => panic!("unknown case {other}"),
                 }
                 // The port issues a lower read only for a parked upper read that none in flight
-                // serves (audit R8-6); C's function issued one unconditionally.
+                // serves (HF-X2); C's function issued one unconditionally.
                 let q = upper(&mut m, 50, 0xEE);
                 m.fw.parked.push_back(q);
                 let _issued = issue_lower_read(&mut m, &state);

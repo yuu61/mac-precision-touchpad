@@ -1,5 +1,5 @@
 //! Who sends the mode switch, and what happens when the device or its source changes while one is
-//! with the lower driver (audit R7).
+//! with the lower driver (HF-X1).
 
 use std::rc::Rc;
 

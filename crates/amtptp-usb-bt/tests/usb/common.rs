@@ -134,7 +134,7 @@ pub fn to_legacy_c_u32(bytes: &[u8], is_t2_13: bool) -> Vec<u8> {
     let mut patched = bytes.to_vec();
     let step = FINGER_COLLECTION_U32_ID_LEN + FINGER_SEPARATOR_LEN;
     if is_t2_13 {
-        // Step 2 (A-2.4): 13-inch T2 (0x027a/0x027b) uses 12992x7855 (1352x836); C used 20000x12000.
+        // Step 2 (KM-B21): 13-inch T2 (0x027a/0x027b) uses 12992x7855 (1352x836); C used 20000x12000.
         for finger in 0..5 {
             let base = TOUCHPAD_TLC_HEADER_LEN + finger * step + FINGER_HEAD_U32_ID_LEN;
             assert_eq!(&patched[base + 3..base + 5], &12992_u16.to_le_bytes());

@@ -118,7 +118,7 @@ pub fn source_opened<Io: FilterIo>(io: &mut Io, state: &DeviceState) {
 
 /// The data source opened again after a cancelled removal, in the removal callback of the source's
 /// target: records it and leaves the mode switch to the recovery work item, because the callback
-/// must not wait for a request to the target (audit R7).
+/// must not wait for a request to the target (HF-X1).
 pub fn source_reopened<Io: FilterIo>(io: &mut Io, state: &DeviceState) {
     state.power().open_source();
     state.power().request_configuration();

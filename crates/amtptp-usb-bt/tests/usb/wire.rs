@@ -301,7 +301,7 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
         );
     }
     if bucket == P3_D0_EXIT_BEST_EFFORT {
-        // Audit R4: C kept `IsWellspringModeOn` after the failed OFF transfer; the port records the
+        // KM-X10: C kept `IsWellspringModeOn` after the failed OFF transfer; the port records the
         // mode as unknown, which the context shows as off.
         expected = expected.replace(",wsm:1,", ",wsm:0,");
     }

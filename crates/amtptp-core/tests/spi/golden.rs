@@ -176,7 +176,7 @@ fn contact_flags_and_coordinate_clamping() {
         "ID 1: minor 2500 -> palm (!conf) + tip"
     );
     assert_eq!(flag(2), 0x03 | (2 << 2), "ID 2: confident + tip");
-    // ClickOccurred 0xFF: D-2 keeps bit 0 only.
+    // ClickOccurred 0xFF: SPI-X16 keeps bit 0 only.
     assert_eq!((r[28], r[29]), (3, 0x01));
     assert_eq!(u16::from_le_bytes([r[2], r[3]]), 7456);
     assert_eq!(u16::from_le_bytes([r[4], r[5]]), 9283);

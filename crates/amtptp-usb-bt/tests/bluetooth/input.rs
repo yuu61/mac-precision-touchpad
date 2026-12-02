@@ -163,7 +163,7 @@ fn run_read(r: &Rec, snap: &DeviceSnapshot, information: usize, buffer: &[u8]) -
         m.fw.parked.push_back(request);
         request
     });
-    // A lower read is issued only for a parked upper read (audit R8-6). Without one, the read is
+    // A lower read is issued only for a parked upper read (HF-X2). Without one, the read is
     // issued for an upper read that HIDCLASS then cancels while it is parked.
     let cancelled = request.is_none().then(|| {
         let request = upper(&mut m, 50, 0xEE);

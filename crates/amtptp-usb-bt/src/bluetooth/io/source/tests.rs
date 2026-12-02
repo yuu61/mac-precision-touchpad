@@ -85,7 +85,7 @@ impl SourceOpener for Fake {
     }
 }
 
-/// Audit R6: two trackpads' collections arrive before the work item runs. The single slot kept only
+/// HF-X3: two trackpads' collections arrive before the work item runs. The single slot kept only
 /// the last one; if it was the other trackpad's, the source was never found.
 #[test]
 fn the_link_of_another_trackpad_does_not_hide_ours() {
@@ -109,7 +109,7 @@ fn the_link_of_another_trackpad_does_not_hide_ours() {
     assert_eq!(fake.timers, []);
 }
 
-/// Audit R6: a link that arrives while another is being opened is not lost when that one fails.
+/// HF-X3: a link that arrives while another is being opened is not lost when that one fails.
 #[test]
 fn a_link_that_arrives_during_a_failed_open_is_tried_next() {
     let mut fake = Fake::new(vec![("ours", OpenOutcome::Opened)]);
@@ -122,7 +122,7 @@ fn a_link_that_arrives_during_a_failed_open_is_tried_next() {
     assert!(!fake.links.retry_due());
 }
 
-/// Audit R6: a link that fails to open is retried after 1 s, five times, and the count restarts once
+/// HF-X3: a link that fails to open is retried after 1 s, five times, and the count restarts once
 /// it opens.
 #[test]
 fn a_link_that_fails_to_open_is_retried() {
@@ -144,7 +144,7 @@ fn a_link_that_fails_to_open_is_retried() {
     assert!(fake.open);
 }
 
-/// Audit R6: the reopening after a cancelled removal fails; the open source's link is opened by name
+/// HF-X3: the reopening after a cancelled removal fails; the open source's link is opened by name
 /// after 1 s.
 #[test]
 fn a_failed_reopening_is_retried_with_the_open_link() {

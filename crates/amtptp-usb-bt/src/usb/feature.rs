@@ -64,7 +64,7 @@ pub fn get_feature<'a, F: FnOnce() -> Option<GetFeaturePacket<'a>>>(
 ///   - 3 (`PTP_COLLECTION_WINDOWS`) → unless the trackpad sends raw frames already, call
 ///     [`set_wellspring_mode`] to enable them and return its failure status; otherwise (or on
 ///     success) `STATUS_SUCCESS`;
-///   - out of D0, 0 and 3 only record the request and succeed, with no transfer (audit R4, not in
+///   - out of D0, 0 and 3 only record the request and succeed, with no transfer (KM-X10, not in
 ///     C): the trackpad is not powered, and `D0Entry` switches it to raw frames;
 ///   - any other value → `STATUS_SUCCESS` with no action.
 /// - 0x06 (selective reporting) → `STATUS_SUCCESS`; `PtpReportTouch` = Surface Switch (bit 0) and

@@ -101,7 +101,7 @@ pub fn read_report<Io: SpiIo>(io: &mut Io, upper: Io::Upper) -> ReadReport {
 
 /// Issues one lower read, for a parked upper read that no read in flight serves, while the device is
 /// configured ([`admit_owed`]): the dispatch path and the backlog both issue reads, and only the
-/// decision under the lock keeps them from issuing two for one upper read (audit R8-6). A framework
+/// decision under the lock keeps them from issuing two for one upper read (SPI-X15). A framework
 /// failure counts against the read-retry budget ([`note_read_failure`]); the upper read stays parked
 /// either way.
 pub(crate) fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ReadRefused> {

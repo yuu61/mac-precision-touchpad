@@ -1,5 +1,5 @@
 //! Where the device is in its power cycle and in the data source's open/close cycle, and who is
-//! sending the mode switch: one atomic word (audit R7, not in C).
+//! sending the mode switch: one atomic word (HF-X1, not in C).
 //!
 //! The word holds whether the device is in D0, whether its data source is open, whether it is
 //! configured (the mode switch succeeded), the mode-switch claim and the two requests for a switch,

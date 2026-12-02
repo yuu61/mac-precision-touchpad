@@ -1,5 +1,5 @@
 //! Finding and opening the data source: which vendor-collection link the driver tries next, and when
-//! it tries again (audit R6, not in C).
+//! it tries again (HF-X3, not in C).
 //!
 //! The driver learns the links of HID collections from device-interface arrival notifications and
 //! opens them from a work item ([`open_source`]). The notifications can come faster than the work

@@ -61,7 +61,7 @@ fn to_legacy_c_spi(bytes: &[u8], family: Option<Family>) -> Vec<u8> {
     let mut patched = bytes.to_vec();
     undo_spi_contact_id_fix(&mut patched);
     if family == Some(Family::F1) {
-        // Step 2 (A-2.4): Series 1 Y logical maximum is 6217 (0x1849); C copied Series 3's 7855 (0x1eaf).
+        // Step 2 (SPI-B18): Series 1 Y logical maximum is 6217 (0x1849); C copied Series 3's 7855 (0x1eaf).
         let step = FINGER_COLLECTION_SPI_LEN + FINGER_SEPARATOR_LEN;
         for finger in 0..5 {
             let y_max_off = TOUCHPAD_TLC_HEADER_LEN + finger * step + FINGER_HEAD_SPI_LEN + 24;

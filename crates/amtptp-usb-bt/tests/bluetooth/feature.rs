@@ -20,7 +20,7 @@ const TOTAL: usize = 1588;
 const P3_SWAPPED: &str = "P3: SET 0x06 Surface = bit 0, Button = bit 1 (C swapped)";
 const P3_NO_BYTE: &str = "P3: SET 0x06 without byte 1 changes nothing (oob)";
 const SHORT_04: &str =
-    "D-2: SET 0x04 without byte 1 fails with STATUS_INVALID_BUFFER_SIZE (oob, HF-B23)";
+    "HF-B23: SET 0x04 without byte 1 fails with STATUS_INVALID_BUFFER_SIZE (oob)";
 /// Successful SET 0x06 records that carry byte 1.
 const SWAPPED_06: usize = 516;
 
@@ -76,7 +76,7 @@ fn replay_feature_reports() {
         // The only framework call is the completion; Information is never set (HF-B21).
         let (s, info) = completed(&m, req).expect("completed");
         assert_eq!(m.fw.calls.len(), 1, "{}", r.case());
-        // D-2: a SET 0x04 without byte 1 fails, where C read past the report.
+        // HF-B23: a SET 0x04 without byte 1 fails, where C read past the report.
         let short_04 = oob && r.get("op") == "set" && r.num("rid") == 0x04;
         if short_04 {
             assert_eq!(r.get("status"), "0x00000000", "{}: C record", r.case());
@@ -128,7 +128,7 @@ fn replay_feature_reports() {
             tally.add(P3_NO_BYTE);
         } else if short_04 {
             // HF-B23: C read reportBuffer[1] past reportBufferLen (it held 03 here) and turned PTP
-            // input on. D-2: the request fails with STATUS_INVALID_BUFFER_SIZE and changes nothing.
+            // input on. HF-B23: the request fails with STATUS_INVALID_BUFFER_SIZE and changes nothing.
             assert_eq!(buf_in.get(1), Some(&0x03), "{}", r.case());
             assert!(c_inp, "C read 03");
             assert_eq!(out.ptp_input_on, snap.ptp_input_on, "{}", r.case());

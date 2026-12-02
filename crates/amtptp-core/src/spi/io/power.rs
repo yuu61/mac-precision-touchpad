@@ -173,7 +173,7 @@ pub enum RecoveryTimer {
 /// The mode-recovery timer, a passive-level callback some time after a failed mode switch.
 ///
 /// It only works on a device that is in D0 and still unconfigured, and only for a start of the
-/// current power cycle (an earlier one is stale, audit R5). It sends the mode switch again.
+/// current power cycle (an earlier one is stale, SPI-X13). It sends the mode switch again.
 /// Success configures the device and issues the backlog, unless the device was suspended while the
 /// switch ran. Failure starts the timer again, until the budget is spent and the device is failed.
 pub fn recovery_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> RecoveryTimer {
@@ -215,7 +215,7 @@ pub fn recovery_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> Recove
 /// issues the lower reads that parked upper reads are missing, and returns how many were sent
 /// ([`issue_backlog_reads`]). A timer started before the last suspend, or one that finds the device
 /// unconfigured (or failed), issues nothing (`None`): the configuration of the new power cycle
-/// issues its own backlog (audit R5).
+/// issues its own backlog (SPI-X13).
 pub fn read_retry_timer<Io: SpiIo>(io: &mut Io) -> Option<usize> {
     let due = io.with_pipeline(|_, pipeline| pipeline.session.read_retry_due(&pipeline.reads));
     due.then(|| issue_backlog_reads(io))

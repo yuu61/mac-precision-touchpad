@@ -1,4 +1,4 @@
-//! Timer callbacks that run after a suspend and a resume (audit R5).
+//! Timer callbacks that run after a suspend and a resume (SPI-X13).
 //!
 //! The driver stops both timers without waiting. A callback that was already queued or running, or
 //! a timer that was started outside the lock just after the suspend stopped it, still runs, and it

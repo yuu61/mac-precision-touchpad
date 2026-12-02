@@ -118,7 +118,7 @@ pub(crate) fn read_report<Io: FilterIo>(
 /// serves, while the device is configured ([`admit_owed`]; `NotConfigured` when it stopped, or its
 /// data source closed, since the read was created). C issued it unconditionally; the dispatch path
 /// and the backlog both issue reads, and only the decision under the lock keeps them from issuing
-/// two for one upper read (audit R8-6).
+/// two for one upper read (HF-X2).
 ///
 /// The power word and the source's target are read once. The source can close in between (a
 /// query-remove of `Col03`); the target then stays valid but closed, and the format or the send

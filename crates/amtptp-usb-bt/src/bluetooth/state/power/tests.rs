@@ -51,7 +51,7 @@ fn a_switch_is_claimed_only_in_d0_with_the_source_open() {
     );
 }
 
-/// Audit R7: the source closing while the switch runs starts a new epoch, so the switch cannot mark
+/// HF-X1: the source closing while the switch runs starts a new epoch, so the switch cannot mark
 /// the device configured afterwards (before, only `D0Exit` advanced the epoch).
 #[test]
 fn a_source_closing_during_the_switch_keeps_the_device_unconfigured() {

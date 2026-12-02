@@ -1,4 +1,4 @@
-//! Lower reads issued for parked upper reads by more than one path (audit R8-6).
+//! Lower reads issued for parked upper reads by more than one path (SPI-X15).
 
 use crate::model::{Device, Spi};
 use amtptp_core::spi::io::issue_backlog_reads;
@@ -10,7 +10,7 @@ fn backlog_during_the_issue(io: &mut Spi) {
     let _issued = issue_backlog_reads(io);
 }
 
-/// Audit R8-6: the dispatch path and the backlog both see the new upper read without a lower read.
+/// SPI-X15: the dispatch path and the backlog both see the new upper read without a lower read.
 /// The decision under the lock lets only one of them issue it (before, both were sent, and the
 /// extra read later dropped a report).
 #[test]

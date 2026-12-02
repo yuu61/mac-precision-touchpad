@@ -14,7 +14,7 @@ the port was done and what changed.
 | [bthfilter.md](bthfilter.md) | AmtPtpBthFilter (KMDF, new: lower filter below HidBth that declares and pads the Magic Trackpad 2 reports, replacing the HIDCLASS detour) |
 | [packaging.md](packaging.md) | Building, packaging and signing; framework versions and OS floor; the one INF |
 | [packaging-history.md](packaging-history.md) | INF and packaging changes during the port (standalone HidFilter INF, UMDF driver, MSBuild pipeline) |
-| [specs/](specs/) | Porting analyses of the C drivers (`usbum.md`, `usbkm.md`, `spikm.md`, `hidfilter.md`) and of the code shared between them (`crosscut.md`). Bug IDs such as `UM-B7` or `HF-B15` refer to the `Bn` items in these analyses. File:line references point into the C tree at commit 2edb0f2. |
+| [specs/](specs/) | Porting analyses of the C drivers (`usbum.md`, `usbkm.md`, `spikm.md`, `hidfilter.md`) and of the code shared between them (`crosscut.md`). Bug IDs such as `UM-B7` or `HF-B15` refer to the `Bn` items in these analyses. IDs such as `KM-X8` or `HF-X2` name changes that are not in C, in the record of that driver. File:line references point into the C tree at commit 2edb0f2. |
 
 ## Behavior policy
 
@@ -44,7 +44,8 @@ Later pull requests fixed several P1 and P3 items on purpose: ScanTime and the f
 with liftoff reports, confidence, coordinate clamps and the HID descriptors (PR #13 and #14), and
 `STATUS_DATA_ERROR` for more than five fingers on USB (PR #16). PR #16 also removed the device
 interfaces, which nothing opened. The per-driver tables mark each such item `FIXED` or `REMOVED`;
-the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged.
+the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged. The records and the
+tests call the fixes of PR #13 and #14 "Step 2".
 
 ## How the port was verified
 
@@ -65,9 +66,9 @@ the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged.
   descriptor is checked only against the WS8 row's. No Wellspring or T2 MacBook has run the port.
 - The WDF glue under `drivers/` is not covered by those fixtures. It was reviewed against the C
   sources function by function, with every request path (completed or forwarded exactly once)
-  and every callback (IRQL, code section) accounted for. Since audit S1 the glue makes one framework
-  call per trait method, and the host crates order those calls (read pipeline, power and PnP
-  callbacks, mode switches); a recording model of the framework
+  and every callback (IRQL, code section) accounted for. Since PR #21 and #22 the glue makes one
+  framework call per trait method, and the host crates order those calls (read pipeline, power and
+  PnP callbacks, mode switches); a recording model of the framework
   (`crates/amtptp-core/tests/support/framework.rs`) checks that order against the C records and
   panics on calls a driver must not make.
 - The kernel-mode parsers of data the trackpad sends (the SDP attribute list, the interrupt-payload
