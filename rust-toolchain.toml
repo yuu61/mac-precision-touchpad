@@ -1,0 +1,7 @@
+# The toolchain of `cargo xtask check` and CI. The lint groups in `.cargo/config.toml` are denied
+# whole, so the lints that run depend on the Clippy version: change it here, in one place.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]

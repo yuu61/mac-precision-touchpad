@@ -12,9 +12,9 @@ use amtptp_core::hid::status::{
 };
 use amtptp_core::io::delivery::EnqueueOutcome;
 use amtptp_core::io::pipeline::{
-    Delivered, DeliveryStep, IssueFailure, Issued, LowerReads as _, cancel_in_flight_reads,
-    deliver_to_parked_read, drain_completions, drain_parked_reads, issue_lower_read,
-    park_upper_read, unserved_parked_reads,
+    Delivered, DeliveryStep, IssueFailure, Issued, LowerReads as _, ReadRefused, admit_owed,
+    cancel_in_flight_reads, deliver_to_parked_read, drain_completions, drain_parked_reads,
+    issue_lower_read, park_upper_read, unserved_parked_reads,
 };
 use amtptp_core::io::read_tracker::{LowerReadOrigin, ReadTicket, ReadTracker};
 use framework::{Framework, Memory, Model, Read};
@@ -239,6 +239,53 @@ fn unserved_reads_are_the_parked_ones_without_a_read_in_flight() {
     assert_eq!(unserved_parked_reads(&mut io), 3);
     assert_eq!(issue(&mut io), Issued::Sent);
     assert_eq!(unserved_parked_reads(&mut io), 2);
+}
+
+/// [`issue_lower_read`] with the shared admission, for a device that reads (`configured`) or not.
+fn issue_owed(io: &mut Io, configured: bool) -> Issued<ReadRefused> {
+    issue_lower_read(io, (), |locked, reads, (), read| {
+        admit_owed(locked, reads, configured, read)
+    })
+}
+
+/// A lower read is admitted for a configured device, for a parked upper read that no read in flight
+/// serves, into a free slot; the refusal names the first of those that fails.
+#[test]
+fn a_read_is_admitted_for_an_owed_parked_read_of_a_configured_device() {
+    let mut io = Io::new(());
+    assert_eq!(
+        issue_owed(&mut io, true),
+        Issued::Refused(ReadRefused::NotOwed)
+    );
+    let _upper = parked(&mut io);
+    assert_eq!(
+        issue_owed(&mut io, false),
+        Issued::Refused(ReadRefused::NotConfigured)
+    );
+    assert_eq!(issue_owed(&mut io, true), Issued::Sent);
+    assert_eq!(
+        issue_owed(&mut io, true),
+        Issued::Refused(ReadRefused::NotOwed),
+        "the read in flight serves the parked read"
+    );
+
+    // More parked reads than the tracker has slots.
+    for _ in 0..40 {
+        let _upper = parked(&mut io);
+    }
+    let refused = loop {
+        match issue_owed(&mut io, true) {
+            Issued::Sent => {}
+            other @ (Issued::Refused(_) | Issued::Failed(_)) => break other,
+        }
+    };
+    assert_eq!(refused, Issued::Refused(ReadRefused::TooManyInFlight));
+    assert!(unserved_parked_reads(&mut io) > 0);
+    assert_eq!(
+        issue_owed(&mut io, false),
+        Issued::Refused(ReadRefused::NotConfigured),
+        "checked first"
+    );
 }
 
 #[test]

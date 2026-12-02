@@ -1,6 +1,8 @@
 //! Descriptor and layout verification tests:
 //! - verifies that every generated report descriptor matches the legacy C fixtures byte for byte once
-//!   the four intentional HID conformance fixes are accounted for;
+//!   the four intentional HID conformance fixes are accounted for; the `UsbUm` ones are the shipped
+//!   descriptors of the USB driver's `CONFIG_TABLE` rows that took them over;
+//! - pins which C oracle, if any, checks each `CONFIG_TABLE` row;
 //! - verifies that walking the HID item stream produces zero global-state unit/physical-maximum leaks
 //!   across finger collections, Scan Time, Contact Count, Button, and Feature TLCs;
 //! - verifies `HID_DESCRIPTOR`, `HQA_BLOB`, and C struct sizes.
@@ -34,8 +36,10 @@ use amtptp_usb_bt::ptp::descriptor::{
     report_descriptor_u32_id,
 };
 use amtptp_usb_bt::ptp::report::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
+use amtptp_usb_bt::usb::config::{CONFIG_TABLE, UsbModel, config_for_pid};
+use amtptp_usb_bt::wellspring::config::MAGIC_TRACKPAD_2_PID;
 
-// ---- per-family axis values (crosscut spec A4; they belong to the core crates) ----
+// ---- per-family axis values (crosscut spec A4) for the km, flt and spi comparisons ----
 
 const fn axes(
     x_logical_max: u16,
@@ -51,11 +55,6 @@ const fn axes(
     }
 }
 
-const WELLSPRING3: Axes = axes(9626, 1050, 760, 6775);
-const WELLSPRING5: Axes = axes(9465, 1050, 810, 6735);
-const WELLSPRING6: Axes = axes(9760, 1067, 762, 6750);
-const WELLSPRING7A: Axes = axes(10030, 1064, 773, 6880);
-const WELLSPRING8: Axes = axes(9760, 1045, 750, 6750);
 const MAGIC_TRACKPAD2: Axes = axes(7612, 1600, 1149, 5065);
 const WELLSPRING_T2: Axes = axes(20000, 1300, 850, 12000);
 const SPI_SERIES1: Axes = axes(10666, 1118, 711, 7855);
@@ -64,11 +63,37 @@ const SPI_SERIES3_13: Axes = axes(12992, 1352, 836, 7855);
 const SPI_SERIES3_15: Axes = axes(15432, 1584, 992, 9446);
 
 // Built in const/static context, exactly as a core crate would.
-const UM_MT2: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] = report_descriptor_u32_id(MAGIC_TRACKPAD2);
 static KM_T2: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] = report_descriptor_u32_id(WELLSPRING_T2);
 static FLT_MT2: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] = report_descriptor_u32_id(MAGIC_TRACKPAD2);
 const SPI_S1: [u8; REPORT_DESCRIPTOR_SPI_LEN] =
     report_descriptor_spi(TlcUsage::TouchPad, SPI_SERIES1);
+
+/// The `UsbUm` descriptors, each with a product ID that C served it to (usbum.md 8.3): the USB
+/// driver's row for that ID ships it. `AmtPtp7a` is named by WS7A's 0x0259, an alias of the 0x0252
+/// row: C gave 0x0252 (WS5A) `AmtPtp5`, whose range is smaller than its input (usbum B18), and the
+/// row has the WS7A geometry instead.
+const UM_ROWS: [(u16, &str); 6] = [
+    (0x0236, "AmtPtp3ReportDescriptor"),
+    (0x0245, "AmtPtp5ReportDescriptor"),
+    (0x024c, "AmtPtp6ReportDescriptor"),
+    (0x0259, "AmtPtp7aReportDescriptor"),
+    (0x0290, "AmtPtp8ReportDescriptor"),
+    (MAGIC_TRACKPAD_2_PID, "AmtPtpMt2ReportDescriptor"),
+];
+
+/// The rows of C's `UsbKm` table: the T2 rows and the fallback (`config_row` in
+/// tests/usb/fixtures/descriptors.txt). The USB replays compare them with C's records (`in_c_table`).
+/// The other rows were not in that table: C's `UsbKm` answered their product IDs with the fallback.
+const USB_KM_ROWS: [u16; 5] = [0xffff, 0x027a, 0x027b, 0x027c, 0x027d];
+
+/// The rows no C descriptor checks: WS9 (0x0272), which C served `AmtPtp8` with a range smaller than
+/// its input (usbum B18). [`ws9_is_the_ws8_descriptor_with_its_own_range`] pins it to the WS8 row.
+const NO_C_ORACLE_ROWS: [u16; 1] = [0x0272];
+
+/// The descriptor the USB driver ships for `pid`.
+fn shipped(pid: u16) -> &'static [u8; REPORT_DESCRIPTOR_U32_ID_LEN] {
+    &config_for_pid(pid).descriptor
+}
 
 /// One parsed fixture file: named byte entries plus the `sizeof` key/value pairs.
 struct Fixture {
@@ -146,39 +171,33 @@ fn hqa() -> Fixture {
 /// The 16 descriptors: (fixture file, entry name, Rust builder output downgraded only at the four
 /// intentional HID conformance fixes so every other byte is verified against the C fixture).
 fn all_sixteen_as_legacy_c() -> Vec<(&'static str, &'static str, Vec<u8>)> {
-    let u32_umapp = |a| to_legacy_um(&report_descriptor_u32_id(a));
     let spi_pad = |a| to_legacy_c_spi(&report_descriptor_spi(TlcUsage::TouchPad, a));
     let spi_ts = |a| to_legacy_c_spi(&report_descriptor_spi(TlcUsage::TouchScreen, a));
-    vec![
-        ("um", "AmtPtp3ReportDescriptor", u32_umapp(WELLSPRING3)),
-        ("um", "AmtPtp5ReportDescriptor", u32_umapp(WELLSPRING5)),
-        ("um", "AmtPtp6ReportDescriptor", u32_umapp(WELLSPRING6)),
-        ("um", "AmtPtp7aReportDescriptor", u32_umapp(WELLSPRING7A)),
-        ("um", "AmtPtp8ReportDescriptor", u32_umapp(WELLSPRING8)),
-        (
-            "um",
-            "AmtPtpMt2ReportDescriptor",
-            u32_umapp(MAGIC_TRACKPAD2),
-        ),
-        (
-            "km",
-            "AmtPtpT2ReportDescriptor",
-            to_legacy_c_u32(&report_descriptor_u32_id(WELLSPRING_T2)),
-        ),
-        ("spi", "S1", spi_pad(SPI_SERIES1)),
-        ("spi", "S1T", spi_ts(SPI_SERIES1)),
-        ("spi", "S2", spi_pad(SPI_SERIES2)),
-        ("spi", "S2T", spi_ts(SPI_SERIES2)),
-        ("spi", "S3a", spi_pad(SPI_SERIES3_13)),
-        ("spi", "S3aT", spi_ts(SPI_SERIES3_13)),
-        ("spi", "S3b", spi_pad(SPI_SERIES3_15)),
-        ("spi", "S3bT", spi_ts(SPI_SERIES3_15)),
-        (
-            "flt",
-            "PtpReportDescriptorMagicTrackpad2",
-            to_legacy_c_u32(&report_descriptor_u32_id(MAGIC_TRACKPAD2)),
-        ),
-    ]
+    let um_rows = UM_ROWS
+        .iter()
+        .map(|&(pid, name)| ("um", name, to_legacy_um(shipped(pid))));
+    um_rows
+        .chain([
+            (
+                "km",
+                "AmtPtpT2ReportDescriptor",
+                to_legacy_c_u32(&report_descriptor_u32_id(WELLSPRING_T2)),
+            ),
+            ("spi", "S1", spi_pad(SPI_SERIES1)),
+            ("spi", "S1T", spi_ts(SPI_SERIES1)),
+            ("spi", "S2", spi_pad(SPI_SERIES2)),
+            ("spi", "S2T", spi_ts(SPI_SERIES2)),
+            ("spi", "S3a", spi_pad(SPI_SERIES3_13)),
+            ("spi", "S3aT", spi_ts(SPI_SERIES3_13)),
+            ("spi", "S3b", spi_pad(SPI_SERIES3_15)),
+            ("spi", "S3bT", spi_ts(SPI_SERIES3_15)),
+            (
+                "flt",
+                "PtpReportDescriptorMagicTrackpad2",
+                to_legacy_c_u32(&report_descriptor_u32_id(MAGIC_TRACKPAD2)),
+            ),
+        ])
+        .collect()
 }
 
 /// Converts a clean 9-byte-contact Rust report descriptor into its legacy C counterpart by undoing
@@ -250,9 +269,61 @@ fn all_sixteen_descriptors_differ_from_c_only_at_documented_fixes() {
     }
 }
 
+/// Every `CONFIG_TABLE` row is checked by exactly one C oracle, or is listed as checked by none: a
+/// new row has to be placed here.
+#[test]
+fn every_usb_row_has_one_c_oracle_or_is_listed_without_one() {
+    let mut class: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
+    for (pid, name) in UM_ROWS {
+        let row = config_for_pid(pid);
+        assert!(row.matches(pid), "{pid:#06x} falls back to the generic row");
+        class.entry(row.identification).or_default().push(name);
+    }
+    for id in USB_KM_ROWS {
+        class.entry(id).or_default().push("UsbKm");
+    }
+    for id in NO_C_ORACLE_ROWS {
+        class.entry(id).or_default().push("none");
+    }
+    let mut rows: Vec<u16> = CONFIG_TABLE.iter().map(|row| row.identification).collect();
+    rows.sort_unstable();
+    assert_eq!(
+        class.keys().copied().collect::<Vec<_>>(),
+        rows,
+        "the classes cover exactly the rows"
+    );
+    for row in CONFIG_TABLE {
+        let oracles = &class[&row.identification];
+        assert_eq!(oracles.len(), 1, "{:#06x}: {oracles:?}", row.identification);
+        // The `UsbKm` class is what `in_c_table` (tests/usb) picks: the replays compare those rows,
+        // and only those, with C.
+        assert_eq!(
+            row.minor_tip.is_some(),
+            oracles[0] == "UsbKm",
+            "{:#06x}",
+            row.identification
+        );
+    }
+}
+
+/// The WS9 row has no C descriptor of its own: its descriptor differs from the WS8 row's
+/// (`AmtPtp8`, which C served it) only where their sensor ranges do, so it keeps the physical size
+/// that `AmtPtp8` pins.
+#[test]
+fn ws9_is_the_ws8_descriptor_with_its_own_range() {
+    let (ws8, ws9) = (config_for_pid(0x0290), config_for_pid(0x0272));
+    assert_eq!(ws9.identification, 0x0272);
+    let differing =
+        |a: &[u8], b: &[u8]| -> Vec<usize> { (0..a.len()).filter(|&i| a[i] != b[i]).collect() };
+    let same_size = |row: &UsbModel| report_descriptor_u32_id(row.profile.axes((1, 1)));
+    let ranges = differing(&same_size(ws9), &same_size(ws8));
+    assert!(!ranges.is_empty(), "WS9's range is not WS8's");
+    assert_eq!(differing(&ws9.descriptor, &ws8.descriptor), ranges);
+}
+
 #[test]
 fn clean_descriptor_lengths_per_driver() {
-    assert_eq!(UM_MT2.len(), 511);
+    assert_eq!(shipped(MAGIC_TRACKPAD_2_PID).len(), 511);
     assert_eq!(KM_T2.len(), 511);
     assert_eq!(FLT_MT2.len(), 511);
     assert_eq!(SPI_S1.len(), 496);
@@ -261,7 +332,7 @@ fn clean_descriptor_lengths_per_driver() {
 #[test]
 fn const_and_static_builders_match_fixtures_after_fix_projection() {
     assert_eq!(
-        to_legacy_um(&UM_MT2),
+        to_legacy_um(shipped(MAGIC_TRACKPAD_2_PID)),
         um().entries["AmtPtpMt2ReportDescriptor"]
     );
     assert_eq!(
@@ -277,7 +348,10 @@ fn const_and_static_builders_match_fixtures_after_fix_projection() {
 
 #[test]
 fn hidfilter_is_the_usbum_mt2_prefix() {
-    assert_eq!(FLT_MT2[..], UM_MT2[..REPORT_DESCRIPTOR_U32_ID_LEN]);
+    assert_eq!(
+        FLT_MT2[..],
+        shipped(MAGIC_TRACKPAD_2_PID)[..REPORT_DESCRIPTOR_U32_ID_LEN]
+    );
 }
 
 #[test]
@@ -427,7 +501,9 @@ fn item_stream_has_no_global_state_leaks() {
         assert!(saw_input_mode);
     }
 
-    verify_globals(&UM_MT2);
+    for (pid, _) in UM_ROWS {
+        verify_globals(shipped(pid));
+    }
     verify_globals(&KM_T2);
     verify_globals(&FLT_MT2);
     verify_globals(&SPI_S1);

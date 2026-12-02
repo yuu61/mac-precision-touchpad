@@ -4,16 +4,21 @@
 #[path = "../support/framework.rs"]
 pub mod framework;
 
-use amtptp_core::hid::status::{NtStatus, STATUS_SUCCESS};
+use amtptp_core::hid::status::{
+    NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
+};
 use amtptp_core::io::pipeline::CompletedRead;
-use amtptp_core::spi::device::{APPLE_VENDOR_ID, SpiTrackpadInfo, lookup_trackpad};
+use amtptp_core::spi::device::{
+    APPLE_VENDOR_ID, DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, PARAMETERS_KEY_ACCESS,
+    SharedDeviceConfig,
+};
 use amtptp_core::spi::io::{
-    Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, read_report,
-    recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
+    Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, prepare_hardware,
+    read_report, recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
 };
 use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::session::{DeviceStatus, SpiSession};
-use amtptp_core::spi::wire::LOWER_READ_BUFFER_LEN;
+use amtptp_core::spi::wire::{LOWER_ATTRIBUTES_IOCTL, LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN};
 use framework::{Model, st};
 
 use super::common::{prefill, to_hex};
@@ -41,7 +46,16 @@ pub struct SpiFramework {
     pub set_state_status: NtStatus,
     /// Every mode switch sent: `true` to multitouch, `false` back to mouse mode.
     pub mode_switches: Vec<bool>,
-    pub failed: Option<Escalation>,
+    /// Every `WdfDeviceSetFailed`, in order.
+    pub failed: Vec<Escalation>,
+    /// Runs once when a mode switch is sent, before it reaches the lower driver: another callback
+    /// whose own switch gets there first.
+    pub during_set_state: Option<fn(&mut Spi)>,
+    /// How the lower driver answers `IOCTL_HID_GET_DEVICE_ATTRIBUTES`: the status and the 32 bytes.
+    pub lower_attributes: (NtStatus, [u8; LOWER_ATTRIBUTES_LEN]),
+    /// `DesiredReportType` in the fixtures' notation: `nokey` (the key does not open), `novalue`,
+    /// `dword:N` and `binary4:N` (4 bytes), `qword:N` (8 bytes, too many for the 4-byte buffer).
+    pub registry: String,
 }
 
 pub type Spi = Model<SpiFramework, SpiSession>;
@@ -78,6 +92,9 @@ impl SpiIo for Spi {
     }
 
     fn set_state(&mut self, enabled: bool) -> NtStatus {
+        if let Some(during_set_state) = self.ext.during_set_state.take() {
+            during_set_state(self);
+        }
         self.ext.mode_switches.push(enabled);
         // The fixtures only fail the switch to multitouch.
         let status = if enabled {
@@ -94,16 +111,72 @@ impl SpiIo for Spi {
     }
 
     fn fail_device(&mut self, reason: Escalation) {
-        self.ext.failed = Some(reason);
+        self.ext.failed.push(reason);
         self.call(format!("WdfDeviceSetFailed({reason:?})"));
+    }
+
+    fn query_lower_attributes(&mut self, attributes: &mut [u8; LOWER_ATTRIBUTES_LEN]) -> NtStatus {
+        let (status, bytes) = self.ext.lower_attributes;
+        *attributes = bytes;
+        self.call(format!(
+            "WdfIoTargetSendInternalIoctlSynchronously(ioctl={LOWER_ATTRIBUTES_IOCTL:08x},out={LOWER_ATTRIBUTES_LEN})={}",
+            st(status)
+        ));
+        status
+    }
+
+    fn query_desired_report_type(
+        &mut self,
+        value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
+    ) -> Option<NtStatus> {
+        let open = |status| {
+            format!(
+                "WdfDriverOpenParametersRegistryKey(access=0x{PARAMETERS_KEY_ACCESS:08x})={}",
+                st(status)
+            )
+        };
+        let spec = self.ext.registry.clone();
+        let status = match spec.split_once(':') {
+            None if spec == "nokey" => {
+                self.call(open(STATUS_OBJECT_NAME_NOT_FOUND));
+                return None;
+            }
+            None if spec == "novalue" => STATUS_OBJECT_NAME_NOT_FOUND,
+            Some(("dword" | "binary4", number)) => {
+                let number: u32 = number.parse().expect("a 32-bit value");
+                *value = number.to_le_bytes();
+                STATUS_SUCCESS
+            }
+            Some(("qword", _)) => STATUS_BUFFER_OVERFLOW,
+            _ => panic!("registry {spec}"),
+        };
+        self.call(open(STATUS_SUCCESS));
+        self.call(format!(
+            "WdfRegistryQueryValue(name=DesiredReportType,len={DESIRED_REPORT_TYPE_VALUE_LEN})={}",
+            st(status)
+        ));
+        self.call("WdfRegistryClose".to_owned());
+        Some(status)
     }
 }
 
-/// One SPI trackpad (0x0272) and its driver state.
+/// The 32 bytes of `HID_DEVICE_ATTRIBUTES` for `vid`, `pid` and `version`.
+pub fn hid_attributes(vid: u16, pid: u16, version: u16) -> [u8; LOWER_ATTRIBUTES_LEN] {
+    let mut lower = [0_u8; LOWER_ATTRIBUTES_LEN];
+    lower[..4].copy_from_slice(&32_u32.to_le_bytes());
+    lower[4..6].copy_from_slice(&vid.to_le_bytes());
+    lower[6..8].copy_from_slice(&pid.to_le_bytes());
+    lower[8..10].copy_from_slice(&version.to_le_bytes());
+    lower
+}
+
+/// One SPI trackpad and its driver state.
 pub struct Device {
     pub io: Spi,
     pub rt: DeviceRuntime,
-    pub trackpad: &'static SpiTrackpadInfo,
+    /// What `PrepareHardware` stores. The lower-read completion reads the trackpad from it, as the
+    /// driver does.
+    pub config: SharedDeviceConfig,
     /// The framework calls of the last [`Device::step`].
     pub calls: Vec<String>,
     /// What the last lower-read completion did.
@@ -111,11 +184,29 @@ pub struct Device {
 }
 
 impl Device {
+    /// A device of PID 0x0272 after `PrepareHardware` ([`Device::prepared`]).
     pub fn new() -> Self {
+        Self::prepared(0x0272)
+    }
+
+    /// A device as the fixtures' harness brings it up: `PrepareHardware` with the lower attributes
+    /// VID 05ac, `pid`, version 0x0102, and no `DesiredReportType`. It is in D3.
+    pub fn prepared(pid: u16) -> Self {
+        let mut dev = Self::unprepared();
+        let lower = (STATUS_SUCCESS, hid_attributes(APPLE_VENDOR_ID, pid, 0x0102));
+        let _config = dev
+            .prepare_hardware(lower, "novalue")
+            .unwrap_or_else(|status| panic!("{pid:04x} not prepared: {}", st(status)));
+        dev.calls.clear();
+        dev
+    }
+
+    /// A device context as `AddDevice` leaves it, before `PrepareHardware`.
+    pub fn unprepared() -> Self {
         Self {
             io: Spi::new(SpiFramework::default()),
             rt: DeviceRuntime::new(),
-            trackpad: lookup_trackpad(APPLE_VENDOR_ID, 0x0272).expect("0272"),
+            config: SharedDeviceConfig::new(),
             calls: Vec::new(),
             completion: None,
         }
@@ -172,6 +263,58 @@ impl Device {
         to_hex(&self.io.fw.uppers[&number(label, 'u')].output)
     }
 
+    /// `PrepareHardware` with a lower driver that answers the attributes request with `lower` and
+    /// the registry `registry` ([`SpiFramework::registry`]).
+    pub fn prepare_hardware(
+        &mut self,
+        lower: (NtStatus, [u8; LOWER_ATTRIBUTES_LEN]),
+        registry: &str,
+    ) -> Result<DeviceConfig, NtStatus> {
+        self.io.ext.lower_attributes = lower;
+        registry.clone_into(&mut self.io.ext.registry);
+        let prepared = prepare_hardware(&mut self.io, &self.config, &self.rt);
+        self.calls = self.io.take_calls();
+        prepared
+    }
+
+    /// The lower driver completes lower read `l<read>` with `status`, `information` and the lookaside
+    /// buffer `packet`, and its completion routine runs.
+    pub fn complete_read(
+        &mut self,
+        read: u32,
+        status: NtStatus,
+        information: usize,
+        packet: &[u8],
+    ) -> ReadCompletion {
+        let completion = self.lower_read_completed(read, status, information, packet);
+        self.completion = Some(completion);
+        self.calls = self.io.take_calls();
+        completion
+    }
+
+    fn lower_read_completed(
+        &mut self,
+        read: u32,
+        status: NtStatus,
+        information: usize,
+        packet: &[u8],
+    ) -> ReadCompletion {
+        let (memory, ticket) = self.io.complete_lower(read);
+        lower_read_completed(
+            &mut self.io,
+            &self.rt,
+            &self.config.trackpad_info(),
+            CompletedRead {
+                read,
+                memory,
+                ticket,
+                status,
+                information,
+                packet,
+            },
+        )
+    }
+
     /// Runs one event (fixture notation) with the framework failures of `wdf` (the record's `wdf`
     /// field) and returns the callback's `ret` field.
     pub fn step(&mut self, ev: &str, wdf: &[(String, String)]) -> String {
@@ -179,6 +322,7 @@ impl Device {
         for (function, status) in wdf {
             let failure = (status != "false").then(|| hex_status(status));
             match function.as_str() {
+                "WdfRequestForwardToIoQueue" => self.io.faults.park = failure,
                 "WdfRequestCreate" => self.io.faults.create = failure,
                 "WdfMemoryCreateFromLookaside" => self.io.faults.memory = failure,
                 "WdfIoTargetFormatRequestForInternalIoctl" => self.io.faults.format = failure,
@@ -218,20 +362,7 @@ impl Device {
                 let read = number(args.split(',').next().expect("label"), 'l');
                 assert_eq!(arg(args, "pkt"), "pkt1");
                 let information: usize = arg(args, "len").parse().expect("len");
-                let (memory, ticket) = self.io.complete_lower(read);
-                self.completion = Some(lower_read_completed(
-                    &mut self.io,
-                    &self.rt,
-                    self.trackpad,
-                    CompletedRead {
-                        read,
-                        memory,
-                        ticket,
-                        status: 0,
-                        information,
-                        packet: &pkt1(),
-                    },
-                ));
+                self.completion = Some(self.lower_read_completed(read, 0, information, &pkt1()));
                 "-".to_owned()
             }
             "D0Exit" => {

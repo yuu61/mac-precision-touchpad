@@ -60,37 +60,32 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 | [`tools/`](tools/) | The `xtask` build and packaging utility and the WPR profile in `tracing/` for all four drivers. |
 | [`docs/`](docs/) | The [architecture](docs/architecture.md) overview, and in [`rust-port/`](docs/rust-port/) the port records and the driver packaging guide. |
 
-The host crates are organized by subject; every public item has one path.
+The host crates are organized by subject; every public item has one path. The
+[architecture overview](docs/architecture.md#code-layout) lists their modules, with each one's
+licence and responsibility.
 
-| Module | Responsibility |
-|---|---|
-| [`amtptp_core::domain`](crates/amtptp-core/src/domain.rs) | The contact tracker (identity, confidence and liftoff across frames), the reporting settings `SET_FEATURE` writes, and the use case that applies them to decoded observations. |
-| [`amtptp_core::hid`](crates/amtptp-core/src/hid.rs) | HID wire formats: descriptors, feature and input reports (30 or 50 bytes), IOCTL codes and statuses. |
-| [`amtptp_core::io`](crates/amtptp-core/src/io.rs) | The read pipeline the drivers share: lower reads in flight, the order of upper completions, the Scan Time clock and failure runs. |
-| [`amtptp_core::spi`](crates/amtptp-core/src/spi.rs) | The SPI driver's logic. |
-| [`amtptp_usb_bt::wellspring`](crates/amtptp-usb-bt/src/wellspring.rs) | Apple packet formats and geometry shared by USB and Bluetooth. |
-| [`amtptp_usb_bt::usb`](crates/amtptp-usb-bt/src/usb.rs) | The USB driver's logic: model table, mode state, lifecycle, reader and features. |
-| [`amtptp_usb_bt::bluetooth`](crates/amtptp-usb-bt/src/bluetooth.rs) | The Bluetooth filters' logic: device state, the read pipeline, and the SDP augmentation and report padding of the lower filter (`bth`). |
-
-The [KMDF callbacks](drivers/) handle Windows requests, queues and power events and call into these modules.
+The [KMDF callbacks](drivers/) handle Windows requests, queues and power events and call into the host crates.
 
 Host tests replay the C driver fixtures from the two crates' `tests/` directories.
 
 ### Driver build and tests
 
-Use Rust stable with the MSVC target for each architecture you build, the Visual Studio C++ build
-tools, the Windows SDK and WDK, and LLVM for bindgen. See the [build requirements](docs/rust-port/packaging.md#requirements).
+Use the Rust toolchain that [`rust-toolchain.toml`](rust-toolchain.toml) pins (rustup selects it in
+this repository; `rustup toolchain install` installs it), the Visual Studio C++ build tools, the
+Windows SDK and WDK, and LLVM for bindgen. See the [build requirements](docs/rust-port/packaging.md#requirements).
 
 `cargo xtask check` runs every check of Rust CI: the 600-line limit on Rust files (comments, blank
-lines and tests count), rustfmt, the SPI driver's dependency graph (no `amtptp-usb-bt`), the host
-tests, and strict Clippy for the host workspace and for the drivers on x64 and ARM64. It needs the
-`rustfmt` and `clippy` components and both MSVC targets.
+lines and tests count), rustfmt, the SPI driver's dependency graph (no `amtptp-usb-bt`), the
+documents' links, anchors and crate paths with the host workspace's rustdoc, the host tests, and
+strict Clippy for the host workspace and for the drivers on x64 and ARM64. The toolchain file
+brings the `rustfmt` and `clippy` components and both MSVC targets it needs, and CI uses the same
+file, so both run the same lints.
 
 ```
 cargo xtask check                                  # every Rust CI check
 cargo xtask check host                             # host tests and Clippy only
 cargo xtask build --arch all --release             # build the drivers for x64 and ARM64
-cargo xtask package --arch all --release           # unsigned packages under target/package/
+cargo xtask package --arch all --release           # unsigned, under target/package/<arch>/unsigned/
 ```
 
 Each package includes one INF, four drivers, and a catalog. `--driver-version a.b.c.d` sets the

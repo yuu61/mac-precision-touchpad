@@ -15,14 +15,14 @@ use amtptp_usb_bt::usb::reader::{
 use amtptp_usb_bt::usb::state::DeviceState;
 use amtptp_usb_bt::usb::wellspring::Recovered;
 
-const FAILED: i32 = 0xC000_0001_u32 as i32;
-const MOUSE_PACKET: [u8; 8] = [0; 8];
+pub(super) const FAILED: i32 = 0xC000_0001_u32 as i32;
+pub(super) const MOUSE_PACKET: [u8; 8] = [0; 8];
 
 /// A Type4 frame without fingers.
-const FRAME: [u8; 46] = [0; 46];
+pub(super) const FRAME: [u8; 46] = [0; 46];
 
 /// A prepared T2 trackpad (0x027a), not yet in D0.
-fn prepared() -> (DeviceState, FakeHw) {
+pub(super) fn prepared() -> (DeviceState, FakeHw) {
     let state = DeviceState::new();
     state.on_device_create();
     let mut hw = FakeHw::new(0x027a);
@@ -32,7 +32,7 @@ fn prepared() -> (DeviceState, FakeHw) {
 }
 
 /// A T2 trackpad in D0 with raw frames on.
-fn started() -> (DeviceState, FakeHw) {
+pub(super) fn started() -> (DeviceState, FakeHw) {
     let (state, mut hw) = prepared();
     assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
     let _logs = hw.take_logs();
@@ -40,7 +40,7 @@ fn started() -> (DeviceState, FakeHw) {
 }
 
 /// `SET_FEATURE` 0x04 with input mode `mode`.
-fn set_input_mode(state: &DeviceState, hw: &mut FakeHw, mode: u8) -> Completion {
+pub(super) fn set_input_mode(state: &DeviceState, hw: &mut FakeHw, mode: u8) -> Completion {
     let report = [4, mode];
     set_feature(
         16,
@@ -55,7 +55,7 @@ fn set_input_mode(state: &DeviceState, hw: &mut FakeHw, mode: u8) -> Completion 
     )
 }
 
-const fn mode(in_d0: bool, raw_requested: bool, applied: AppliedMode) -> ModeState {
+pub(super) const fn mode(in_d0: bool, raw_requested: bool, applied: AppliedMode) -> ModeState {
     ModeState {
         in_d0,
         raw_requested,

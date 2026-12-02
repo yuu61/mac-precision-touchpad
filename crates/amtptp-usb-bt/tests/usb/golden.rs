@@ -2,6 +2,7 @@
 //! spec independently of the fixture files, updated for Step 2 descriptor cleanup, T2 13-inch descriptor,
 //! `ContactTracker`, and `SET_FEATURE 0x04` mode-0 gating.
 
+mod reader;
 mod recovery;
 
 use super::common;
@@ -20,7 +21,7 @@ use amtptp_usb_bt::usb::hid::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_T2_13,
     get_device_attributes, get_report_descriptor, get_report_descriptor_for,
 };
-use amtptp_usb_bt::usb::input::{PacketAction, parse_packet, process_packet};
+use amtptp_usb_bt::usb::input::{PacketAction, parse_packet};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 use amtptp_usb_bt::usb::wellspring::{
@@ -190,204 +191,6 @@ fn golden_d_bad_length_dropped() {
         ),
         PacketAction::Discard
     );
-}
-
-/// `SET_FEATURE` 0x06 `[06, bits]` for each combination, then the two-finger frame with the button byte
-/// set: the surface switch decides the contacts, the button switch the button; `PrepareHardware`
-/// restores both.
-#[test]
-fn selective_reporting_shapes_the_input_report() {
-    let state = DeviceState::new();
-    state.on_device_create();
-    let mut hw = FakeHw::new(0x027c);
-    assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-    let mut packet = two_finger_packet();
-    packet[31] = 0x01;
-    let mut tracker = ContactTracker::new();
-    for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
-        let switches = [0x06, bits];
-        let c = set_feature(
-            16,
-            || {
-                Some(SetFeaturePacket {
-                    report_id: 0x06,
-                    report_buffer: &switches,
-                })
-            },
-            &state,
-            &mut hw,
-        );
-        assert_eq!(c, Completion::status(0));
-        if contacts == 0 {
-            tracker.reset();
-        }
-        let r = report(process_packet(&state, &mut tracker, &packet, 0));
-        assert_eq!((r[48], r[49]), (contacts, button), "switch byte {bits}");
-        if contacts == 0 {
-            assert!(r[1..46].iter().all(|&b| b == 0), "no contact data");
-        }
-    }
-    let _logs = hw.take_logs();
-    assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(state.reporting(), Reporting::POWER_ON);
-}
-
-#[test]
-fn d0_entry_switches_the_mode_after_selective_reporting_off() {
-    let state = DeviceState::new();
-    state.on_device_create();
-    let mut hw = FakeHw::new(0x027c);
-    assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    let set_switches = |hw: &mut FakeHw, bits: u8| {
-        let switches = [0x06, bits];
-        set_feature(
-            16,
-            || {
-                Some(SetFeaturePacket {
-                    report_id: 0x06,
-                    report_buffer: &switches,
-                })
-            },
-            &state,
-            hw,
-        )
-    };
-    assert_eq!(set_switches(&mut hw, 0x00), Completion::status(0));
-    assert_eq!(
-        state.reporting(),
-        Reporting {
-            surface: false,
-            button: false,
-        }
-    );
-    let _outcome = lifecycle::d0_exit(&state, &mut hw);
-    assert!(!state.wellspring_mode_on());
-    let _before = hw.take_logs();
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-    assert!(state.wellspring_mode_on());
-    let (_, wire) = hw.take_logs();
-    assert!(
-        wire.contains("out:2109020302000400:02010000"),
-        "mode switch sent: {wire}"
-    );
-
-    assert_eq!(set_switches(&mut hw, 0x03), Completion::status(0));
-    let r = report(process_packet(
-        &state,
-        &mut ContactTracker::new(),
-        &two_finger_packet(),
-        0,
-    ));
-    assert_eq!(r[48], 1, "active contact reported again");
-}
-
-#[test]
-fn input_scan_time_restarts_on_d0_entry() {
-    let state = DeviceState::new();
-    state.on_device_create();
-    let mut hw = FakeHw::new(0x027a);
-    hw.qpc_freq = 24_000_000;
-    assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-    let pack = [0_u8; 46];
-    let mut contacts = ContactTracker::new();
-    assert_eq!(
-        process_packet(&state, &mut contacts, &[], 0),
-        PacketAction::Discard
-    );
-    let mut scan_time = |counter| {
-        let PacketAction::Deliver(report) = process_packet(&state, &mut contacts, &pack, counter)
-        else {
-            panic!("valid input packet did not produce a report");
-        };
-        u16::from_le_bytes([report[46], report[47]])
-    };
-
-    assert_eq!(scan_time(200_000), 0);
-    assert_eq!(scan_time(204_800), 2);
-    let _outcome = lifecycle::d0_exit(&state, &mut hw);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-    assert_eq!(scan_time(900_000), 0);
-    assert_eq!(scan_time(902_400), 1);
-}
-
-#[test]
-fn multi_finger_tracking_liftoff_and_mode0_gate() {
-    let state = DeviceState::new();
-    state.on_device_create();
-    let mut hw = FakeHw::new(0x027a);
-    assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-
-    // Build a 2-finger Type4 packet where both fingers are active (major = 300 >= 200).
-    let mut f0 = vec![0_u8; 46 + 2 * 30];
-    // Finger 0 at (-500, 3000), major 300, minor 200.
-    f0[50..52].copy_from_slice(&(-500_i16).to_le_bytes());
-    f0[52..54].copy_from_slice(&3000_i16.to_le_bytes());
-    f0[64..66].copy_from_slice(&150_i16.to_le_bytes());
-    f0[66..68].copy_from_slice(&100_i16.to_le_bytes());
-    // Finger 1 at (1500, 3000), major 300, minor 0 (still confident: < 2500).
-    f0[80..82].copy_from_slice(&1500_i16.to_le_bytes());
-    f0[82..84].copy_from_slice(&3000_i16.to_le_bytes());
-    f0[94..96].copy_from_slice(&150_i16.to_le_bytes());
-
-    let mut contacts = ContactTracker::new();
-    let r0 = report(process_packet(&state, &mut contacts, &f0, 0));
-    assert_eq!(r0[48], 2);
-    assert_eq!(
-        (r0[1], u32::from_le_bytes([r0[2], r0[3], r0[4], r0[5]])),
-        (0x03, 0)
-    );
-    assert_eq!(
-        (r0[10], u32::from_le_bytes([r0[11], r0[12], r0[13], r0[14]])),
-        (0x03, 1)
-    );
-
-    // Finger 0 lifts: 1-finger packet containing only finger 1 near (1510, 3000).
-    let mut f1 = vec![0_u8; 46 + 30];
-    f1[50..52].copy_from_slice(&1510_i16.to_le_bytes());
-    f1[52..54].copy_from_slice(&3000_i16.to_le_bytes());
-    f1[64..66].copy_from_slice(&150_i16.to_le_bytes());
-    let r1 = report(process_packet(&state, &mut contacts, &f1, 100));
-    assert_eq!(r1[48], 2, "slot 0 liftoff + slot 1 active");
-    assert_eq!(
-        (r1[1], u32::from_le_bytes([r1[2], r1[3], r1[4], r1[5]])),
-        (0x01, 0)
-    );
-    assert_eq!(
-        (r1[10], u32::from_le_bytes([r1[11], r1[12], r1[13], r1[14]])),
-        (0x03, 1)
-    );
-
-    // Next frame: liftoff finished, only ID 1 remains.
-    let r2 = report(process_packet(&state, &mut contacts, &f1, 200));
-    assert_eq!(r2[48], 1);
-    assert_eq!(
-        (r2[1], u32::from_le_bytes([r2[2], r2[3], r2[4], r2[5]])),
-        (0x03, 1)
-    );
-
-    // Mode 0 switches Wellspring mode off; packets are discarded and tracker is reset.
-    let mode0 = [0x04_u8, 0x00];
-    assert_eq!(
-        set_feature(
-            16,
-            || Some(SetFeaturePacket {
-                report_id: 0x04,
-                report_buffer: &mode0
-            }),
-            &state,
-            &mut hw,
-        ),
-        Completion::status(0)
-    );
-    assert!(!state.wellspring_mode_on());
-    assert_eq!(
-        process_packet(&state, &mut contacts, &f1, 300),
-        PacketAction::Discard
-    );
-    assert!(!contacts.has_active_contacts());
 }
 
 #[test]

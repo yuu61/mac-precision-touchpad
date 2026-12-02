@@ -1,6 +1,8 @@
 # HID golden fixtures
 
-These files are the byte-for-byte oracle for the `HID` descriptor builders and the HQA blob. They were
+These files are the byte-for-byte oracle for the `HID` descriptor builders and the HQA blob. `um.txt` checks the
+descriptors the USB driver ships for the Wellspring and MT2 rows it took over from the removed UsbUm
+(`usb::config::CONFIG_TABLE`); `tests/hid/descriptors.rs` lists which rows it checks. They were
 generated from the C driver headers at commit `2edb0f2`. That is the last commit with the C sources under
 `src/`; it differs from `29d2778` only in `.gitattributes`. Do not edit them by hand.
 

@@ -74,6 +74,7 @@ and asks for a restart only when it cannot build a lower read.
   deleting a request in flight, cancelling without a reference).
 - **Random input**: the parsers of data the trackpad sends get seeded random input.
 - **Checks**: `cargo xtask check` runs the line limit, rustfmt, the SPI driver's dependency graph,
-  the host tests, and strict Clippy for the host crates and the drivers (x64 and arm64); CI runs the
-  same steps. xtask's own tests cross-check the INF, the driver list, the WPR profile and the README.
+  the documents' links, anchors and crate paths with the host rustdoc, the host tests, and strict
+  Clippy for the host crates and the drivers (x64 and arm64); CI runs the same steps with the same
+  toolchain, pinned in [`rust-toolchain.toml`](../rust-toolchain.toml). xtask's own tests cross-check the INF, the driver list, the WPR profile and the README.
 - **Hardware**: see the port records for what has run on which device.

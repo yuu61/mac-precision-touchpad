@@ -185,3 +185,5 @@ fn the_run_of_failed_reads_restarts_with_each_epoch() {
     }
     assert_eq!(device.on_read(failed), ReadAction::ArmTimer);
 }
+
+mod interleavings;

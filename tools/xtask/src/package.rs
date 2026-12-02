@@ -9,11 +9,13 @@
 //!                                                AmtPtpDeviceSpiKm.sys,
 //!                                                AmtPtpHidFilter.sys, AmtPtpBthFilter.sys
 //! target/package/<arch>/AmtPtpDevice.symbols/    the matching .pdb files of that package
+//! target/package/<arch>/unsigned/                the same two directories, without --sign
 //! ```
 //!
 //! The `.symbols` directory sits outside the package directory so `Inf2Cat`
 //! does not see it. It is emptied together with the package, so its PDBs
-//! always match the package's binaries.
+//! always match the package's binaries. An unsigned run never empties the
+//! signed package, which may be the one about to be installed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,9 @@ use crate::wdk::{Tools, Wdk};
 
 /// INF/CAT base name and package directory name of the driver package.
 const PACKAGE: &str = "AmtPtpDevice";
+
+/// The folder of `target/package/<arch>` that holds the unsigned package.
+const UNSIGNED: &str = "unsigned";
 
 /// Package directories of the standalone `AmtPtpHidFilter.inx` that older xtask versions built. That
 /// INF claimed the USB Magic Trackpad 2 against the universal one and only matched one hardware
@@ -176,16 +181,29 @@ pub fn package(opts: &PackageOpts) -> Result<(), String> {
         }
     );
     for &arch in &opts.arches {
-        print_tree(&package_arch_dir(arch))?;
+        let (pkg, symbols) = package_dirs(arch, opts.sign.is_some());
+        print_tree(&pkg)?;
+        print_tree(&symbols)?;
     }
     Ok(())
+}
+
+/// The package directory and its `.symbols` directory: in `target/package/<arch>/` when the
+/// package is signed, in `target/package/<arch>/unsigned/` when it is not.
+fn package_dirs(arch: Arch, signed: bool) -> (PathBuf, PathBuf) {
+    let arch_dir = package_arch_dir(arch);
+    let dir = if signed {
+        arch_dir
+    } else {
+        arch_dir.join(UNSIGNED)
+    };
+    (dir.join(PACKAGE), dir.join(format!("{PACKAGE}.symbols")))
 }
 
 fn package_one(cx: &Context<'_>, arch: Arch) -> Result<(), String> {
     let opts = cx.opts;
     let arch_dir = package_arch_dir(arch);
-    let pkg = arch_dir.join(PACKAGE);
-    let symbols = arch_dir.join(format!("{PACKAGE}.symbols"));
+    let (pkg, symbols) = package_dirs(arch, opts.sign.is_some());
     let inf_file = format!("{PACKAGE}.inf");
     let cat_file = format!("{PACKAGE}.cat");
     println!(

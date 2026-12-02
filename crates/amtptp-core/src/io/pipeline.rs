@@ -272,7 +272,7 @@ pub fn park_upper_read<Io: UpperReads>(io: &mut Io, upper: Io::Upper) -> bool {
 ///
 /// `admit` runs under the lock, before the send, with the calls allowed there and the driver's state
 /// of the same hold ([`ReadPipeline::session`]). It registers the read ([`ReadTracker::prepare`])
-/// unless the device may not read now, or no parked read is owed one ([`owed_reads`]). The result of
+/// unless the device may not read now, or no parked read is owed one ([`admit_owed`]). The result of
 /// the send is recorded under the lock again (`ReadTracker::complete_send`). So a suspend that runs
 /// during the send cancels the read only once the send has succeeded.
 ///
@@ -351,6 +351,40 @@ pub fn owed_reads<L: LockedReads, const N: usize>(
     reads: &ReadTracker<L::Read, N>,
 ) -> usize {
     locked.parked_read_count().saturating_sub(reads.in_flight())
+}
+
+/// Why [`admit_owed`] refused a lower read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRefused {
+    /// The device does not read now: it is not configured, or it was failed.
+    NotConfigured,
+    /// Every parked upper read already has a lower read in flight ([`owed_reads`]): another path
+    /// issued the read this one was for (audit R8-6).
+    NotOwed,
+    /// All the tracker's slots are taken.
+    TooManyInFlight,
+}
+
+/// The admission of every driver that issues one lower read per parked upper read, for the `admit`
+/// of [`issue_lower_read`]: registers `read` if the device reads now (`configured`, which the driver
+/// judges in the same hold of the lock), a parked upper read is owed a lower read ([`owed_reads`]),
+/// and a slot is free.
+///
+/// # Errors
+/// [`ReadRefused`] for the first of those that fails, in that order.
+pub fn admit_owed<L: LockedReads, const N: usize>(
+    locked: &mut L,
+    reads: &mut ReadTracker<L::Read, N>,
+    configured: bool,
+    read: L::Read,
+) -> Result<ReadTicket, ReadRefused> {
+    if !configured {
+        return Err(ReadRefused::NotConfigured);
+    }
+    if owed_reads(locked, reads) == 0 {
+        return Err(ReadRefused::NotOwed);
+    }
+    reads.prepare(read).ok_or(ReadRefused::TooManyInFlight)
 }
 
 /// [`owed_reads`], taking the lock.

@@ -3,8 +3,48 @@
 use super::{Escalation, SpiIo, issue_backlog_reads};
 use crate::hid::status::NtStatus;
 use crate::io::pipeline::{self, Clock as _};
+use crate::spi::device::{
+    DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, SharedDeviceConfig, desired_report_type_value,
+};
 use crate::spi::runtime::{D0_EXIT_DRAIN_STATUS, DeviceRuntime};
 use crate::spi::session::{DeviceStatus, ModeSwitched, RecoveryAction};
+use crate::spi::wire::LOWER_ATTRIBUTES_LEN;
+
+/// `AmtPtpEvtDevicePrepareHardware` (Device.c:166-317), at `PASSIVE_LEVEL`. Returns the
+/// configuration it stored, or the status the callback returns.
+///
+/// 1. The lower `IOCTL_HID_GET_DEVICE_ATTRIBUTES` into a zeroed 32-byte buffer
+///    ([`SpiIo::query_lower_attributes`]), then the IDs and the model ([`DeviceConfig::identify`]).
+///    The IDs are stored even when the lookup fails, as in C. A failed request or lookup returns
+///    its status, and the registry is not read.
+/// 2. Both selective-reporting switches on (not in C, which never used them). `D0Entry`, which
+///    always follows, forgets the contacts.
+/// 3. `DesiredReportType` read into a zeroed buffer (SPI-B24, [`SpiIo::query_desired_report_type`])
+///    and applied ([`DeviceConfig::apply_desired_report_type`]); the callback returns
+///    `STATUS_SUCCESS` whatever the registry step did.
+///
+/// # Errors
+/// The status of the failed lower request, or `STATUS_NOT_FOUND` for a device not in the table.
+pub fn prepare_hardware<Io: SpiIo>(
+    io: &mut Io,
+    shared: &SharedDeviceConfig,
+    runtime: &DeviceRuntime,
+) -> Result<DeviceConfig, NtStatus> {
+    let mut attributes = [0_u8; LOWER_ATTRIBUTES_LEN];
+    let status = io.query_lower_attributes(&mut attributes);
+    let mut config = shared.load();
+    let identified = config.identify(status, &attributes);
+    shared.store(&config);
+    identified?;
+    runtime.reporting().reset();
+    let mut value = [0_u8; DESIRED_REPORT_TYPE_VALUE_LEN];
+    let desired = io
+        .query_desired_report_type(&mut value)
+        .and_then(|query_status| desired_report_type_value(query_status, value));
+    config.apply_desired_report_type(desired);
+    shared.store(&config);
+    Ok(config)
+}
 
 /// `D0Entry`: forgets the contacts, marks the device unconfigured and starts the reporting clock.
 /// No device I/O.
@@ -33,7 +73,9 @@ pub struct Suspended {
 /// 2. Every read that was in flight is cancelled. Their completions are not waited for.
 /// 3. Both timers are stopped without waiting. A callback that runs anyway, now or after the next
 ///    `D0Entry`, finds that its start belongs to an earlier epoch and does nothing; one that is
-///    already past that check has its result ignored by the epoch check that follows.
+///    already past that check has its result ignored by the epoch check that follows. The mode
+///    switch of such a mode-recovery callback is still sent, and it can reach the trackpad after
+///    the switch back to mouse mode of [`d0_exit`] (SPI-X13).
 pub fn self_managed_io_suspend<Io: SpiIo>(io: &mut Io) -> Suspended {
     let cancelled = pipeline::cancel_in_flight_reads(io, |pipeline| {
         pipeline.delivery.contacts.reset();
@@ -72,8 +114,8 @@ pub fn d0_exit<Io: SpiIo>(io: &mut Io) -> D0Exited {
 pub struct SelfManagedIo {
     /// The status of the mode switch.
     pub set_state: NtStatus,
-    /// The device is configured, and this many lower reads were issued for upper reads parked
-    /// before.
+    /// The device is configured, and this many lower reads were sent for upper reads parked before
+    /// ([`issue_backlog_reads`]).
     pub configured: Option<usize>,
     /// The mode switch failed and the mode-recovery timer was started.
     pub recovery_timer_started: bool,
@@ -123,7 +165,7 @@ pub enum RecoveryTimer {
         set_state: NtStatus,
         /// What followed from it.
         action: RecoveryAction,
-        /// Lower reads issued for parked upper reads, when the device became configured.
+        /// Lower reads sent for parked upper reads, when the device became configured.
         issued: usize,
     },
 }
@@ -170,9 +212,10 @@ pub fn recovery_timer<Io: SpiIo>(io: &mut Io, runtime: &DeviceRuntime) -> Recove
 }
 
 /// The read-retry timer, a passive-level callback after a lower read could not be issued or failed:
-/// issues the lower reads that parked upper reads are missing, and returns how many. A timer started
-/// before the last suspend, or one that finds the device unconfigured, issues nothing (`None`): the
-/// configuration of the new power cycle issues its own backlog (audit R5).
+/// issues the lower reads that parked upper reads are missing, and returns how many were sent
+/// ([`issue_backlog_reads`]). A timer started before the last suspend, or one that finds the device
+/// unconfigured (or failed), issues nothing (`None`): the configuration of the new power cycle
+/// issues its own backlog (audit R5).
 pub fn read_retry_timer<Io: SpiIo>(io: &mut Io) -> Option<usize> {
     let due = io.with_pipeline(|_, pipeline| pipeline.session.read_retry_due(&pipeline.reads));
     due.then(|| issue_backlog_reads(io))

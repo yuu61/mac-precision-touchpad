@@ -11,7 +11,7 @@ use crate::usb::state::DeviceState;
 use crate::wellspring::config::TrackpadType;
 use crate::wellspring::input::{decode_usb_contacts, usb_button_pressed, usb_frame_contacts};
 
-/// The outcome of [`process_packet`].
+/// The outcome of [`parse_packet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacketAction {
     /// The length gate failed: drop the packet and do not touch the `InputQueue` (the pended `READ_REPORT`
@@ -95,25 +95,6 @@ pub(crate) fn frame_report<F: FnOnce() -> u16>(
         contacts,
         scan_time,
     )
-}
-
-/// Parses a packet using the device's selected config, mode gate, reporting switches, reporting clock and
-/// [`ContactTracker`]. When the host gets no frames (`SET_FEATURE` 0x04 mouse mode, after `D0Exit`;
-/// `crate::usb::mode::ModeState::delivers_frames`), `contacts` is reset and the packet is discarded
-/// without dequeuing a pending `READ_REPORT`.
-pub fn process_packet(
-    state: &DeviceState,
-    contacts: &mut ContactTracker,
-    packet: &[u8],
-    counter: i64,
-) -> PacketAction {
-    if !state.mode().delivers_frames() {
-        contacts.reset();
-        return PacketAction::Discard;
-    }
-    action(frame_report(state, contacts, packet, || {
-        state.scan_clock.sample(counter)
-    }))
 }
 
 #[cfg(test)]

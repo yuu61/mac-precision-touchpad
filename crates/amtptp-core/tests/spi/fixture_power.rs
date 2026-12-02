@@ -57,7 +57,7 @@ fn name(call: &str) -> &str {
 }
 
 /// The names of the calls the port made in a step that the C driver's record can contain.
-fn port_calls(dev: &Device) -> Vec<String> {
+pub(super) fn port_calls(dev: &Device) -> Vec<String> {
     dev.calls
         .iter()
         .filter(|call| !PORT_ONLY_CALLS.iter().any(|only| call.starts_with(only)))
@@ -70,7 +70,7 @@ fn port_calls(dev: &Device) -> Vec<String> {
 /// A read sent before the last suspend is stale in the port: its completion leaves `HidQueue` alone,
 /// where the C driver went on to the queue (SPI-B14). In every replayed record the queue was empty
 /// then, so the only trace of it is that one failed retrieve.
-fn c_calls(ops: &str, completion: Option<ReadCompletion>) -> Vec<String> {
+pub(super) fn c_calls(ops: &str, completion: Option<ReadCompletion>) -> Vec<String> {
     if ops == "-" {
         return Vec::new();
     }

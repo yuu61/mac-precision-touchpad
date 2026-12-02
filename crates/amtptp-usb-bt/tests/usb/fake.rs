@@ -46,6 +46,9 @@ pub struct FakeHw {
     /// How many `serialized` calls are running: every control transfer must run inside exactly one
     /// (the mode-switch lock is not recursive).
     pub serialized_depth: usize,
+    /// Runs once inside the next control transfer, under the mode-switch lock: another callback
+    /// that runs while a mode switch is on the wire.
+    pub during_transfer: Option<Box<dyn FnOnce()>>,
 }
 
 impl FakeHw {
@@ -66,6 +69,7 @@ impl FakeHw {
             qpc_freq: 10_000_000,
             iface: false,
             serialized_depth: 0,
+            during_transfer: None,
         }
     }
 
@@ -123,6 +127,9 @@ impl FakeHw {
             self.serialized_depth, 1,
             "control transfer outside the mode-switch lock"
         );
+        if let Some(during_transfer) = self.during_transfer.take() {
+            during_transfer();
+        }
         let setup_hex = to_hex(&setup.to_bytes());
         let mdlen = data.len();
         let dir = if setup.is_device_to_host() {

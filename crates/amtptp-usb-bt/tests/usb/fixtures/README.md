@@ -1,6 +1,6 @@
 # AmtPtpDeviceUsbKm oracle fixtures
 
-These files are ground truth for `amtptp-usbkm-core` tests. Each record was produced by **executing the original C
+These files are ground truth for the `amtptp_usb_bt::usb` tests. Each record was produced by **executing the original C
 driver code** (`src/AmtPtpDeviceUsbKm`) on the host against a recording fake of KMDF 1.15. No value was derived
 by reading the C code. Everything that is not C behavior (fake-framework statuses, the device's control-transfer
 responses, the QPC values) is listed under "Harness model" below.

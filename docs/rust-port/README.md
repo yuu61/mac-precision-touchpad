@@ -41,9 +41,10 @@ documents:
 
 Later pull requests fixed several P1 and P3 items on purpose: ScanTime and the full HQA report
 (PR #7), the selective-reporting bit order (PR #8), the UsbUm feature-report statuses, contact IDs
-with liftoff reports, confidence, coordinate clamps and the HID descriptors (PR #13 and #14). The
-per-driver tables mark each such item `FIXED`; the items still marked `PRESERVED`, such as
-VendorID 0x8910, are unchanged.
+with liftoff reports, confidence, coordinate clamps and the HID descriptors (PR #13 and #14), and
+`STATUS_DATA_ERROR` for more than five fingers on USB (PR #16). PR #16 also removed the device
+interfaces, which nothing opened. The per-driver tables mark each such item `FIXED` or `REMOVED`;
+the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged.
 
 ## How the port was verified
 

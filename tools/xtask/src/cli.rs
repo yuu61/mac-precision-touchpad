@@ -7,10 +7,12 @@ Commands:
   build      Build the driver workspace drivers (KMDF).
   package    Set the version, build, then assemble, verify, catalog and optionally sign
              the driver package (packaging/AmtPtpDevice.inx, all four drivers)
-             under target/package/<arch>/AmtPtpDevice/.
+             under target/package/<arch>/AmtPtpDevice/, or without --sign under
+             target/package/<arch>/unsigned/AmtPtpDevice/.
   check      Run the checks of Rust CI: the file length limit, rustfmt, the SPI
-             driver's dependency graph, the host tests and strict Clippy in the
-             host and KMDF workspaces (including the shared driver support crates).
+             driver's dependency graph, the documents and rustdoc, the host tests
+             and strict Clippy in the host and KMDF workspaces (including the
+             shared driver support crates).
   help       Show this text.
 
 Options (build, package):
@@ -18,7 +20,7 @@ Options (build, package):
   --release                   Use the release profile (default: dev/debug).
 
 Options (check):
-  [step...]                   Run only these steps: lines, fmt, spi-deps, host, drivers.
+  [step...]                   Run only these steps: lines, fmt, spi-deps, docs, host, drivers.
                               Default: all. Steps always run in that order, and a failing
                               step does not stop the later ones.
   --arch x64|arm64|all        Targets of spi-deps and drivers. Default: all (as in CI).
@@ -132,6 +134,8 @@ pub enum Step {
     Fmt,
     /// The MIT SPI driver does not depend on the GPLv2 `amtptp-usb-bt` crate.
     SpiDeps,
+    /// The documents' links, anchors and crate paths, and the host workspace's rustdoc.
+    Docs,
     /// Tests and Clippy in the host workspace.
     Host,
     /// Clippy in the driver workspace, per target.
@@ -140,10 +144,11 @@ pub enum Step {
 
 impl Step {
     /// Every step, in the order `check` runs them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Lines,
         Self::Fmt,
         Self::SpiDeps,
+        Self::Docs,
         Self::Host,
         Self::Drivers,
     ];
@@ -153,6 +158,7 @@ impl Step {
             Self::Lines => "lines",
             Self::Fmt => "fmt",
             Self::SpiDeps => "spi-deps",
+            Self::Docs => "docs",
             Self::Host => "host",
             Self::Drivers => "drivers",
         }

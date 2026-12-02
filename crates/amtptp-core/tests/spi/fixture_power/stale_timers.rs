@@ -5,7 +5,10 @@
 //! may run after the next `D0Entry`. It must not act on the new power cycle.
 
 use crate::model::{Device, Spi};
-use amtptp_core::spi::io::read_retry_timer;
+use amtptp_core::spi::io::{
+    RecoveryTimer, d0_exit, read_retry_timer, recovery_timer, self_managed_io_suspend,
+};
+use amtptp_core::spi::session::{DeviceStatus, RecoveryAction};
 
 const FAIL: &str = "c0000001";
 
@@ -74,4 +77,50 @@ fn a_read_retry_timer_from_before_the_suspend_issues_nothing() {
     let _ret = dev.step(&smio("SelfManagedIoRestart", "00000000"), &[]);
     assert_eq!(dev.hidq(), "u2,u3");
     assert_eq!(dev.inflight(), "l2,l3", "one lower read per parked read");
+}
+
+/// Known and accepted: the suspend stops the mode-recovery timer without waiting, so a callback
+/// that has begun its recovery sends `SetState(TRUE)` while the device leaves D0. That switch can
+/// reach the trackpad after the `SetState(FALSE)` of `D0Exit`, and the trackpad then stays in
+/// multitouch mode in D3, as in C. Windows does not see it: the callback's result is ignored (no
+/// timer, no read, the device stays in D3), and the next `SelfManagedIoRestart` sends
+/// `SetState(TRUE)` again. Waiting for the callback would hold `SelfManagedIoSuspend` for up to the
+/// timeout of the synchronous send (SPI-X13).
+#[test]
+fn a_recovery_timer_across_d0_exit_can_leave_multitouch_on_in_d3() {
+    let mut dev = Device::new();
+    let _ret = dev.step("D0Entry(prev=D3)", &[]);
+    let _ret = dev.step(&smio("SelfManagedIoInit", FAIL), &[]);
+    assert!(dev.io.ext.recovery_timer.armed);
+    // The timer fires; its switch reaches the lower driver after the suspend and `D0Exit`.
+    dev.io.ext.recovery_timer.armed = false;
+    dev.io.ext.set_state_status = 0;
+    dev.io.ext.during_set_state = Some(|io: &mut Spi| {
+        let _suspended = self_managed_io_suspend(io);
+        let _exited = d0_exit(io);
+    });
+    let _calls = dev.io.take_calls();
+    assert_eq!(
+        recovery_timer(&mut dev.io, &dev.rt),
+        RecoveryTimer::Ran {
+            set_state: 0,
+            action: RecoveryAction::Ignored,
+            issued: 0,
+        }
+    );
+    // SelfManagedIoInit, D0Exit (back to mouse mode), then the timer's switch.
+    assert_eq!(dev.io.ext.mode_switches, [true, false, true]);
+    let calls = dev.io.take_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.starts_with("WdfTimerStart") || call.starts_with("WdfRequestCreate")),
+        "{calls:?}"
+    );
+    assert!(!dev.io.ext.recovery_timer.armed);
+    assert_eq!(dev.status(), DeviceStatus::D3);
+    let _ret = dev.step("D0Entry(prev=D3)", &[]);
+    let _ret = dev.step(&smio("SelfManagedIoRestart", "00000000"), &[]);
+    assert_eq!(dev.io.ext.mode_switches, [true, false, true, true]);
+    assert_eq!(dev.status(), DeviceStatus::D0ActiveAndConfigured);
 }

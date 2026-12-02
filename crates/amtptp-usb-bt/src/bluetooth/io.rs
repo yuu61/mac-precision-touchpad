@@ -37,7 +37,7 @@ use crate::ptp::report::PTP_REPORT_LEN;
 use amtptp_core::hid::status::{NtStatus, nt_success};
 use amtptp_core::io::pipeline::{
     self, Clock as _, CompletedRead, Delivered, DeliveryStep, IssueFailure, Issued, LowerReads,
-    deliver_to_parked_read, owed_reads,
+    ReadRefused, admit_owed, deliver_to_parked_read,
 };
 use amtptp_core::io::read_tracker::LowerReadOrigin;
 
@@ -72,19 +72,6 @@ pub trait FilterIo: LowerReads {
     fn fail_device(&mut self);
 }
 
-/// Why a lower read was not registered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    /// The device is not configured (stopped, or its data source closed, since the read was
-    /// created).
-    NotConfigured,
-    /// Every parked upper read already has a lower read in flight ([`owed_reads`]): another path
-    /// issued the read this one was for (audit R8-6).
-    NotOwed,
-    /// The read tracker is full.
-    TooManyInFlight,
-}
-
 /// What [`issue_lower_read`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LowerRead {
@@ -93,7 +80,7 @@ pub enum LowerRead {
     /// The data source's target is not published (the source is closing): nothing was created.
     NoTarget,
     /// The read went through the pipeline.
-    Issued(Issued<Refused>),
+    Issued(Issued<ReadRefused>),
 }
 
 /// What [`read_report`] did with an upper read.
@@ -128,8 +115,10 @@ pub(crate) fn read_report<Io: FilterIo>(
 
 /// `PtpFilterInputIssueTransportRequest` (Input.c:39-117): creates, formats, registers and sends
 /// one lower read ([`pipeline::issue_lower_read`]), for a parked upper read that no read in flight
-/// serves. C issued it unconditionally; the dispatch path and the backlog both issue reads, and only
-/// the decision under the lock keeps them from issuing two for one upper read (audit R8-6).
+/// serves, while the device is configured ([`admit_owed`]; `NotConfigured` when it stopped, or its
+/// data source closed, since the read was created). C issued it unconditionally; the dispatch path
+/// and the backlog both issue reads, and only the decision under the lock keeps them from issuing
+/// two for one upper read (audit R8-6).
 ///
 /// The power word and the source's target are read once. The source can close in between (a
 /// query-remove of `Col03`); the target then stays valid but closed, and the format or the send
@@ -152,13 +141,7 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
         return LowerRead::NoTarget;
     };
     let issued = pipeline::issue_lower_read(io, target, |locked, reads, _, read| {
-        if !state.device_configured() {
-            Err(Refused::NotConfigured)
-        } else if owed_reads(locked, reads) == 0 {
-            Err(Refused::NotOwed)
-        } else {
-            reads.prepare(read).ok_or(Refused::TooManyInFlight)
-        }
+        admit_owed(locked, reads, state.device_configured(), read)
     });
     match issued {
         Issued::Failed(IssueFailure::Create(_) | IssueFailure::Send) => {
@@ -189,7 +172,7 @@ pub(crate) fn issue_backlog_reads<Io: FilterIo>(io: &mut Io, state: &DeviceState
     for _ in 0..missing {
         let issued = issue_lower_read(io, state);
         tried += 1;
-        if issued == LowerRead::Issued(Issued::Refused(Refused::NotOwed))
+        if issued == LowerRead::Issued(Issued::Refused(ReadRefused::NotOwed))
             || !state.device_configured()
         {
             break;

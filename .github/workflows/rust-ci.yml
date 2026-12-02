@@ -7,13 +7,14 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'clippy.toml'
+      - 'rust-toolchain.toml'
       - 'crates/**'
       - 'drivers/**'
       - 'tools/xtask/**'
       - 'tools/tracing/**'
       - '**/*.rs'
       - 'packaging/*.inx'
-      - 'README.md'
+      - '**/*.md'
       - '.github/workflows/rust-ci.yml'
       - '.github/scripts/rust-ci*.ps1'
   push:
@@ -23,13 +24,14 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'clippy.toml'
+      - 'rust-toolchain.toml'
       - 'crates/**'
       - 'drivers/**'
       - 'tools/xtask/**'
       - 'tools/tracing/**'
       - '**/*.rs'
       - 'packaging/*.inx'
-      - 'README.md'
+      - '**/*.md'
       - '.github/workflows/rust-ci.yml'
       - '.github/scripts/rust-ci*.ps1'
   workflow_dispatch:
@@ -42,7 +44,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUSTUP_TOOLCHAIN: '1.100.0'
   KIT_PACKAGE_VERSION: '10.0.28000.2526'
   Version_Number: '10.0.28000.0'
   LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
@@ -70,14 +71,14 @@ jobs:
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
         run: ./.github/scripts/rust-ci-scope.ps1 -EventName $env:EVENT_NAME -BaseSha $env:BASE_SHA -HeadSha $env:HEAD_SHA
 
   checks:
-    # The cheap whole-repository steps of `cargo xtask check`. None needs the WDK, so they run on
-    # Linux for every change, next to the scoped jobs.
-    name: File length, rustfmt and SPI dependencies
+    # The whole-repository steps of `cargo xtask check`. None needs the WDK, so they run on Linux
+    # for every change, next to the scoped jobs.
+    name: File length, rustfmt, SPI dependencies and documents
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -88,11 +89,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Rust and rustfmt
-        run: ./.github/scripts/rust-ci-toolchain.ps1 -Toolchain $env:RUSTUP_TOOLCHAIN -Components rustfmt
+      - name: Set up Rust (rust-toolchain.toml)
+        run: rustup toolchain install
 
-      - name: cargo xtask check lines fmt spi-deps
-        run: cargo xtask check lines fmt spi-deps
+      - name: cargo xtask check lines fmt spi-deps docs
+        run: cargo xtask check lines fmt spi-deps docs
 
   host:
     name: Host tests and Clippy
@@ -110,12 +111,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Rust and Clippy
-        run: ./.github/scripts/rust-ci-toolchain.ps1 -Toolchain $env:RUSTUP_TOOLCHAIN
+      - name: Set up Rust (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "v1-host-${{ env.RUSTUP_TOOLCHAIN }}"
+          prefix-key: "v1-host"
           workspaces: ". -> target"
 
       - name: Host tests and Clippy (${{ needs.scope.outputs.host_packages }})
@@ -140,22 +141,21 @@ jobs:
         shell: pwsh
     env:
       DRIVER_ARCH: ${{ matrix.arch }}
-      DRIVER_TARGET: ${{ matrix.target }}
       DRIVER_PACKAGES: ${{ matrix.packages }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Set up Rust and Clippy
-        run: ./.github/scripts/rust-ci-toolchain.ps1 -Toolchain $env:RUSTUP_TOOLCHAIN -Arch $env:DRIVER_ARCH -Target $env:DRIVER_TARGET
+      - name: Set up Rust (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Set up the Windows SDK and WDK (${{ matrix.arch }})
         run: ./.github/scripts/rust-ci.ps1 -Arch $env:DRIVER_ARCH
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "v2-kmdf-${{ matrix.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.KIT_PACKAGE_VERSION }}"
+          prefix-key: "v2-kmdf-${{ matrix.arch }}-${{ env.KIT_PACKAGE_VERSION }}"
           workspaces: |
             . -> target
             drivers -> target
@@ -180,31 +180,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            target: x86_64-pc-windows-msvc
-          - arch: arm64
-            target: aarch64-pc-windows-msvc
+        arch: [x64, arm64]
     defaults:
       run:
         shell: pwsh
     env:
       PACKAGE_ARCH: ${{ matrix.arch }}
-      PACKAGE_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Set up Rust
-        run: ./.github/scripts/rust-ci-toolchain.ps1 -Toolchain $env:RUSTUP_TOOLCHAIN -Arch $env:PACKAGE_ARCH -Target $env:PACKAGE_TARGET
+      - name: Set up Rust (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Set up the Windows SDK and WDK with the packaging tools (${{ matrix.arch }})
         run: ./.github/scripts/rust-ci.ps1 -Arch $env:PACKAGE_ARCH -PackagingTools
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "v1-package-${{ matrix.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.KIT_PACKAGE_VERSION }}"
+          prefix-key: "v1-package-${{ matrix.arch }}-${{ env.KIT_PACKAGE_VERSION }}"
           workspaces: |
             . -> target
             drivers -> target
@@ -213,7 +208,7 @@ jobs:
         run: cargo xtask package --arch $env:PACKAGE_ARCH --release
 
       - name: Check SYS versions against DriverVer
-        run: ./.github/scripts/rust-ci-package-version.ps1 -Arch $env:PACKAGE_ARCH
+        run: ./.github/scripts/rust-ci-package-version.ps1 -Arch $env:PACKAGE_ARCH -Unsigned
 
       - name: Check Cargo.lock files
         run: git diff --exit-code -- Cargo.lock drivers/Cargo.lock

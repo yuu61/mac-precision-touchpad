@@ -273,6 +273,9 @@ pub struct Model<X, S = ()> {
     /// Runs inside `WdfRequestSend`, after the send succeeded: another callback that gets there
     /// before the sender continues (a suspend, or the read's completion).
     pub during_send: Option<fn(&mut Self, Read, Memory, ReadTicket)>,
+    /// Runs once when a callback is about to take the pipeline lock: another callback that gets
+    /// there first.
+    pub before_lock: Option<fn(&mut Self)>,
     pub ext: X,
     /// Every memory object created, and whether it was deleted.
     pub memories: BTreeMap<Memory, bool>,
@@ -293,6 +296,7 @@ impl<X, S> Model<X, S> {
             format_call: "WdfIoTargetFormatRequestForInternalIoctl",
             during_format: None,
             during_send: None,
+            before_lock: None,
             ext,
             memories: BTreeMap::new(),
             next_read: 1,
@@ -527,6 +531,9 @@ impl<X, S> LowerReads for Model<X, S> {
     where
         F: FnOnce(&mut Framework, &mut ReadPipeline<Read, Upper, S>) -> T,
     {
+        if let Some(before_lock) = self.before_lock.take() {
+            before_lock(self);
+        }
         assert!(!self.fw.locked, "the pipeline lock is not recursive");
         self.fw.locked = true;
         let result = f(&mut self.fw, &mut self.pipeline);

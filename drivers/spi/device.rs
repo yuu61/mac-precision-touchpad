@@ -22,7 +22,7 @@ use wdk_sys::{
 
 use crate::{PROVIDER, keyword, queue};
 
-mod identify;
+pub(crate) mod identify;
 mod power;
 
 use identify::evt_device_prepare_hardware;
@@ -131,9 +131,10 @@ pub(crate) unsafe fn device_context<'a>(device: WDFDEVICE) -> Option<&'a DeviceC
 /// `AmtPtpDeviceSpiKmCreateDevice` (Device.c:24-164), `PASSIVE_LEVEL` (`PAGE`, as in C).
 ///
 /// In C order: PnP/power callbacks, `WdfDeviceCreate` (context `DEVICE_CONTEXT`), the lookaside list, the
-/// recovery timer, the local I/O target (NULL: `STATUS_INVALID_DEVICE_STATE`), the device interface and,
-/// only if that succeeded, the queues. Any failure returns its status (the framework then deletes the
-/// device). Two deliberate differences: the lookaside list is parented to the device instead of the
+/// recovery timer, the local I/O target (NULL: `STATUS_INVALID_DEVICE_STATE`) and the queues. Not in C:
+/// the read-retry timer and the pipeline lock, after the recovery timer. C also registered a device
+/// interface before the queues; nothing opened it, and the port registers none (PR #16). Any failure
+/// returns its status (the framework then deletes the device). Two deliberate differences: the lookaside list is parented to the device instead of the
 /// driver (SPI-B21, the C list leaked per device until unload), and the timer has
 /// `AutomaticSerialization = FALSE` (no effect under synchronization scope None; TRUE is a documented
 /// invalid combination with a passive-level timer under a dispatch-level device).

@@ -6,8 +6,10 @@ dependencies). This replaces `AmtPtpDriver.sln`, the driver `.vcxproj` files and
 
 ## Requirements
 
-- Rust stable with the `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` targets
-  (`rustup target add aarch64-pc-windows-msvc`).
+- The Rust toolchain pinned in [`rust-toolchain.toml`](../../rust-toolchain.toml), with Clippy,
+  rustfmt and the `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` targets. rustup selects it
+  for every cargo command in the repository, and `rustup toolchain install` there installs it. Use
+  `cargo +<toolchain>` to run another one.
 - Visual Studio Build Tools (MSVC linker, x64 and ARM64).
 - Windows SDK + WDK 10.0.28000 (or newer), including stampinf, Inf2Cat and InfVerif. An
   installed WDK and an eWDK prompt both work.
@@ -63,13 +65,14 @@ cargo xtask help
   with that version. It uses `drivers/target/packaging/` for build output so plain Cargo builds
   can use the crate version in their own build directory. The one package template is
   `packaging/AmtPtpDevice.inx` (see [One INF](#one-inf)). Then, for each arch:
-  1. It empties `target/package/<arch>/AmtPtpDevice/` and `target/package/<arch>/AmtPtpDevice.symbols/`,
-     so no stale `.cat`, `.inf` or `.pdb` is left. It also removes, when they exist, the shared
+  1. It empties `target/package/<arch>/AmtPtpDevice/` and `target/package/<arch>/AmtPtpDevice.symbols/`
+     (with `--sign`), or the same two directories under `target/package/<arch>/unsigned/` (without
+     it), so no stale `.cat`, `.inf` or `.pdb` is left. It also removes, when they exist, the shared
      `target/package/<arch>/symbols/` directory and the standalone `AmtPtpHidFilter/` and
      `AmtPtpHidFilter.symbols/` package directories of older xtask versions.
   2. It copies the binaries. KMDF `<Name>.dll` becomes `<Name>.sys`, because the INF
-     lists those filenames in its `[SourceDisksFiles]` section. The matching PDBs go to
-     `target/package/<arch>/AmtPtpDevice.symbols/`.
+     lists those filenames in its `[SourceDisksFiles]` section. The matching PDBs go to the
+     `AmtPtpDevice.symbols/` directory next to the package.
   3. It writes `packaging/AmtPtpDevice.inx` as `AmtPtpDevice.inf` with CRLF line endings. The
      `.inx` is LF in git.
   4. It runs `stampinf -f <inf> -d <date> -a amd64|arm64 -c AmtPtpDevice.cat -v <version> -k 1.31`.
@@ -108,6 +111,15 @@ cargo xtask help
   - `fmt`: `cargo fmt --all -- --check` in the host and driver workspaces.
   - `spi-deps`: `cargo tree` shows no `amtptp-usb-bt` among the normal and build dependencies of
     the MIT SPI driver, for each target.
+  - `docs`: every relative link of every Markdown file git lists names a file or folder git lists
+    (in the same case), and its anchor is one of the target's GitHub heading anchors, or a line
+    anchor (`#L29`) within a file that is not Markdown. Every path in backticks that starts with
+    `amtptp_core::`, `amtptp_usb_bt::` or `wdf_support::` names modules that exist and items that
+    occur in their code; the specs and the two history records (`usbum.md`,
+    `packaging-history.md`) are left out, and paths without a crate name are not checked. Then
+    `cargo doc --no-deps --workspace` runs in the host workspace with `-D warnings`. The driver
+    workspace's rustdoc is not checked: it needs the WDK, and the SPI driver's crate docs link to
+    private modules.
   - `host`: `cargo test` and Clippy on all targets in the host workspace (core crates and xtask).
   - `drivers`: Clippy in the driver workspace for each target, with `clippy-driver` as the
     compiler wrapper of `cargo check`. This also lints the shared WDF crate and the host crates
@@ -119,12 +131,17 @@ cargo xtask help
   `spi-deps` and `drivers` and defaults to `all`, as in CI. `--package` (repeatable) limits
   `host` and `drivers` to the listed packages, and a step skips itself when none of its
   workspace's packages is listed; CI's scoped jobs use it. All cargo runs use `--locked`.
+  In a pull request, [`rust-ci-scope.ps1`](../../.github/scripts/rust-ci-scope.ps1) picks the jobs
+  and packages that the changed files reach. Every job runs on a push to main, on a manual run,
+  and when xtask, the toolchain or the global configuration changes.
 
   [`.cargo/config.toml`](../../.cargo/config.toml) enables the `all`, `pedantic`, `nursery`, and
   `restriction` groups and records the reasons for individual exceptions. The Cargo manifests
   enable the `cargo` group and check dependency versions at the workspace level.
   [`clippy.toml`](../../clippy.toml) configures the lints, including allowances for test
-  assertions. Warnings fail `cargo xtask check`. The strict profile was verified with Clippy 1.100.
+  assertions. Warnings fail `cargo xtask check`. Because whole groups are denied, the lints that run
+  depend on the Clippy version: [`rust-toolchain.toml`](../../rust-toolchain.toml) pins it for
+  `cargo xtask check` and CI alike, so a toolchain change is where new lints show up.
   Fix lint findings in the code. For an unavoidable local exception, use
   `#[expect(lint, reason = "...")]` where the lint reliably fires. Document recurring
   exceptions once in the shared configuration.
@@ -140,11 +157,20 @@ target/package/<x64|arm64>/
   AmtPtpDevice.symbols/      AmtPtpDeviceUsbKm.pdb
                              AmtPtpDeviceSpiKm.pdb  AmtPtpHidFilter.pdb
                              AmtPtpBthFilter.pdb
+  unsigned/
+    AmtPtpDevice/            the same files, from a run without --sign
+    AmtPtpDevice.symbols/
 ```
+
+- A run with `--sign` writes the package to `target/package/<arch>/`, and a run without it to
+  `unsigned/` below that. An unsigned run never replaces the signed package that an install is
+  about to use: once one did, and Windows asked about the publisher. Packages that xtask wrote
+  before this split can still be unsigned in the upper directory.
 
 - The package directory contains the INF, CAT and binaries. Pass the directory to
   `New-CabinetFile -ContentDirectory` after dot-sourcing [the CAB script](../../packaging/New-CabinetFile.ps1).
-- The directory does not record the profile. A dev-profile `package` overwrites a release one.
+- The directory does not record the profile. A dev-profile `package` overwrites a release one
+  with the same signing.
   Use `--release` for anything you distribute.
 - The `.symbols` directory is emptied together with the package, so its PDBs always match the
   package's binaries (every link stamps a new PDB GUID).

@@ -6,7 +6,7 @@
 #   make test                          # host tests and host/KMDF Clippy only
 #   make build                        # host arch, release
 #   make build ARCH=all PROFILE=debug  # x64 + arm64, debug
-#   make package ARCH=all              # unsigned release packages under target/package/
+#   make package ARCH=all              # unsigned release packages under target/package/<arch>/unsigned/
 #   make sign                          # build, package, sign (auto-select cert), and verify
 #   make sign ARCH=all DRIVER_VERSION=1.2.3.4
 #   make sign SIGN_THUMBPRINT=<sha1> TIMESTAMP_URL=http://timestamp.digicert.com
@@ -83,6 +83,9 @@ RESOLVED_SIGN_ARGS :=
 endif
 
 SIGN_FLAG := $(if $(strip $(RESOLVED_SIGN_ARGS)),--sign $(RESOLVED_SIGN_ARGS))
+# verify-package checks the package that `package` wrote: unsigned/ unless SIGN_* is set. `sign`
+# always signs (with the test certificate when SIGN_* is unset), so it clears the flag.
+VERIFY_PACKAGE_FLAG := $(if $(strip $(RESOLVED_SIGN_ARGS)),,-Unsigned)
 PS_DRIVER_VERSION_ARG := $(if $(strip $(DRIVER_VERSION)),-DriverVersion "$(DRIVER_VERSION)")
 PS_TIMESTAMP_ARG := $(if $(strip $(TIMESTAMP_URL)),-TimestampUrl "$(TIMESTAMP_URL)")
 
@@ -142,6 +145,7 @@ else
 	$(PWSH) -NoProfile -File $(SIGN_SCRIPT) -Action package -Arch $(ARCH) -BuildProfile $(PROFILE) -Cargo "$(CARGO)" $(PS_DRIVER_VERSION_ARG) $(PS_TIMESTAMP_ARG) -TestCertSubject "$(TEST_CERT_SUBJECT)" -TestCertFile "$(TEST_CERT_FILE)"
 endif
 
+sign: VERIFY_PACKAGE_FLAG :=
 sign: package-sign verify-package verify-sign
 
 test-cert:
@@ -173,7 +177,7 @@ check-spi-deps:
 	$(CARGO) xtask check spi-deps $(CHECK_ARCH_FLAG)
 
 verify-package:
-	$(foreach arch,$(TARGET_ARCHES),$(PWSH) -NoProfile -File .github/scripts/rust-ci-package-version.ps1 -Arch $(arch)$(NEWLINE))
+	$(foreach arch,$(TARGET_ARCHES),$(PWSH) -NoProfile -File .github/scripts/rust-ci-package-version.ps1 -Arch $(arch) $(VERIFY_PACKAGE_FLAG)$(NEWLINE))
 
 verify-sign:
 	$(PWSH) -NoProfile -File $(SIGN_SCRIPT) -Action verify -Arch $(ARCH)

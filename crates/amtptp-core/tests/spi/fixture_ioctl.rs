@@ -1,13 +1,17 @@
 //! Replays `ioctl.txt`: internal-IOCTL routing, unsupported codes, `IOCTL_HID_GET_STRING` forwarding and
 //! `IOCTL_HID_READ_REPORT` dispatch per `DeviceStatus`.
+//!
+//! The routing and `GET_STRING` are the driver crate's dispatch, checked against
+//! [`classify_internal_ioctl`]. `READ_REPORT` runs [`amtptp_core::spi::io::read_report`] on the model
+//! ([`Device`]), on a device brought to the record's `DeviceStatus` by its own callbacks, and its
+//! framework calls are compared with C's.
 
 use super::common;
+use crate::fixture_power::{c_calls, port_calls};
+use crate::model::Device;
 
 use amtptp_core::hid::ioctl::InternalIoctl;
-use amtptp_core::hid::status::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
-use amtptp_core::io::read_tracker::ReadTracker;
 use amtptp_core::spi::ioctl::{NOT_SUPPORTED_STATUS, classify_internal_ioctl};
-use amtptp_core::spi::session::{DeviceStatus, SpiSession};
 use common::{Record, Tally, load, wdf_failures};
 
 const UNSUPPORTED: &str = "driver: NotSupported -> c00000bb";
@@ -17,24 +21,19 @@ const STRING_FAIL: &str =
 const READ_QUEUED: &str = "READ_REPORT queued; lower read decided by DeviceStatus";
 const READ_FWD_FAIL: &str = "framework: WdfRequestForwardToIoQueue failed -> completed with it";
 
-/// A session in the record's `ds_in` state, reached through its power transitions.
-#[must_use]
-fn session_in(ds: u32) -> SpiSession {
-    let mut session = SpiSession::new();
-    match ds {
-        0 => {}
-        2 => session.enter_d0(),
-        1 => {
-            session.enter_d0();
-            let _switched = session.mode_switched(&ReadTracker::<u32>::new(), STATUS_SUCCESS);
-        }
-        _ => {
-            session.enter_d0();
-            let _switched = session.mode_switched(&ReadTracker::<u32>::new(), STATUS_UNSUCCESSFUL);
-        }
+/// A device in the record's `ds_in` state, reached through its callbacks: 0 (D3) after
+/// `PrepareHardware`, 2 (unconfigured) after `D0Entry`, 1 (configured) after a successful mode
+/// switch.
+fn device_in(ds: u32) -> Device {
+    let mut dev = Device::new();
+    if ds != 0 {
+        let _ret = dev.step("D0Entry(prev=D3)", &[]);
     }
-    assert_eq!(session.status() as u32, ds);
-    session
+    if ds == 1 {
+        let _ret = dev.step("SelfManagedIoInit(lower_setfeature=00000000)", &[]);
+    }
+    assert_eq!(dev.status() as u32, ds);
+    dev
 }
 
 fn get_status_from_ops(r: &Record) -> i32 {
@@ -53,7 +52,6 @@ fn internal_ioctl_routing() {
     let mut tally = Tally::default();
     for r in &recs {
         let ctx = format!("ioctl.txt:{} {}", r.line, r.case());
-        let session = session_in(r.dec("ds_in"));
         let q_in: usize = r.dec("q_in");
         let wdf = wdf_failures(r);
         let (completed, status, q_out, lower_reads): (&str, Option<i32>, usize, u32) =
@@ -74,23 +72,26 @@ fn internal_ioctl_routing() {
                     }
                 }
                 InternalIoctl::ReadReport => {
-                    if let Some((f, s)) = wdf.first() {
-                        assert_eq!(f, "WdfRequestForwardToIoQueue", "{ctx}");
+                    assert_eq!(q_in, 0, "{ctx}");
+                    let mut dev = device_in(r.dec("ds_in"));
+                    let outlen: usize = r.dec("outlen");
+                    let _ret = dev.step(&format!("READ_REPORT(u1,outlen={outlen})"), &wdf);
+                    assert_eq!(
+                        port_calls(&dev),
+                        c_calls(r.get("ops"), None),
+                        "{ctx}: calls {:?}",
+                        dev.calls
+                    );
+                    let parked = usize::from(dev.hidq() == "u1");
+                    let sent = u32::from(dev.inflight() == "l1");
+                    if let Some(status) = dev.io.fw.uppers[&1].completed {
+                        assert_eq!(wdf[0].0, "WdfRequestForwardToIoQueue", "{ctx}");
                         tally.add(READ_FWD_FAIL);
-                        (
-                            "1",
-                            Some(u32::from_str_radix(s, 16).unwrap() as i32),
-                            q_in,
-                            0,
-                        )
+                        ("1", Some(status), parked, sent)
                     } else {
+                        assert!(wdf.is_empty(), "{ctx}");
                         tally.add(READ_QUEUED);
-                        let issue = session.is_configured();
-                        assert_eq!(
-                            issue,
-                            session.status() == DeviceStatus::D0ActiveAndConfigured
-                        );
-                        ("queued", None, q_in + 1, u32::from(issue))
+                        ("queued", None, parked, sent)
                     }
                 }
                 other @ (InternalIoctl::GetDeviceDescriptor

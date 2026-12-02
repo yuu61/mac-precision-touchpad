@@ -2,28 +2,30 @@
 //! framework calls.
 //!
 //! The driver crate implements [`SpiIo`] (and the traits of [`crate::io::pipeline`]) with one
-//! framework call per method and calls these functions from its callbacks. The host tests implement
+//! framework call per method (the registry read of [`SpiIo::query_desired_report_type`] is three)
+//! and calls these functions from its callbacks. The host tests implement
 //! the same traits with a recording model, so they run what the driver runs.
 //!
-//! The read path is here; PnP, power and the timers are in `power`.
+//! The read path is here; `PrepareHardware`, PnP, power and the timers are in `power`.
 
 mod power;
 
 pub use power::{
-    D0Exited, RecoveryTimer, SelfManagedIo, Suspended, d0_entry, d0_exit, read_retry_timer,
-    recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
+    D0Exited, RecoveryTimer, SelfManagedIo, Suspended, d0_entry, d0_exit, prepare_hardware,
+    read_retry_timer, recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
 };
 
 use crate::hid::status::{NtStatus, nt_success};
 use crate::io::pipeline::{
-    self, Clock as _, CompletedRead, Delivered, DeliveryStep, Issued, LockedReads as _, LowerReads,
-    owed_reads,
+    self, Clock as _, CompletedRead, Delivered, DeliveryStep, Issued, LowerReads, ReadRefused,
+    admit_owed, owed_reads,
 };
 use crate::io::read_tracker::LowerReadOrigin;
-use crate::spi::device::SpiTrackpadInfo;
+use crate::spi::device::{DESIRED_REPORT_TYPE_VALUE_LEN, SpiTrackpadInfo};
 use crate::spi::feature;
 use crate::spi::runtime::DeviceRuntime;
-use crate::spi::session::{ClaimRefused, ReadFailure, ReplenishAction, SpiSession};
+use crate::spi::session::{ReadFailure, ReplenishAction, SpiSession};
+use crate::spi::wire::LOWER_ATTRIBUTES_LEN;
 
 /// Why the driver gives up on the device ([`SpiIo::fail_device`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +59,19 @@ pub trait SpiIo: LowerReads<Target = (), Session = SpiSession> {
 
     /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`.
     fn fail_device(&mut self, reason: Escalation);
+
+    /// [`crate::spi::wire::LOWER_ATTRIBUTES_IOCTL`] to the local I/O target, sent synchronously with
+    /// `attributes` as its output buffer. Only called from [`prepare_hardware`], at `PASSIVE_LEVEL`.
+    fn query_lower_attributes(&mut self, attributes: &mut [u8; LOWER_ATTRIBUTES_LEN]) -> NtStatus;
+
+    /// Opens the driver's `Parameters` key ([`crate::spi::device::PARAMETERS_KEY_ACCESS`]), reads
+    /// [`crate::spi::device::DESIRED_REPORT_TYPE_VALUE_NAME`] into `value` (a value length of
+    /// [`DESIRED_REPORT_TYPE_VALUE_LEN`]) and closes the key. Returns the status of the query, or
+    /// `None` when the key does not open. Only called from [`prepare_hardware`], at `PASSIVE_LEVEL`.
+    fn query_desired_report_type(
+        &mut self,
+        value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
+    ) -> Option<NtStatus>;
 }
 
 /// What [`read_report`] did with an upper read.
@@ -68,7 +83,7 @@ pub enum ReadReport {
     /// one when the device becomes configured ([`issue_backlog_reads`]).
     Parked,
     /// The read is parked and `issue_lower_read` ran.
-    Issued(Issued<ClaimRefused>),
+    Issued(Issued<ReadRefused>),
 }
 
 /// `IOCTL_HID_READ_REPORT`: parks the read and, while the device is configured, issues one lower
@@ -84,16 +99,14 @@ pub fn read_report<Io: SpiIo>(io: &mut Io, upper: Io::Upper) -> ReadReport {
     }
 }
 
-/// Issues one lower read, for a parked upper read that no read in flight serves: the dispatch path
-/// and the backlog both issue reads, and only the decision under the lock keeps them from issuing
-/// two for one upper read (audit R8-6). A framework failure counts against the read-retry budget
-/// ([`note_read_failure`]); the upper read stays parked either way.
-pub(crate) fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
+/// Issues one lower read, for a parked upper read that no read in flight serves, while the device is
+/// configured ([`admit_owed`]): the dispatch path and the backlog both issue reads, and only the
+/// decision under the lock keeps them from issuing two for one upper read (audit R8-6). A framework
+/// failure counts against the read-retry budget ([`note_read_failure`]); the upper read stays parked
+/// either way.
+pub(crate) fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ReadRefused> {
     let issued = pipeline::issue_lower_read(io, (), |locked, reads, session, read| {
-        if session.is_configured() && owed_reads(locked, reads) == 0 {
-            return Err(ClaimRefused::NotOwed);
-        }
-        session.admit(reads, read)
+        admit_owed(locked, reads, session.is_configured(), read)
     });
     if matches!(issued, Issued::Failed(_)) {
         let action = io.with_pipeline(|_, pipeline| {
@@ -107,18 +120,32 @@ pub(crate) fn issue_lower_read<Io: SpiIo>(io: &mut Io) -> Issued<ClaimRefused> {
 }
 
 /// Issues one lower read for every parked upper read that none in flight serves, while the device
-/// is configured. Returns how many it issued.
+/// is configured. Returns how many were sent.
+///
+/// Stops at the first read that is refused (another path issued the rest, the device was suspended,
+/// or every slot is taken), and at a read that could not be issued and failed the device. Another
+/// failure arms the read-retry timer, or belongs to the round that armed it, and the loop goes on.
 pub fn issue_backlog_reads<Io: SpiIo>(io: &mut Io) -> usize {
-    let missing = io.with_pipeline(|locked, pipeline| {
-        let parked = locked.parked_read_count();
-        pipeline.session.backlog_reads(&pipeline.reads, parked)
+    let owed = io.with_pipeline(|locked, pipeline| {
+        if pipeline.session.is_configured() {
+            owed_reads(locked, &pipeline.reads)
+        } else {
+            0
+        }
     });
-    for _ in 0..missing {
-        if issue_lower_read(io) == Issued::Refused(ClaimRefused::NotOwed) {
-            break;
+    let mut sent = 0_usize;
+    for _ in 0..owed {
+        match issue_lower_read(io) {
+            Issued::Sent => sent += 1,
+            Issued::Refused(_) => break,
+            Issued::Failed(_) => {
+                if !io.with_pipeline(|_, pipeline| pipeline.session.is_configured()) {
+                    break;
+                }
+            }
         }
     }
-    missing
+    sent
 }
 
 /// Acts on [`SpiSession::read_failed`]: arms the read-retry timer, or fails the device once the

@@ -2,7 +2,7 @@
 
 These files record what the **original C driver** `src/AmtPtpHidFilter` actually does. They were
 produced by compiling and running the real C sources on the host, not by reading them. The Rust
-port (`amtptp-hidfilter-core` and the `AmtPtpHidFilter` driver crate) replays them as ground truth.
+port (`amtptp_usb_bt::bluetooth` and the `AmtPtpHidFilter` driver crate) replays them as ground truth.
 The C sources are deleted after the port, so this file is the only record of how they were produced.
 
 | File | Records | Content |

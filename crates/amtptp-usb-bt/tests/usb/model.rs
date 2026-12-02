@@ -7,6 +7,7 @@ pub mod framework;
 use amtptp_core::hid::status::Completion;
 use amtptp_core::io::pipeline::park_upper_read;
 use amtptp_usb_bt::usb::reader::ReaderIo;
+use amtptp_usb_bt::usb::state::DeviceState;
 use framework::{Model, Upper};
 
 /// What the USB driver adds to the framework model: its mode-recovery work item, its mode-retry
@@ -17,6 +18,8 @@ pub struct UsbFramework {
     pub recovery_queued: bool,
     /// `WdfDeviceSetFailed` calls.
     pub failed: usize,
+    /// The device state, for a callback that runs inside another one (`Model::before_lock`).
+    pub state: Option<&'static DeviceState>,
 }
 
 pub type Usb = Model<UsbFramework>;

@@ -14,8 +14,8 @@ pub const APPLE_VENDOR_ID: u16 = 0x05ac;
 
 /// `SPI_TRACKPAD_INFO` (Device.h): the coordinate range of one trackpad model.
 ///
-/// Only `x_min` and `y_max` are used by the input path (spec §7.3); `x_max` and `y_min` are stored but
-/// never read, as in C.
+/// C's input path read only `x_min` and `y_max` (spec §7.3). The port reads all four: each coordinate
+/// is clamped to the span of its axis (SPI-B19, `input::build_report`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpiTrackpadInfo {
     /// `VendorId`.
@@ -24,9 +24,9 @@ pub struct SpiTrackpadInfo {
     pub product_id: u16,
     /// `XMin`: subtracted from the raw X coordinate.
     pub x_min: i16,
-    /// `XMax`: never read.
+    /// `XMax`: with `x_min`, the X span that X is clamped to.
     pub x_max: i16,
-    /// `YMin`: never read.
+    /// `YMin`: with `y_max`, the Y span that Y is clamped to.
     pub y_min: i16,
     /// `YMax`: the raw Y coordinate is subtracted from it (Y is inverted).
     pub y_max: i16,
@@ -339,7 +339,8 @@ pub const PARAMETERS_KEY_ACCESS: u32 = 0x0002_0019;
 /// uninitialized, so a 1-3 byte value had garbage upper bytes). The value type and returned length are not
 /// checked, as in C, so any value of up to 4 bytes is accepted. Returns `None` when the query failed
 /// (`!NT_SUCCESS`, e.g. missing value or `STATUS_BUFFER_OVERFLOW` for a larger value). When the key could
-/// not be opened, the glue passes `None` to [`DeviceConfig::apply_desired_report_type`] directly.
+/// not be opened, [`crate::spi::io::prepare_hardware`] passes `None` to
+/// [`DeviceConfig::apply_desired_report_type`] directly.
 #[must_use]
 pub const fn desired_report_type_value(
     query_status: NtStatus,
