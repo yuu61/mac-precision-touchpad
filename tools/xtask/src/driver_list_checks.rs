@@ -83,7 +83,8 @@ fn trace_provider(lib_rs: &str) -> (String, String) {
 }
 
 /// Each driver's trace provider is `<binary>TraceProvider`, and the WPR profile collects
-/// exactly those providers and lists them in its header comment.
+/// exactly those providers and lists them in its header comment. Each provider asks for nonpaged
+/// buffers: WPR's default paged buffers take no event from a kernel-mode provider.
 #[test]
 fn trace_providers_match_the_wpr_profile() {
     let profile = read("tools/tracing/AmtPtpDevice.wprp");
@@ -97,7 +98,9 @@ fn trace_providers_match_the_wpr_profile() {
         let lib_rs = fs::read_to_string(member.join("lib.rs")).unwrap();
         let (name, id) = trace_provider(&lib_rs);
         assert_eq!(name, format!("{}TraceProvider", driver.binary));
-        let element = format!("<EventProvider Id=\"EventProvider_{name}\" Name=\"{id}\" />");
+        let element = format!(
+            "<EventProvider Id=\"EventProvider_{name}\" Name=\"{id}\" NonPagedMemory=\"true\" />"
+        );
         assert!(profile.contains(&element), "WPR profile has no {element}");
         let reference = format!("<EventProviderId Value=\"EventProvider_{name}\" />");
         assert!(
