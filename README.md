@@ -60,19 +60,11 @@ The drivers are written in Rust on top of [windows-drivers-rs](https://github.co
 | [`tools/`](tools/) | The `xtask` build and packaging utility and the WPR profile in `tracing/` for all four drivers. |
 | [`docs/`](docs/) | The [architecture](docs/architecture.md) overview, and in [`rust-port/`](docs/rust-port/) the port records and the driver packaging guide. |
 
-The host crates are organized by subject; every public item has one path.
+The host crates are organized by subject; every public item has one path. The
+[architecture overview](docs/architecture.md#code-layout) lists their modules, with each one's
+licence and responsibility.
 
-| Module | Responsibility |
-|---|---|
-| [`amtptp_core::domain`](crates/amtptp-core/src/domain.rs) | The contact tracker (identity, confidence and liftoff across frames), the reporting settings `SET_FEATURE` writes, and the use case that applies them to decoded observations. |
-| [`amtptp_core::hid`](crates/amtptp-core/src/hid.rs) | HID wire formats: descriptors, feature and input reports (30 or 50 bytes), IOCTL codes and statuses. |
-| [`amtptp_core::io`](crates/amtptp-core/src/io.rs) | The read pipeline the drivers share: lower reads in flight, the order of upper completions, the Scan Time clock and failure runs. |
-| [`amtptp_core::spi`](crates/amtptp-core/src/spi.rs) | The SPI driver's logic. |
-| [`amtptp_usb_bt::wellspring`](crates/amtptp-usb-bt/src/wellspring.rs) | Apple packet formats and geometry shared by USB and Bluetooth. |
-| [`amtptp_usb_bt::usb`](crates/amtptp-usb-bt/src/usb.rs) | The USB driver's logic: model table, mode state, lifecycle, reader and features. |
-| [`amtptp_usb_bt::bluetooth`](crates/amtptp-usb-bt/src/bluetooth.rs) | The Bluetooth filters' logic: device state, the read pipeline, and the SDP augmentation and report padding of the lower filter (`bth`). |
-
-The [KMDF callbacks](drivers/) handle Windows requests, queues and power events and call into these modules.
+The [KMDF callbacks](drivers/) handle Windows requests, queues and power events and call into the host crates.
 
 Host tests replay the C driver fixtures from the two crates' `tests/` directories.
 
