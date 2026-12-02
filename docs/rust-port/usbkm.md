@@ -97,6 +97,10 @@ Details:
   documents the C PagedPool. The port asserts NonPagedPoolNx (B27).
 - **input_*.txt**:
   - The `kind=defaults` line is consumed as the defaults of the 1000 random records (bucket `defaults_line`).
+  - Of the successful reports, 278, 242, 287, 280 and 305 (`027a`, `027b`, `027c`, `027d`, `ffff`) are compared
+    byte for byte with C, with ScanTime 0. The others differ from C only by the Step 2 fixes (KM-B18, KM-B19) and are
+    compared with the spec model of those fixes. So are the reports of the `data_error` records, which C failed and
+    the port completes with a report.
   - The 22 `unreachable_state` records (gates off, `LastReportTime != frequency`) are **asserted**, not skipped. The
     gates are core inputs. The C recorded ScanTime as 0; the port's first report of a session is 0 too, and the test
     compares the ScanTime bytes with 0 (KM-B1).

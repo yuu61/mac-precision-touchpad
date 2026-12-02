@@ -40,6 +40,7 @@ const LENGTH_GATE: &str = "driver length gate: (LONG)len < 46 -> c000009c";
 const FW_RETRIEVE: &str = "framework: WdfRequestRetrieveOutputMemory c0000023 (outlen 0)";
 const FW_COPY: &str = "framework: WdfMemoryCopyFromBuffer c0000023 (outlen < 30)";
 const SHORT_FRAME: &str = "P3: contact data shorter than NumOfFingers declares -> c000009c";
+const OVERSIZE: &str = "P3: Information above the 1024-byte buffer -> c000009c";
 /// Offset of `ContactCount` in the 30-byte SPI report.
 const CONTACT_COUNT_OFFSET: usize = 28;
 /// Offset of `IsButtonClicked` in the 30-byte SPI report.
@@ -175,8 +176,12 @@ struct Expect {
     family: Family,
     pids: &'static [u16],
     delivered: usize,
+    /// Of `delivered`, the reports compared byte for byte with C's (the others differ from C only
+    /// by the Step 2 fixes, and are compared with the spec model).
+    exact_c: usize,
     length_gate: usize,
     short_frames: usize,
+    oversize: usize,
     fw_retrieve: usize,
     fw_copy: usize,
 }
@@ -242,14 +247,7 @@ fn replay(e: &Expect) -> Tally {
                 "{ctx}: oversize frame (> 1024)"
             );
             assert_eq!(qpc_calls, 0, "{ctx}: no clock sample for an oversize frame");
-            let outlen: usize = r.dec("outlen");
-            tally.add(if outlen == 0 {
-                FW_RETRIEVE
-            } else if outlen < REPORT_LEN {
-                FW_COPY
-            } else {
-                DELIVERED
-            });
+            tally.add(OVERSIZE);
             continue;
         }
         assert!(
@@ -304,9 +302,9 @@ fn replay(e: &Expect) -> Tally {
             r, &ctx, &buffer, info, status, &out,
         ));
     }
-    assert!(
-        exact_c_matches > 0,
-        "{}: expected unaffected C-matching records",
+    assert_eq!(
+        exact_c_matches, e.exact_c,
+        "{}: delivered reports compared byte for byte with C",
         e.file
     );
     assert_eq!(b9, e.b9, "{}: b9 records", e.file);
@@ -315,6 +313,7 @@ fn replay(e: &Expect) -> Tally {
     assert_eq!(tally.get(DELIVERED), e.delivered, "{}", e.file);
     assert_eq!(tally.get(LENGTH_GATE), e.length_gate, "{}", e.file);
     assert_eq!(tally.get(SHORT_FRAME), e.short_frames, "{}", e.file);
+    assert_eq!(tally.get(OVERSIZE), e.oversize, "{}", e.file);
     assert_eq!(
         tally.total(),
         e.records,
@@ -332,9 +331,11 @@ fn input_f1() {
         b9: 94,
         family: Family::F1,
         pids: &[0x0275, 0x0279, 0x0290, 0x0291],
-        delivered: 834,
+        delivered: 827,
+        exact_c: 502,
         length_gate: 103,
         short_frames: 302,
+        oversize: 7,
         fw_retrieve: 1,
         fw_copy: 2,
     });
@@ -348,9 +349,11 @@ fn input_f2() {
         b9: 97,
         family: Family::F2,
         pids: &[0x0272, 0x0273],
-        delivered: 756,
+        delivered: 747,
+        exact_c: 465,
         length_gate: 89,
         short_frames: 326,
+        oversize: 9,
         fw_retrieve: 1,
         fw_copy: 2,
     });
@@ -364,9 +367,11 @@ fn input_f3a() {
         b9: 101,
         family: Family::F3a,
         pids: &[0x0276, 0x0277],
-        delivered: 778,
+        delivered: 772,
+        exact_c: 462,
         length_gate: 92,
         short_frames: 301,
+        oversize: 6,
         fw_retrieve: 1,
         fw_copy: 2,
     });
@@ -380,9 +385,11 @@ fn input_f3b() {
         b9: 92,
         family: Family::F3b,
         pids: &[0x0278],
-        delivered: 701,
+        delivered: 692,
+        exact_c: 433,
         length_gate: 100,
         short_frames: 336,
+        oversize: 9,
         fw_retrieve: 1,
         fw_copy: 2,
     });

@@ -306,7 +306,10 @@ fn replay(case: &Case<'_>, prev_out: Option<&str>, exact_c_matches: &mut usize) 
     bucket
 }
 
-fn replay_file(name: &str, total: usize, expected: &[(&str, usize)]) {
+/// Replays `name`: `total` records in the buckets of `expected`, and `exact_c` successful reports
+/// compared byte for byte with C's (the others differ from C only by the Step 2 fixes, and are
+/// compared with the spec model).
+fn replay_file(name: &str, total: usize, exact_c: usize, expected: &[(&str, usize)]) {
     let records = load(name);
     let defaults = &records[0];
     assert_eq!(defaults.req("kind"), "defaults");
@@ -321,11 +324,11 @@ fn replay_file(name: &str, total: usize, expected: &[(&str, usize)]) {
         tally.add(replay(&case, prev_out.as_deref(), &mut exact_c_matches));
         prev_out = Some(out_hex(&case));
     }
-    assert!(
-        exact_c_matches > 0,
-        "{name}: expected unaffected C-matching records"
-    );
     tally.assert_exact(name, total, expected);
+    assert_eq!(
+        exact_c_matches, exact_c,
+        "{name}: reports compared byte for byte with C"
+    );
 }
 
 const fn expected(edge: usize) -> [(&'static str, usize); 8] {
@@ -343,25 +346,25 @@ const fn expected(edge: usize) -> [(&'static str, usize); 8] {
 
 #[test]
 fn input_027a() {
-    replay_file("input_027a.txt", 1134, &expected(105));
+    replay_file("input_027a.txt", 1134, 278, &expected(105));
 }
 
 #[test]
 fn input_027b() {
-    replay_file("input_027b.txt", 1134, &expected(105));
+    replay_file("input_027b.txt", 1134, 242, &expected(105));
 }
 
 #[test]
 fn input_027c() {
-    replay_file("input_027c.txt", 1134, &expected(105));
+    replay_file("input_027c.txt", 1134, 287, &expected(105));
 }
 
 #[test]
 fn input_027d() {
-    replay_file("input_027d.txt", 1134, &expected(105));
+    replay_file("input_027d.txt", 1134, 280, &expected(105));
 }
 
 #[test]
 fn input_ffff() {
-    replay_file("input_ffff.txt", 1145, &expected(116));
+    replay_file("input_ffff.txt", 1145, 305, &expected(116));
 }

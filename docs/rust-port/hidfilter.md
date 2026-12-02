@@ -125,7 +125,8 @@ The port's identity and input layout are constants, so C's state fields for them
 * **Removed**: the 30 records of another vendor ID (`vid-*` and about 2% of the random ones), which C failed with `WdfDeviceSetFailed(NoRestart)` before reading the packet. The other records all have the Bluetooth layout (header 4, finger record 9, button byte 1).
 * 1 outmem_fail and 1 copy_fail assert the HF-B9 fix: the upper request is completed with `0xC0000023` and `Information` is untouched.
 * Every record completes successfully (C never read the status). 47 records assert the HF-B29 fix (`Information` above 1024: the 3 s timer instead of the C outcome) and 112 the HF-B8 fix (byte 0 not 0x31: the work item instead). The C act of these 159 records was complete 145, timer3s 13, workitem 1 (`Information` 0x1_0000_0000, an empty read for C).
-* `out` is compared exactly, because the port zero-initialises (HF-B4), and the uninitialised C bits are 0 in `out`.
+* Every complete report is compared with the spec model of the Step 2 fixes. 236 of the 1197 are also compared byte for byte with C's `out`, with ScanTime 0: the port zero-initialises (HF-B4), and the uninitialised C bits are 0 in `out`. The other 961 differ from C by the Step 2 fixes (HF-B2, HF-B4, HF-B5).
+* The 1383 records with a `0x31` report of 1 to 139 bytes are replayed a third time as the data source delivers them: padded (`bth::pad_interrupt_payload`), completed with `Information` 140 and unpadded. Each ends as its raw replay did: complete 1197, timer3s 158, noupper 26, outmem_fail 1, copy_fail 1.
 * 9 records are `ub=int_min_neg`.
 * `rand` records are checked against the README 3.2 `ev` sequence for their `act`.
 

@@ -25,7 +25,7 @@ The policy terms come from the [behavior policy](README.md#behavior-policy):
 | SPI-B6 | FIXED (P3) | `ContactCount` is `min(NumOfFingers, 5)`. A lower read that does not hold every finger record `NumOfFingers` declares (`46 + 30 * n` bytes) completes the upstream read with `STATUS_DEVICE_DATA_ERROR` (`input::check_declared_fingers`). |
 | SPI-B7 | FIXED (Step 2) | `amtptp_core::domain::ContactTracker` assigns persistent slot IDs `0..=4` by nearest-neighbor matching, synthesizes 1-frame `TipSwitch = 0` liftoff reports, and latches `Confidence = 0` palms. The SPI descriptors declare a contact-ID logical maximum of 4 (`SPI_CONTACT_ID_LOGICAL_MAX`), include `GLOBAL_RESET` after all five finger collections and `Scan Time`, and set `Input Mode` logical maximum to 3 (`519` bytes). |
 | SPI-B8 | FIXED (PR #7) | `amtptp_core::io::scan_time::ScanClock` reports the time since the first report of the session in 100 µs units: the first report is 0 and the 16-bit value wraps every 6.5536 s. D0Entry and every successful SelfManagedIo init, restart or recovery cache the QPC frequency and start a new session (`runtime::DeviceRuntime`). The read path samples the counter, the return value of `KeQueryPerformanceCounter(NULL)`, once after the length gates. |
-| SPI-B9a | PRESERVED (P3) | The lower `IoStatus.Status` is ignored. Only `(LONG)Information >= 46` is checked (`input::lower_read_length`). |
+| SPI-B9a | PRESERVED (P3) | The lower `IoStatus.Status` is ignored. Only the length is checked (`input::lower_read_length`): `(LONG)Information >= 46`, as in C, and `Information <= 1024`, the lookaside buffer. A longer read completes the upstream read with `STATUS_DEVICE_DATA_ERROR` (P3: C built a report from the 1024 bytes and delivered it). |
 | SPI-B9b | PRESERVED (P3) | When the length is below 46, the request completes with `STATUS_DEVICE_DATA_ERROR`. The "re-enable" that C traces is never performed. |
 | SPI-B9c | FIXED (P2) | Packet bytes at or past `min((LONG)Information, 1024)` read as 0 (`input::SpiPacket`). C read stale or uninitialized lookaside bytes there. The fixtures compare `out_tail0` on `b9=1` records. |
 | SPI-B10 | FIXED (P2), required of the glue (stage 2) | The use-after-free is removed. In the completion routine the glue reads the memory handle first, then deletes the lower request, then the memory. |
@@ -90,10 +90,10 @@ Some records have a result decided by the stub KMDF (a `wdf=` entry). For those,
 
 | File | Records | Buckets (count) |
 |---|---|---|
-| `input_f1.txt` | 1242 | report delivered 834; length gate `c000009c` 103; frame shorter than its declared fingers `c000009c` 302 (P3, includes the 94 `b9=1` records); framework `RetrieveOutputMemory` (outlen 0) 1; framework `MemoryCopyFromBuffer` (outlen < 30) 2. Delivered reports are compared with `ContactCount` clamped to 5 (P3). |
-| `input_f2.txt` | 1174 | 756 / 89 / 326 / 1 / 2; `b9=1` 97 |
-| `input_f3a.txt` | 1174 | 778 / 92 / 301 / 1 / 2; `b9=1` 101 |
-| `input_f3b.txt` | 1140 | 701 / 100 / 336 / 1 / 2; `b9=1` 92 |
+| `input_f1.txt` | 1242 | report delivered 827, of which 502 are compared byte for byte with C and the rest with the spec model (they differ from C only by the Step 2 fixes); length gate `c000009c` 103; frame shorter than its declared fingers `c000009c` 302 (P3, includes the 94 `b9=1` records); `Information` above the 1024-byte buffer `c000009c` 7 (P3, SPI-B9a: C delivered them); framework `RetrieveOutputMemory` (outlen 0) 1; framework `MemoryCopyFromBuffer` (outlen < 30) 2. Delivered reports are compared with `ContactCount` clamped to 5 (P3). |
+| `input_f2.txt` | 1174 | 747 (465 with C) / 89 / 326 / 9 / 1 / 2; `b9=1` 97 |
+| `input_f3a.txt` | 1174 | 772 (462 with C) / 92 / 301 / 6 / 1 / 2; `b9=1` 101 |
+| `input_f3b.txt` | 1140 | 692 (433 with C) / 100 / 336 / 9 / 1 / 2; `b9=1` 92 |
 | `feature.txt` | 572 | GET 278: success 12, driver error 266. SET 294: success 21, driver error 260, SET 0x06 decoded from byte 1 13 (P3, includes the 2 `oob=1` records). None has `wdf`. |
 | `descriptors.txt` | 85 | driver success 63; `STATUS_NOT_FOUND` from injected states 10; framework output retrieval (outlen 0 or < 32) 7; framework copy too small 5 |
 | `ioctl.txt` | 76 | not supported 64; GET_STRING forwarded 2; framework GET_STRING send failure 4; READ_REPORT queued 4; framework forward-to-queue failure 2 |

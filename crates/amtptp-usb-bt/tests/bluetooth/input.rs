@@ -17,14 +17,20 @@
 //! multitouch report ID (HF-B8).
 //!
 //! No record has `Information` equal to the padded report length (140), so none is decoded as a padded
-//! report of the data source; `power.rs` covers those.
+//! report of the data source. The data source delivers each report padded, so the `0x31` records of 1
+//! to 139 bytes are replayed a third time as it delivers them: padded by `AmtPtpBthFilter`
+//! (`bth::pad_interrupt_payload`), completed with `Information` 140, and unpadded by the completion
+//! routine. Each must end as its raw replay did.
 
 use super::common;
 
 use super::model::{complete_read, completed, device, read_buffer, upper};
 use amtptp_core::hid::status::STATUS_SUCCESS;
 use amtptp_core::io::pipeline::Issued;
-use amtptp_usb_bt::bluetooth::bth::PADDED_REPORT_LEN;
+use amtptp_usb_bt::bluetooth::bth::{
+    HIDP_DATA_INPUT, PADDED_PAYLOAD_LEN, PADDED_REPORT_LEN, RAW_REPORT_MAX_LEN,
+    pad_interrupt_payload,
+};
 use amtptp_usb_bt::bluetooth::io::{LowerRead, issue_lower_read};
 use amtptp_usb_bt::bluetooth::{DeviceSnapshot, DeviceState, REPORT_BUFFER_SIZE};
 use common::*;
@@ -118,7 +124,37 @@ struct Outcome {
     state: DeviceSnapshot,
 }
 
+/// The raw replay: the record's packet in the read buffer, the rest filled with `tail`, and the
+/// record's `Information`.
 fn run(r: &Rec, snap: &DeviceSnapshot, tail: u8) -> Outcome {
+    let information = usize::try_from(r.num("rinfo")).expect("64-bit ULONG_PTR");
+    assert_ne!(information, PADDED_REPORT_LEN, "{}", r.case());
+    run_read(r, snap, information, &read_buffer(&r.bytes("in"), tail))
+}
+
+/// The record as the data source delivers it, for a `0x31` report of 1 to 139 bytes: the HIDP
+/// header and the report's `rinfo` bytes, padded by `AmtPtpBthFilter`, then the 140-byte padded
+/// report that HIDCLASS completes the read with (the rest of the buffer filled with 0xFF).
+fn padded(r: &Rec) -> Option<Vec<u8>> {
+    let rinfo = usize::try_from(r.num("rinfo")).ok()?;
+    let packet = r.bytes("in");
+    if packet.first() != Some(&REPORT_ID) || !(1..=RAW_REPORT_MAX_LEN).contains(&rinfo) {
+        return None;
+    }
+    let mut payload = vec![0_u8; PADDED_PAYLOAD_LEN];
+    payload[0] = HIDP_DATA_INPUT;
+    payload[1..=rinfo].copy_from_slice(&read_buffer(&packet, 0)[..rinfo]);
+    assert_eq!(
+        pad_interrupt_payload(&mut payload, 1 + rinfo),
+        Some(PADDED_PAYLOAD_LEN),
+        "{}",
+        r.case()
+    );
+    Some(read_buffer(&payload[1..], 0xFF))
+}
+
+/// One lower read that completes with `information` bytes of `buffer`.
+fn run_read(r: &Rec, snap: &DeviceSnapshot, information: usize, buffer: &[u8]) -> Outcome {
     let state = DeviceState::with(snap);
     let mut m = device();
     m.fw.counter = r.num("freq") as i64;
@@ -144,10 +180,7 @@ fn run(r: &Rec, snap: &DeviceSnapshot, tail: u8) -> Outcome {
         assert_eq!(m.framework_cancels_parked(), cancelled);
     }
     let _issue = m.take_calls();
-    let information = usize::try_from(r.num("rinfo")).expect("64-bit ULONG_PTR");
-    assert_ne!(information, PADDED_REPORT_LEN, "{}", r.case());
-    let buffer = read_buffer(&r.bytes("in"), tail);
-    let _completion = complete_read(&mut m, &state, 1, STATUS_SUCCESS, information, &buffer);
+    let _completion = complete_read(&mut m, &state, 1, STATUS_SUCCESS, information, buffer);
     let (completed, buf) = match request {
         Some(request) => (completed(&m, request), m.fw.uppers[&request].output.clone()),
         None => (None, Vec::new()),
@@ -209,11 +242,22 @@ fn expected_frame0_mt2_report(packet: &[u8], rinfo: usize) -> [u8; PTP_REPORT_LE
     report
 }
 
-fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
+/// Replays `file`: `total` records in the buckets of `acts`, and `exact_c` complete reports compared
+/// byte for byte with C's (the others differ from C only by the Step 2 fixes, and are compared with
+/// the spec model).
+fn replay(
+    file: &str,
+    fam: &str,
+    total: usize,
+    exact_c: usize,
+    acts: &[(&str, usize)],
+    padded_acts: &[(&str, usize)],
+) {
     let recs = load(file);
     assert_eq!(recs.len(), total);
     let mut tally = Tally::default();
-    let (mut undef_records, mut ub_records) = (0, 0);
+    let mut padded_tally = Tally::default();
+    let (mut undef_records, mut ub_records, mut exact_c_matches) = (0, 0, 0);
     for r in &recs {
         assert_eq!(r.get("fam"), fam);
         let layout = ["hdr", "fsz", "fdelta", "bdelta", "xmin", "ymin"].map(|key| r.num(key));
@@ -249,6 +293,14 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
             _ => c_ev,
         };
         assert_eq!(a.ev, c_calls(&expected_ev), "{}", r.case());
+        if let Some(buffer) = padded(r) {
+            let c = run_read(r, &snap, PADDED_REPORT_LEN, &buffer);
+            assert_eq!(c.ev, a.ev, "{}: padded", r.case());
+            assert_eq!(c.completed, a.completed, "{}: padded", r.case());
+            assert_eq!(c.buf, a.buf, "{}: padded", r.case());
+            assert_eq!(c.state, a.state, "{}: padded", r.case());
+            padded_tally.add(act);
+        }
 
         // Upper request outcome.
         match act {
@@ -261,6 +313,14 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
                 let expected = expected_frame0_mt2_report(&packet, rinfo);
                 assert_eq!(a.buf[..PTP_REPORT_LEN], expected, "{}", r.case());
                 assert!(a.buf[50..].iter().all(|&x| x == 0xEE), "{}", r.case());
+                // Where the Step 2 fixes change nothing, the report is C's, with ScanTime 0 (each
+                // record starts a reporting session).
+                let mut c_out = r.bytes("out");
+                c_out[PTP_REPORT_SCAN_TIME_OFFSET..PTP_REPORT_SCAN_TIME_OFFSET + 2].fill(0);
+                if c_out[..] == expected[..] {
+                    assert_eq!(a.buf[..PTP_REPORT_LEN], c_out[..], "{}", r.case());
+                    exact_c_matches += 1;
+                }
                 if r.get("undef").bytes().any(|c| c != b'0') {
                     undef_records += 1;
                 }
@@ -295,6 +355,11 @@ fn replay(file: &str, fam: &str, total: usize, acts: &[(&str, usize)]) {
     }
     let n = tally.assert_counts(acts);
     assert_eq!(n, total);
+    assert_eq!(
+        exact_c_matches, exact_c,
+        "{file}: reports compared byte for byte with C"
+    );
+    let _padded = padded_tally.assert_counts(padded_acts);
     println!(
         "{file}: {n} records, {undef_records} with uninitialised C bytes compared as zero, {ub_records} with ub=int_min_neg"
     );
@@ -307,6 +372,7 @@ fn replay_input_bt() {
         "input_bt.txt",
         "BT",
         1653,
+        236,
         &[
             ("complete", 1197),
             ("timer3s", 226),
@@ -317,6 +383,13 @@ fn replay_input_bt() {
             (COPY_P2, 1),
             (OVERSIZE_P3, 47),
             (OTHER_REPORT_P3, 112),
+        ],
+        &[
+            ("complete", 1197),
+            ("timer3s", 158),
+            ("noupper", 26),
+            ("outmem_fail", 1),
+            ("copy_fail", 1),
         ],
     );
 }
