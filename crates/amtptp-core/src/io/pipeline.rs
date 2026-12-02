@@ -345,7 +345,7 @@ where
 ///
 /// Both counts come from the same hold of the lock. Counted apart, a read parked by the dispatch
 /// path, or served by a completion, between the two counts is owed a lower read twice; the extra
-/// read later finds no parked read and its report is dropped (audit R8-6).
+/// read later finds no parked read and its report is dropped (SPI-X15, HF-X2).
 pub fn owed_reads<L: LockedReads, const N: usize>(
     locked: &mut L,
     reads: &ReadTracker<L::Read, N>,
@@ -359,7 +359,7 @@ pub enum ReadRefused {
     /// The device does not read now: it is not configured, or it was failed.
     NotConfigured,
     /// Every parked upper read already has a lower read in flight ([`owed_reads`]): another path
-    /// issued the read this one was for (audit R8-6).
+    /// issued the read this one was for (SPI-X15, HF-X2).
     NotOwed,
     /// All the tracker's slots are taken.
     TooManyInFlight,

@@ -17,9 +17,7 @@ use core::ptr::{null, null_mut};
 use amtptp_core::hid::status::{NtStatus, STATUS_INVALID_DEVICE_STATE};
 use amtptp_usb_bt::bluetooth::REPORT_BUFFER_SIZE;
 use amtptp_usb_bt::bluetooth::config::{
-    READ_BUFFER_LOOKASIDE_PARENT_IS_DEVICE, READ_BUFFER_POOL_TAG, READ_QUEUE_POWER_MANAGED,
-    RECOVERY_TIMER_AUTOMATIC_SERIALIZATION, RECOVERY_TIMER_PERIOD,
-    RECOVERY_WORK_ITEM_AUTOMATIC_SERIALIZATION,
+    READ_BUFFER_POOL_TAG, RECOVERY_WORK_ITEM_AUTOMATIC_SERIALIZATION,
 };
 use amtptp_usb_bt::bluetooth::io::{
     DeviceAdd, add_device, d0_entry, d0_exit, prepare_hardware, recovery_timer, recovery_work_item,
@@ -52,10 +50,6 @@ use crate::{KW_DEVICE, KW_DRIVER, PROVIDER, queue, source};
 const fn boolean(value: bool) -> BOOLEAN {
     if value { 1 } else { 0 }
 }
-
-// The port's object configuration (P2 deltas from C, see the module docs).
-const _: () = assert!(READ_BUFFER_LOOKASIDE_PARENT_IS_DEVICE);
-const _: () = assert!(!READ_QUEUE_POWER_MANAGED);
 
 /// `PtpFilterEvtDeviceAdd` (Driver.c:45-66) + `PtpFilterCreateDevice` (Device.c:10-102) +
 /// `PtpFilterIoQueueInitialize` (Queue.c:10-54), at `PASSIVE_LEVEL`, in `PAGE` as in C.
@@ -235,9 +229,6 @@ impl DeviceAdd for AddDevice {
         // the device. C sets AutomaticSerialization TRUE: with the inherited sync scope None it has no
         // effect, but with the device's inherited Dispatch execution level it may make a passive
         // timer fail to create (STATUS_WDF_INCOMPATIBLE_EXECUTION_LEVEL). HF-B16.
-        const {
-            assert!(RECOVERY_TIMER_PERIOD == 0 && !RECOVERY_TIMER_AUTOMATIC_SERIALIZATION);
-        };
         // SAFETY: the live device, at PASSIVE_LEVEL (DeviceAdd).
         let timer = match unsafe {
             create_one_shot_timer(self.device, Some(evt_recovery_timer), TimerLevel::Passive)
@@ -316,6 +307,7 @@ impl DeviceAdd for AddDevice {
         let Some(ctx) = self.context() else {
             return STATUS_INVALID_DEVICE_STATE;
         };
+        // `HidReadQueue` as in C: manual dispatch, `PowerManaged = WdfFalse`, no callbacks.
         let mut config = wdf_hid::read_queue_config();
         let mut queue: WDFQUEUE = null_mut();
         // SAFETY: live device; `config` initialized; default attributes (parent = device); valid

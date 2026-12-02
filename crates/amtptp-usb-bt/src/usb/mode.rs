@@ -1,5 +1,5 @@
 //! The trackpad's report mode as the driver tracks it: which mode the host asked for, which one the
-//! trackpad is in, and whether the device is in D0 (audit R4). Not in C, which kept only
+//! trackpad is in, and whether the device is in D0 (KM-X10). Not in C, which kept only
 //! `IsWellspringModeOn` and sent its mode switches whatever the power state.
 //!
 //! The three are one word ([`ModeState`]), read at any IRQL and changed under the mode lock, with one

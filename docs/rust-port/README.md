@@ -14,7 +14,7 @@ the port was done and what changed.
 | [bthfilter.md](bthfilter.md) | AmtPtpBthFilter (KMDF, new: lower filter below HidBth that declares and pads the Magic Trackpad 2 reports, replacing the HIDCLASS detour) |
 | [packaging.md](packaging.md) | Building, packaging and signing; framework versions and OS floor; the one INF |
 | [packaging-history.md](packaging-history.md) | INF and packaging changes during the port (standalone HidFilter INF, UMDF driver, MSBuild pipeline) |
-| [specs/](specs/) | Porting analyses of the C drivers (`usbum.md`, `usbkm.md`, `spikm.md`, `hidfilter.md`) and of the code shared between them (`crosscut.md`). Bug IDs such as `UM-B7` or `HF-B15` refer to the `Bn` items in these analyses. File:line references point into the C tree at commit 2edb0f2. |
+| [specs/](specs/) | Porting analyses of the C drivers (`usbum.md`, `usbkm.md`, `spikm.md`, `hidfilter.md`) and of the code shared between them (`crosscut.md`). Bug IDs such as `UM-B7` or `HF-B15` refer to the `Bn` items in these analyses. IDs such as `KM-X8` or `HF-X2` name changes that are not in C, in the record of that driver. File:line references point into the C tree at commit 2edb0f2. |
 
 ## Behavior policy
 
@@ -44,7 +44,8 @@ Later pull requests fixed several P1 and P3 items on purpose: ScanTime and the f
 with liftoff reports, confidence, coordinate clamps and the HID descriptors (PR #13 and #14), and
 `STATUS_DATA_ERROR` for more than five fingers on USB (PR #16). PR #16 also removed the device
 interfaces, which nothing opened. The per-driver tables mark each such item `FIXED` or `REMOVED`;
-the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged.
+the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged. The records and the
+tests call the fixes of PR #13 and #14 "Step 2".
 
 ## How the port was verified
 
@@ -53,11 +54,21 @@ the items still marked `PRESERVED`, such as VendorID 0x8910, are unchanged.
   KMDF/UMDF and executing them (`crates/*/tests/*/fixtures/README.md` describes each fixture set).
   Every record is replayed; records whose C result is undefined behavior or a P2 defect are
   checked against the fixed behavior instead and counted explicitly.
+- The USB driver's records come from C's AmtPtpDeviceUsbKm, whose table held only the T2 Macs:
+  the T2 rows and the fallback row (Type4) replay its 5,676 input records. The older Wellspring
+  MacBooks, which C served from the UMDF driver, are covered more thinly. Their descriptors are
+  compared with that driver's (`crates/amtptp-usb-bt/tests/hid/fixtures/um.txt`). Their decoding is
+  checked against C with one frame per family, the vectors in
+  `crates/amtptp-usb-bt/tests/usb/fixtures/legacy_usb.txt`: the UMDF driver's 13,292 records, its
+  packet corpora included, were removed with it in c39b7bf (PR #16). For WS3 to WS8 (Type2 and
+  Type3), those 8 vectors and the unit tests of `amtptp_usb_bt::wellspring::input` are the whole
+  check. WS9 (0x0272, Type4) decodes like the T2 rows, but its geometry has one vector and its
+  descriptor is checked only against the WS8 row's. No Wellspring or T2 MacBook has run the port.
 - The WDF glue under `drivers/` is not covered by those fixtures. It was reviewed against the C
   sources function by function, with every request path (completed or forwarded exactly once)
-  and every callback (IRQL, code section) accounted for. Since audit S1 the glue makes one framework
-  call per trait method, and the host crates order those calls (read pipeline, power and PnP
-  callbacks, mode switches); a recording model of the framework
+  and every callback (IRQL, code section) accounted for. Since PR #21 and #22 the glue makes one
+  framework call per trait method, and the host crates order those calls (read pipeline, power and
+  PnP callbacks, mode switches); a recording model of the framework
   (`crates/amtptp-core/tests/support/framework.rs`) checks that order against the C records and
   panics on calls a driver must not make.
 - The kernel-mode parsers of data the trackpad sends (the SDP attribute list, the interrupt-payload

@@ -90,8 +90,7 @@ pub unsafe fn retrieve_output_buffer(
 
 /// `WdfRequestWdmGetIrp(Request)->UserBuffer`, the C idiom for the `HID_XFER_PACKET` of a
 /// `METHOD_NEITHER` HID IOCTL. Returns null if the framework has no IRP for the request (the C code
-/// would dereference NULL there; treating it as a null buffer is the P2 fix). Not available under
-/// UMDF, which has no IRPs.
+/// would dereference NULL there; treating it as a null buffer is the P2 fix).
 ///
 /// # Safety
 /// `request` is a live request the driver owns, at IRQL <= `DISPATCH_LEVEL`.

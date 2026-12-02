@@ -10,7 +10,6 @@ pub(crate) fn main() -> Result<(), Box<dyn core::error::Error>> {
         .iter()
         .find(|driver| driver.package == package)
         .ok_or_else(|| format!("unknown driver package {package}"))?;
-    println!("cargo::rerun-if-changed=Cargo.toml");
     wdk_build::configure_wdk_binary_build()?;
     version::embed_driver_version(&format!("{}.sys", driver.binary), driver.description)
 }

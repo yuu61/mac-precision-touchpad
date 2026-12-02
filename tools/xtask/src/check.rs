@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use crate::cli::{Arch, CheckOpts, Step};
 use crate::doc_checks::docs;
 use crate::driver_list::DRIVERS;
-use crate::drivers::{RUSTFLAGS_ENV, cargo_program, driver_cargo, driver_dir};
+use crate::drivers::{LIBRARIES, RUSTFLAGS_ENV, cargo_program, driver_cargo, driver_dir};
 use crate::paths::repo_root;
 use crate::process;
 
@@ -22,13 +22,18 @@ const MAX_LINES: usize = 600;
 const SPI_PACKAGE: &str = "amtptp-device-spi-km";
 const GPL_CRATE: &str = "amtptp-usb-bt";
 
+/// Whether `package` is a member of the driver workspace: a driver or a library they share.
+fn in_driver_workspace(package: &str) -> bool {
+    DRIVERS.iter().any(|driver| driver.package == package) || LIBRARIES.contains(&package)
+}
+
 /// Runs the selected steps, collecting the failures of every step.
 pub fn check(opts: &CheckOpts) -> Result<(), String> {
     let (driver_packages, host_packages): (Vec<&str>, Vec<&str>) = opts
         .packages
         .iter()
         .map(String::as_str)
-        .partition(|package| DRIVERS.iter().any(|driver| driver.package == *package));
+        .partition(|package| in_driver_workspace(package));
     let mut failed = Vec::new();
     for &step in &opts.steps {
         println!("xtask: === check {}", step.name());
@@ -127,8 +132,7 @@ fn lines() -> Result<(), String> {
     }
 }
 
-/// `cargo fmt --check` in both workspaces. `--all` includes the local path
-/// dependencies, so the driver run also covers `wdf-support`.
+/// `cargo fmt --check` in both workspaces.
 fn fmt() -> Result<(), String> {
     let mut result = Ok(());
     for dir in [repo_root(), driver_dir()] {
@@ -227,8 +231,8 @@ fn host(packages: &[&str]) -> Result<(), String> {
 
 /// Strict Clippy in the driver workspace, per target. `cargo clippy` only lints
 /// workspace members, so Clippy runs as the rustc wrapper of `cargo check`
-/// to also lint the path dependencies in the build graph (`wdf-support` and the
-/// host crates in their driver configuration).
+/// to also lint the path dependencies in the build graph: the host crates in their
+/// driver configuration.
 ///
 /// With `--target`, Cargo applies `build.rustflags` (the strict lint groups and
 /// `-Dwarnings`) to target artifacts only, so build scripts would get Clippy's
@@ -273,5 +277,17 @@ mod tests {
         assert_eq!(line_count(b"a\nb"), 2);
         assert_eq!(line_count(b"a\r\nb\r\n"), 2);
         assert_eq!(line_count(b"\n\n"), 2);
+    }
+
+    /// `-p wdf-support` runs the driver workspace's Clippy, not the host's tests.
+    #[test]
+    fn routes_packages_to_their_workspace() {
+        for driver in &DRIVERS {
+            assert!(in_driver_workspace(driver.package), "{}", driver.package);
+        }
+        assert!(in_driver_workspace("wdf-support"));
+        for host in ["amtptp-core", "amtptp-usb-bt", "xtask"] {
+            assert!(!in_driver_workspace(host), "{host}");
+        }
     }
 }

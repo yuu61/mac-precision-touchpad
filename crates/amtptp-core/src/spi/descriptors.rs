@@ -2,10 +2,13 @@
 //! descriptors (4 families x {Touch Pad, Touch Screen}) and `HID_DEVICE_ATTRIBUTES`.
 
 use crate::hid::common::DEVICE_VID;
-use crate::hid::descriptor::{Axes, REPORT_DESCRIPTOR_SPI_LEN, TlcUsage, report_descriptor_spi};
+use crate::hid::descriptor::{
+    Axes, REPORT_DESCRIPTOR_SPI_LEN, TlcUsage, declares_report_lengths, report_descriptor_spi,
+};
 use crate::hid::hidport::{
     HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_SPI, HID_DEVICE_ATTRIBUTES_LEN, HidDeviceAttributes,
 };
+use crate::hid::input::SPI_PTP_REPORT_LEN;
 
 use crate::hid::status::{NtStatus, STATUS_NOT_FOUND};
 use crate::spi::device::{DeviceConfig, Family, ReportType, family_for_product};
@@ -68,6 +71,26 @@ pub static REPORT_DESCRIPTOR_F3B: [u8; REPORT_DESCRIPTOR_LEN] =
 /// `AmtPtpSpiFamily3bTouchscreenReportDescriptor`.
 pub static REPORT_DESCRIPTOR_F3B_TOUCHSCREEN: [u8; REPORT_DESCRIPTOR_LEN] =
     report_descriptor_spi(TlcUsage::TouchScreen, AXES_F3B);
+
+// Each descriptor declares the input report `SpiPtpReport` writes and the feature reports of
+// `hid::feature`.
+const _: () = {
+    let descriptors: [&[u8]; 8] = [
+        &REPORT_DESCRIPTOR_F1,
+        &REPORT_DESCRIPTOR_F1_TOUCHSCREEN,
+        &REPORT_DESCRIPTOR_F2,
+        &REPORT_DESCRIPTOR_F2_TOUCHSCREEN,
+        &REPORT_DESCRIPTOR_F3A,
+        &REPORT_DESCRIPTOR_F3A_TOUCHSCREEN,
+        &REPORT_DESCRIPTOR_F3B,
+        &REPORT_DESCRIPTOR_F3B_TOUCHSCREEN,
+    ];
+    let mut rest = descriptors.as_slice();
+    while let [descriptor, after @ ..] = rest {
+        assert!(declares_report_lengths(descriptor, SPI_PTP_REPORT_LEN));
+        rest = after;
+    }
+};
 
 /// `AmtPtpSpiFamily{1,2,3a,3b}DefaultHidDescriptor`: identical for all families,
 /// `09 21 00 01 00 01 22 f0 01`. `wReportLength` (496) is also the `CopiedSize` for the report

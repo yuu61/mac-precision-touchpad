@@ -315,7 +315,7 @@ pub(crate) unsafe extern "C" fn evt_usb_interrupt_readers_failed(
 
 /// The reader watchdog (not in C), `READER_WATCHDOG_DUE_TIME` after a reader restart, at
 /// `DISPATCH_LEVEL`: restarts the device when no valid packet arrived since the failure
-/// ([`lifecycle::reader_watchdog_due`], audit R9).
+/// ([`lifecycle::reader_watchdog_due`], KM-X8).
 pub(crate) unsafe extern "C" fn evt_reader_watchdog(timer: WDFTIMER) {
     // SAFETY: DeviceAdd created this timer with the WDFDEVICE as its parent.
     let device = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) };

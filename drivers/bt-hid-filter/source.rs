@@ -15,7 +15,7 @@
 //! - The work item ([`open_source`]) opens the queued links in order (read/write, shared) until one
 //!   belongs to the same trackpad (same parent device node), reads its strings, publishes the target
 //!   and calls the core's [`source_opened`]. A link that fails to open is tried again by the retry
-//!   timer (audit R6).
+//!   timer (HF-X3).
 //! - Query-remove closes the target (the core's [`source_closed`] first), so the Bluetooth device can
 //!   be disabled or updated; a cancelled removal reopens it and leaves the mode switch to the
 //!   recovery work item ([`source_reopened`]: the callback must not wait for a request to the

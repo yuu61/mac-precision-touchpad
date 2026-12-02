@@ -20,11 +20,12 @@
 //!   rejected with `STATUS_DEVICE_DATA_ERROR` before the clock is sampled (C delivered it, reading the
 //!   missing fingers as stale or zero bytes). Every `b9=1` record (C read stale bytes past `len`) is such
 //!   a frame. These records are counted, not compared with the C bytes.
-//! - Step 2 (A-2.1 / A-2.4): on frame 0 (`ContactTracker::new()`), hover records (`pressure <= 0`) are
-//!   ignored, active contacts are packed into slots `0..count` (up to 5), and X/Y are clamped to
-//!   `0..=(max - min)`. Records unaffected by those fixes are also checked byte-for-byte against `out`.
+//! - Step 2: on frame 0 (`ContactTracker::new()`), hover records (`pressure <= 0`) are ignored,
+//!   active contacts are packed into slots `0..count` (up to 5, SPI-B7), and X/Y are clamped to
+//!   `0..=(max - min)` (SPI-B19). Records unaffected by those fixes are also checked byte-for-byte
+//!   against `out`.
 //! - Each isolated frame begins a new reporting session, so its `ScanTime` is zero.
-//! - D-2: `IsButtonClicked` is bit 0 of `ClickOccurred`. C copied the whole byte, so the C bytes are
+//! - SPI-X16: `IsButtonClicked` is bit 0 of `ClickOccurred`. C copied the whole byte, so the C bytes are
 //!   compared with that byte reduced to bit 0.
 
 use super::common;
@@ -78,8 +79,8 @@ fn expected_frame0_report(buffer: &[u8], info: &SpiTrackpadInfo) -> ([u8; REPORT
     assert!(buffer.len() > 30);
     let mut report = [0_u8; REPORT_LEN];
     report[0] = 0x05;
-    // D-2: `IsButtonClicked` is bit 0 of `ClickOccurred`, the bit the descriptor declares. C copied the
-    // whole byte.
+    // SPI-X16: `IsButtonClicked` is bit 0 of `ClickOccurred`, the bit the descriptor declares. C
+    // copied the whole byte.
     report[29] = buffer[1] & 1;
     let declared = usize::from(buffer[30]);
     let x_span = i32::from(info.x_max) - i32::from(info.x_min);

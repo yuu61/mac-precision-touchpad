@@ -62,10 +62,13 @@ pub const HID_DESCRIPTOR_U32_ID: [u8; HID_DESCRIPTOR_LEN] =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ptp::report::PTP_REPORT_LEN;
+    use amtptp_core::hid::common::REPORTID_MULTITOUCH;
+    use amtptp_core::hid::descriptor::declares_report_lengths;
     use amtptp_core::hid::descriptor::{
         FINGER_SEPARATOR_LEN, GLOBAL_RESET, TOUCHPAD_TLC_HEADER_LEN,
     };
-    use amtptp_core::hid::item::END_COLLECTION;
+    use amtptp_core::hid::item::{END_COLLECTION, ReportKind, declared_report_len, split_item};
 
     const AXES: Axes = Axes {
         x_logical_max: 0x1122,
@@ -118,28 +121,31 @@ mod tests {
     #[test]
     fn collections_are_balanced() {
         let d = report_descriptor_u32_id(AXES);
-        let (mut i, mut depth, mut tlcs) = (0, 0_i32, 0);
-        while i < d.len() {
-            let prefix = d[i];
-            let size = match prefix & 3 {
-                3 => 4,
-                s => usize::from(s),
-            };
-            match prefix {
-                BEGIN_COLLECTION => {
-                    if depth == 0 {
-                        tlcs += 1;
-                    }
-                    depth += 1;
+        let mut rest = &d[..];
+        let (mut depth, mut tlcs) = (0_u32, 0);
+        while let Some((item, after)) = split_item(rest) {
+            if item.is(BEGIN_COLLECTION) {
+                if depth == 0 {
+                    tlcs += 1;
                 }
-                END_COLLECTION => {
-                    depth -= 1;
-                    assert!(depth >= 0);
-                }
-                _ => {}
+                depth += 1;
             }
-            i += 1 + size;
+            if item.is(END_COLLECTION) {
+                depth = depth.checked_sub(1).unwrap();
+            }
+            rest = after;
         }
-        assert_eq!((i, depth, tlcs), (d.len(), 0, 2));
+        assert_eq!(rest, []);
+        assert_eq!((depth, tlcs), (0, 2));
+    }
+
+    #[test]
+    fn report_lengths_follow_the_contact_shape() {
+        let d = report_descriptor_u32_id(AXES);
+        assert!(declares_report_lengths(&d, PTP_REPORT_LEN));
+        assert_eq!(
+            declared_report_len(&d, ReportKind::Input, REPORTID_MULTITOUCH),
+            Some(50)
+        );
     }
 }

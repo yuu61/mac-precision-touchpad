@@ -64,7 +64,7 @@ fn recovery_retries_then_escalates_and_ignores_stale_epoch() {
 }
 
 /// A start of the recovery timer is consumed by one callback, and a start of an earlier epoch by
-/// none (audit R5).
+/// none (SPI-X13).
 #[test]
 fn a_recovery_start_serves_one_callback_of_its_epoch() {
     let mut tracker = Tracker::new();
@@ -143,8 +143,8 @@ fn a_read_retry_start_serves_one_callback() {
     assert!(!session.read_retry_due(&tracker), "consumed");
 }
 
-/// The failures before the read-retry timer runs are one round, however many reads fail (audit
-/// R8-7).
+/// The failures before the read-retry timer runs are one round, however many reads fail
+/// (SPI-X14).
 #[test]
 fn failures_before_the_retry_belong_to_one_round() {
     let tracker = Tracker::new();

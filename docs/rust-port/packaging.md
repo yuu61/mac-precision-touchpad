@@ -32,6 +32,11 @@ dependencies). This replaces `AmtPtpDriver.sln`, the driver `.vcxproj` files and
     - xtask does not export `WDKContentRoot` / `Version_Number` to the driver builds to make
       `WDK_ROOT` steer them too. wdk-build emits no `rerun-if-env-changed`, so a changed value
       would leave stale wdk-sys bindings and link paths in `drivers/target`.
+  - After installing another WDK or switching to another kit's shell, delete `drivers/target`.
+    The driver build scripts rerun when a manifest or a header they read changes (bindgen tracks
+    each header of wdk-sys and of BthFilter's BRB check), so a kit updated in place is picked up.
+    Another kit is not: a newer version that wdk-build now picks, or another `WDKContentRoot` or
+    `Version_Number`, would keep the old kit's bindings and link paths.
   - Tool locations in WDK 10.0.28000: stampinf is in `bin\<ver>\x64`, Inf2Cat only in
     `bin\<ver>\x86`, InfVerif in `Tools\<ver>\x64`, signtool in `bin\<ver>\x64`.
 - LLVM (libclang) for wdk-sys's bindgen. When `LIBCLANG_PATH` is unset and

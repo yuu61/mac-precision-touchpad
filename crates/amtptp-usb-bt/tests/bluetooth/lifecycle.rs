@@ -151,7 +151,7 @@ fn replay_add_device(record: &Rec, tally: &mut Tally) {
         }
     }
     if record.get("st_out") != "nodevice" {
-        // P3 / Step 2 (B-4): input mode and both selective-reporting switches start on.
+        // P3 / Step 2 (HF-B20): input mode and both selective-reporting switches start on.
         let mut expected = parse_state(record.get("st_out"));
         assert!(
             !expected.ptp_input_on && !expected.ptp_report_touch && !expected.ptp_report_button
@@ -192,11 +192,8 @@ fn check_object_config(ev: &[String]) {
     );
     // HF-B15: C passes no list attributes (parent = WDFDRIVER); the port parents it to the device.
     assert_eq!(arg("WdfLookasideListCreate", 0, "list_attrs"), "null");
-    const { assert!(config::READ_BUFFER_LOOKASIDE_PARENT_IS_DEVICE) };
-    assert_eq!(
-        num(&arg("WdfTimerCreate", 0, "period")),
-        i128::from(config::RECOVERY_TIMER_PERIOD)
-    );
+    // A one-shot timer.
+    assert_eq!(num(&arg("WdfTimerCreate", 0, "period")), 0);
     assert_eq!(arg("WdfTimerCreate", 0, "exec"), "passive");
     assert_eq!(arg("WdfTimerCreate", 0, "parent"), "device");
     assert_eq!(
@@ -205,13 +202,11 @@ fn check_object_config(ev: &[String]) {
     );
     // HF-B16: C uses AutomaticSerialization TRUE on both; the port uses FALSE.
     assert_eq!(arg("WdfTimerCreate", 0, "auto_ser"), "1");
-    const { assert!(!config::RECOVERY_TIMER_AUTOMATIC_SERIALIZATION) };
     assert_eq!(arg("WdfWorkItemCreate", 0, "auto_ser"), "1");
     const { assert!(!config::RECOVERY_WORK_ITEM_AUTOMATIC_SERIALIZATION) };
     assert_eq!(arg("WdfWorkItemCreate", 0, "parent"), "device");
     assert_eq!(arg("WdfIoQueueCreate", 0, "default"), "1");
     assert_eq!(arg("WdfIoQueueCreate", 0, "dispatch"), "parallel");
-    const { assert!(config::DEFAULT_QUEUE_PARALLEL) };
     assert_eq!(arg("WdfIoQueueCreate", 0, "power"), "default");
     assert_eq!(
         arg("WdfIoQueueCreate", 0, "internal_ioctl"),
@@ -221,7 +216,6 @@ fn check_object_config(ev: &[String]) {
     assert_eq!(arg("WdfIoQueueCreate", 1, "default"), "0");
     assert_eq!(arg("WdfIoQueueCreate", 1, "dispatch"), "manual");
     assert_eq!(arg("WdfIoQueueCreate", 1, "power"), "false");
-    const { assert!(!config::READ_QUEUE_POWER_MANAGED) };
 }
 
 #[test]
@@ -294,7 +288,7 @@ fn replay_lifecycle() {
                     other => panic!("unknown case {other}"),
                 }
                 // The port issues a lower read only for a parked upper read that none in flight
-                // serves (audit R8-6); C's function issued one unconditionally.
+                // serves (HF-X2); C's function issued one unconditionally.
                 let q = upper(&mut m, 50, 0xEE);
                 m.fw.parked.push_back(q);
                 let _issued = issue_lower_read(&mut m, &state);

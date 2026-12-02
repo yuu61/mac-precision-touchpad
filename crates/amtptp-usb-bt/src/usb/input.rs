@@ -61,7 +61,7 @@ fn parse_frame<F: FnOnce() -> u16>(
         contacts,
         matching,
         decoded.get(..count).unwrap_or_default(),
-        u8::from(usb_button_pressed(format, packet)),
+        usb_button_pressed(format, packet),
         reporting,
     );
     Some(PtpReport::from_frame(&frame, scan_time()))

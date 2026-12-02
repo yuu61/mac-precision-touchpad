@@ -130,7 +130,7 @@ pub(super) unsafe extern "C" fn evt_device_self_managed_io_init_or_restart(
 ///
 /// Only while the device is in D0 and still waiting for the mode switch (P3 fix of SPI-B12: the C
 /// callback also ran in D3 and after a successful restart), and only for a timer started in the
-/// current power cycle (audit R5): run the mode switch again. Success, unless
+/// current power cycle (SPI-X13): run the mode switch again. Success, unless
 /// the device was suspended meanwhile: `DeviceStatus = D0ActiveAndConfigured`, a new reporting session,
 /// and one lower read for every queued upstream read. Failure: the timer again, then the device fails.
 pub(super) unsafe extern "C" fn power_recovery_timer_callback(timer: WDFTIMER) {
@@ -173,7 +173,7 @@ pub(super) unsafe extern "C" fn power_recovery_timer_callback(timer: WDFTIMER) {
 }
 
 /// Passive-level replenishment callback that issues missing lower reads after a transient issue or
-/// lower-completion failure. A timer started before the last suspend does nothing (audit R5).
+/// lower-completion failure. A timer started before the last suspend does nothing (SPI-X13).
 pub(super) unsafe extern "C" fn read_retry_timer_callback(timer: WDFTIMER) {
     // SAFETY: `timer` was created with `device` as parent in `initialize_device`.
     let device: WDFDEVICE =

@@ -214,7 +214,7 @@ pub fn build_report(
         decoded.get(..raw_count).unwrap_or_default(),
         // Bit 0 only: the descriptor declares Button 1 there and padding above it, so HIDCLASS read only
         // that bit of the byte C copied whole.
-        packet.click_occurred() & 1,
+        packet.click_occurred() & 1 != 0,
         reporting,
     );
     SpiPtpReport::from_frame(&frame, scan_time)

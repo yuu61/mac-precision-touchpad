@@ -259,7 +259,7 @@ fn retry_with_failing_sends(dev: &mut Device) -> Option<usize> {
 
 /// A lower read that cannot be sent leaves its upstream read queued and arms the read-retry timer.
 /// The failures until the timer runs are one round: reads that fail meanwhile spend nothing and
-/// start nothing (audit R8-7). Each round that fails again doubles the delay, and past
+/// start nothing (SPI-X14). Each round that fails again doubles the delay, and past
 /// `MAX_READ_RETRIES` failed rounds the device is failed. A read that completes ends the run.
 #[test]
 fn lower_read_failure_replenishes_with_backoff_and_escalates() {
@@ -384,7 +384,7 @@ fn set_failed(calls: &[String]) -> usize {
 }
 
 /// Every read in flight fails at once, as when the lower driver loses the device: one round, and a
-/// status that says the device is gone spends nothing (audit R8-7). The reads are still retried, at
+/// status that says the device is gone spends nothing (SPI-X14). The reads are still retried, at
 /// the longest delay; the device is not failed.
 #[test]
 fn reads_failing_together_spend_one_round_or_none() {

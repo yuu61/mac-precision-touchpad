@@ -5,6 +5,8 @@ driver code** (`src/AmtPtpDeviceUsbKm`) on the host against a recording fake of 
 by reading the C code. Everything that is not C behavior (fake-framework statuses, the device's control-transfer
 responses, the QPC values) is listed under "Harness model" below.
 
+`legacy_usb.txt` is the exception: it comes from the retired UMDF driver (see [its section](#legacy_usbtxt)).
+
 ## Provenance
 
 - C sources: `src/AmtPtpDeviceUsbKm/*.c` and `include/**` at commit `2edb0f2` (unmodified working tree).
@@ -109,6 +111,7 @@ on a WDF call. The C code only propagates it or ignores it.
 | `input_ffff.txt` | 1145 (incl. 1 `kind=defaults` line) | reader completion → PTP report, config row 0 (0xFFFF fallback; also used by 0273 0274 0277 027E 027F 0280 0290 0291 0340 and unknown PIDs) |
 | `input_027a.txt` `input_027b.txt` | 1134 each (incl. defaults line) | rows 1/2 (13", x.min −6243, y.max 7685) |
 | `input_027c.txt` `input_027d.txt` | 1134 each (incl. defaults line) | rows 3/4 (15", x.min −10000, y.max 10000) |
+| `legacy_usb.txt` | 10 | one frame per family of the retired UMDF driver (WS3 to WS9, MT2 over USB) → PTP report; see [below](#legacy_usbtxt) |
 
 ### input_<row>.txt
 
@@ -367,6 +370,25 @@ gives the status the fake returned. The names are:
 | `obj_delete` | `memory`, or `null` = `WdfObjectDelete(NULL)` |
 | `ctl_xfer` | `setup_raw`, `setup`, `mdlen`, `dir`, `alloc_size` (the C-requested size), `data`, `cb`, `st` |
 | `qpc` | `freq_out` = value stored to the out-parameter; `ret` = discarded return value |
+
+### legacy_usb.txt
+
+Not UsbKm records. C's `UsbKm` table held only the T2 rows, so its records cover none of the older Wellspring
+MacBooks: C served those from `AmtPtpDeviceUsbUm`. These ten vectors are what is left of that driver's oracle,
+which was removed with it in c39b7bf (PR #16). They are the records `<family>-tipconf13` (WS3 to WS9) and
+`MT2-len21` of its `input_<family>.txt`, recorded by executing UsbUm's C (commit `2edb0f2`) against a recording
+fake of UMDF 2.15.
+
+- One line per family: `case pids input output`, separated by single spaces. `pids` lists the family's product
+  IDs in hex, separated by commas. `input` is the interrupt packet and `output` the 50-byte PTP report, both in
+  hex.
+- `input` and `output` are C's bytes, except the MT2 output: its Y is the port's (`0x08af`, where C wrote
+  `0x08ae`), with the MT2 Y origin that Step 2 corrected.
+- `golden/recovery.rs` runs each vector for every PID on its line through `usb::input::parse_packet` with that
+  PID's row, then checks the liftoff report that an empty frame produces. The MT2 frame gets the report ID 0x02
+  that the port requires; C decoded it without one.
+- WS3 to WS7A are Type2 and WS8 is Type3. For them, these 8 vectors are the only check of the decoder against C
+  (see [how the port was verified](../../../../../docs/rust-port/README.md#how-the-port-was-verified)).
 
 ## Excluded cases (UB in C, not in any fixture)
 

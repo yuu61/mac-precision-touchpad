@@ -1,5 +1,5 @@
-//! The mode the driver tracks across power transitions, failed switches and mode recoveries (audit R4,
-//! R9): `D0Entry` that does not fail on a failed switch, `SET_FEATURE` 0x04 outside D0, the unknown
+//! The mode the driver tracks across power transitions, failed switches and mode recoveries (KM-X10,
+//! KM-B11): `D0Entry` that does not fail on a failed switch, `SET_FEATURE` 0x04 outside D0, the unknown
 //! mode after a failed switch, the mode-retry timer and the recovery budget.
 
 use super::fake::FakeHw;
@@ -95,7 +95,7 @@ fn a_failed_d0_entry_leaves_d0() {
     assert_eq!(hw.take_logs().1, "-", "no transfer out of D0");
 }
 
-/// Audit R4: out of D0, `SET_FEATURE` 0x04 records the request and sends nothing; `D0Entry` then
+/// KM-X10: out of D0, `SET_FEATURE` 0x04 records the request and sends nothing; `D0Entry` then
 /// switches to raw frames, as it always does.
 #[test]
 fn input_mode_out_of_d0_is_recorded_without_a_transfer() {
@@ -118,7 +118,7 @@ fn input_mode_out_of_d0_is_recorded_without_a_transfer() {
     assert_eq!(state.mode(), mode(true, true, AppliedMode::Raw));
 }
 
-/// Audit R4: a failed switch leaves the mode unknown, so the next request switches again. C kept
+/// KM-X10: a failed switch leaves the mode unknown, so the next request switches again. C kept
 /// `IsWellspringModeOn` after a failed OFF transfer and answered the next mode 3 without a transfer.
 #[test]
 fn a_failed_switch_is_sent_again() {

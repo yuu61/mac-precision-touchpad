@@ -34,6 +34,11 @@ const REMOVED_IDENTITY: &str =
 const STATIC_IDENTITY: &str =
     "static identity: answered as the started trackpad (C had no product ID yet, or HF-B30)";
 const C_REPORT_DESCRIPTOR_LEN: usize = 493;
+// The `HID_XFER_PACKET` field offsets of the 64-bit WDK, in which HIDCLASS passes the feature
+// requests. wdf-support reads the packet through the KMDF bindings.
+const XFER_REPORT_BUFFER_OFFSET: i128 = 0;
+const XFER_REPORT_BUFFER_LEN_OFFSET: i128 = 8;
+const XFER_REPORT_ID_OFFSET: i128 = 12;
 const REPORT_DESCRIPTOR_DELTA: usize = core_::REPORT_DESCRIPTOR.len() - C_REPORT_DESCRIPTOR_LEN;
 
 fn to_legacy_c(bytes: &[u8]) -> Vec<u8> {
@@ -80,7 +85,6 @@ fn port_value(key: &str) -> Option<i128> {
         "sizeof_report_descriptor" => core_::REPORT_DESCRIPTOR.len() as i128,
         "PTP_LIST_POOL_TAG" => i128::from(core_::config::READ_BUFFER_POOL_TAG),
         "REPORT_BUFFER_SIZE" => core_::REPORT_BUFFER_SIZE as i128,
-        "HID_XFER_PACKET_SIZE" => core_::HID_XFER_PACKET_SIZE as i128,
         "IOCTL_HID_GET_DEVICE_DESCRIPTOR" => i128::from(ioctl::IOCTL_HID_GET_DEVICE_DESCRIPTOR),
         "IOCTL_HID_GET_REPORT_DESCRIPTOR" => i128::from(ioctl::IOCTL_HID_GET_REPORT_DESCRIPTOR),
         "IOCTL_HID_READ_REPORT" => i128::from(ioctl::IOCTL_HID_READ_REPORT),
@@ -103,9 +107,9 @@ fn port_value(key: &str) -> Option<i128> {
         "IOCTL_HID_GET_INDEXED_STRING" => i128::from(ioctl::IOCTL_HID_GET_INDEXED_STRING),
         // HID_OUT_CTL_CODE(102); not in `amtptp_core::hid::ioctl` because no driver handles it.
         "IOCTL_GET_PHYSICAL_DESCRIPTOR" => i128::from(ioctl::hid_out_ctl_code(102)),
-        "off_HID_XFER_PACKET_reportBuffer" => core_::XFER_REPORT_BUFFER_OFFSET as i128,
-        "off_HID_XFER_PACKET_reportBufferLen" => core_::XFER_REPORT_BUFFER_LEN_OFFSET as i128,
-        "off_HID_XFER_PACKET_reportId" => core_::XFER_REPORT_ID_OFFSET as i128,
+        "off_HID_XFER_PACKET_reportBuffer" => XFER_REPORT_BUFFER_OFFSET,
+        "off_HID_XFER_PACKET_reportBufferLen" => XFER_REPORT_BUFFER_LEN_OFFSET,
+        "off_HID_XFER_PACKET_reportId" => XFER_REPORT_ID_OFFSET,
         "off_HID_DEVICE_ATTRIBUTES_Size" => find(&attrs, &32_u32.to_le_bytes())?,
         "off_HID_DEVICE_ATTRIBUTES_VendorID" => find(&attrs, &[0x11, 0x11])?,
         "off_HID_DEVICE_ATTRIBUTES_ProductID" => find(&attrs, &[0x22, 0x22])?,
@@ -129,10 +133,12 @@ fn port_value(key: &str) -> Option<i128> {
     Some(v)
 }
 
-/// Keys that describe private C layout (the Rust context layout is free, spec 3.1), or the undocumented
-/// structures of the HIDCLASS detour, which the port removed (the data source replaces it).
+/// Keys that describe private C layout (the Rust context layout is free, spec 3.1), the undocumented
+/// structures of the HIDCLASS detour, which the port removed (the data source replaces it), or the
+/// mode switch's 32-byte buffer (`HID_XFER_PACKET_SIZE`, Device.h:12), which the port also removed:
+/// it sends the report as the input of the class `IOCTL_HID_SET_FEATURE`, without a packet.
 fn is_unmirrored(key: &str) -> bool {
-    is_removed_detour_layout(key) || is_private_layout(key)
+    is_removed_detour_layout(key) || is_private_layout(key) || key == "HID_XFER_PACKET_SIZE"
 }
 
 /// The detour's layout: `DRIVER_EXTENSION`, `IO_CLIENT_EXTENSION`, `HIDCLASS_DRIVER_EXTENSION` and
@@ -226,15 +232,16 @@ fn replay_descriptors() {
         }
     }
     // Private C layout: 22 DEVICE_CONTEXT offsets + 2 + 2 context offsets + 4 private sizes + 5
-    // HIDCLASS members. The removed detour: 4 offsets and sizes + 2 major-function indexes.
+    // HIDCLASS members. The removed detour: 4 offsets and sizes + 2 major-function indexes. The
+    // removed mode-switch buffer: 1.
     assert_eq!(
         unmirrored,
-        35 + 6,
-        "keys not mirrored (private C layout, removed detour)"
+        35 + 6 + 1,
+        "keys not mirrored (private C layout, removed detour and mode-switch buffer)"
     );
     assert_eq!(
         checked,
-        28 + 27 - 6,
+        28 + 27 - 6 - 1,
         "keys checked against the port (facts + layout)"
     );
     let total = tally.assert_counts(&[

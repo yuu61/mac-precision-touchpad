@@ -85,8 +85,8 @@ pub struct SpiPtpReport {
     pub scan_time: u16,
     /// `ContactCount`, raw (`SpiKm` passes the tracked count, at most 5).
     pub contact_count: u8,
-    /// `IsButtonClicked`, raw. `SpiKm` writes bit 0 of the Apple `ClickOccurred` byte (C copied the whole
-    /// byte; HIDCLASS reads only bit 0).
+    /// `IsButtonClicked`, raw. A frame writes 0 or 1: `SpiKm` takes bit 0 of the Apple
+    /// `ClickOccurred` byte (C copied the whole byte; HIDCLASS reads only bit 0).
     pub is_button_clicked: u8,
 }
 
@@ -98,7 +98,7 @@ impl SpiPtpReport {
             contacts: frame.contacts.contacts().map(SpiPtpContact::from),
             contact_count: frame.contacts.count(),
             scan_time,
-            is_button_clicked: frame.button,
+            is_button_clicked: u8::from(frame.button),
         }
     }
 

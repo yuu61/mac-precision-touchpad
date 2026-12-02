@@ -39,7 +39,7 @@ impl Default for Reporting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputFrame {
     pub(crate) contacts: TrackedContacts,
-    pub(crate) button: u8,
+    pub(crate) button: bool,
 }
 
 impl InputFrame {
@@ -49,28 +49,29 @@ impl InputFrame {
         &self.contacts
     }
 
-    /// The button value, 0 when button reporting is off.
+    /// Whether the button is pressed: false when button reporting is off.
     #[must_use]
-    pub const fn button(&self) -> u8 {
+    pub const fn button(&self) -> bool {
         self.button
     }
 }
 
 /// Applies the reporting settings to one set of contact observations.
 ///
-/// The input adapter supplies the button value in its own representation. The value is
-/// preserved when button reporting is enabled.
+/// `button` is whether the button is pressed, and the frame keeps it when button reporting is on.
+/// The report has Button 1 in bit 0 and padding above it, so an adapter cannot set a padding bit
+/// (SPI-X16).
 #[must_use]
 pub fn report_input(
     tracker: &mut ContactTracker,
     matching: ContactMatching,
     observations: &[Contact],
-    button: u8,
+    button: bool,
     reporting: Reporting,
 ) -> InputFrame {
     InputFrame {
         contacts: tracker.update(matching, reporting.surface, observations),
-        button: if reporting.button { button } else { 0 },
+        button: reporting.button && button,
     }
 }
 
@@ -90,27 +91,27 @@ mod tests {
             &mut tracker,
             ContactMatching::Position,
             &[touch],
-            0x80,
+            true,
             Reporting {
                 surface: true,
                 button: false,
             },
         );
         assert_eq!(surface.contacts.count(), 1);
-        assert_eq!(surface.button, 0);
+        assert!(!surface.button);
 
         let button = report_input(
             &mut tracker,
             ContactMatching::Position,
             &[touch],
-            0x80,
+            true,
             Reporting {
                 surface: false,
                 button: true,
             },
         );
         assert_eq!(button.contacts, TrackedContacts::EMPTY);
-        assert_eq!(button.button, 0x80);
+        assert!(button.button);
         assert!(!tracker.has_active_contacts());
     }
 }

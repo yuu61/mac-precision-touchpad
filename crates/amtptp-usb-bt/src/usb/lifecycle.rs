@@ -339,7 +339,7 @@ pub const READER_WATCHDOG_DUE_TIME: i64 = -2 * 10_000_000;
 ///
 /// It is due while no valid packet has arrived since the failure. On hardware a Magic Trackpad 2
 /// whose read failed while it switched from Bluetooth to the cable stayed present, but sent nothing
-/// after the pipe reset and the reader restart, until its device node was restarted (audit R9). An
+/// after the pipe reset and the reader restart, until its device node was restarted (KM-X8). An
 /// idle trackpad sends nothing either; it is then restarted needlessly, which costs a few
 /// milliseconds after a failure that is rare.
 #[must_use]

@@ -11,13 +11,13 @@ The C sources are deleted after the port, so this file is the only record of how
 | `ioctl.txt` | 519 | `FilterEvtIoIntDeviceControl` routing for 28 named or probe codes plus every `CTL_CODE(0x0B, 0..127, 0..3, 0)` |
 | `feature.txt` | 1588 | `IOCTL_HID_GET_FEATURE` / `IOCTL_HID_SET_FEATURE`: all 256 report IDs both ways, every SET payload byte for 0x04 and 0x06, size and NULL edges |
 | `input_bt.txt` | 1653 | the lower-read completion (input parsing) for Bluetooth MT2 (VID 0x004C, header 4): 453 edge cases and 1200 pseudo-random packets |
-| `input_usb.txt` | 1661 | the same for USB MT2 (VID 0x05AC, header 12): 461 edge cases and 1200 pseudo-random packets. **Retired** with the filter's USB transport (audit S2): the file is deleted, and this README keeps its description. |
+| `input_usb.txt` | 1661 | the same for USB MT2 (VID 0x05AC, header 12): 461 edge cases and 1200 pseudo-random packets. **Retired** with the filter's USB transport (PR #28): the file is deleted, and this README keeps its description. |
 | `wire.txt` | 65 | the mode-switch SET_FEATURE sent to the device, plus the start, resume, timer and PnP-restart sequences that send it, with fault injection |
 | `lifecycle.txt` | 53 | WDF glue: DriverEntry, AddDevice (with faults), PrepareHardware, D0Entry/D0Exit, detour variants, the read-issue path and its faults, the work item, READ_REPORT and GET_STRING dispatch, and pipeline FIFO order |
 
 Total size is about 2.4 MB. The harness is deterministic: two runs give byte-identical files.
 
-Since audit S2 the port's identity is static, the Bluetooth Magic Trackpad 2 (004C:0265), and so is its input layout. The replays count the records of any other identity as removed (`docs/rust-port/hidfilter.md`, "Fixture coverage").
+Since PR #28 the port's identity is static, the Bluetooth Magic Trackpad 2 (004C:0265), and so is its input layout. The replays count the records of any other identity as removed (`docs/rust-port/hidfilter.md`, "Fixture coverage").
 
 ## 1. Provenance
 

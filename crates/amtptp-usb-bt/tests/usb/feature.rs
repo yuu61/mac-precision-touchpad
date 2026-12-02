@@ -180,7 +180,7 @@ fn feature_fixture() {
         let id = r.id();
         if r.has_tag("ub_oob_read") {
             // SET_FEATURE 0x04 with reportBufferLen < 2: C read reportBuffer[1] past the report.
-            // Step 2 (B-4): short (< 2-byte) 0x04 reports fail with STATUS_INVALID_BUFFER_SIZE.
+            // Step 2 (KM-B14): short (< 2-byte) 0x04 reports fail with STATUS_INVALID_BUFFER_SIZE.
             let rblen = num(r.req("report_buffer_len")) as usize;
             assert!(rblen < 2, "{id}");
             let o = run(r, None);
@@ -196,7 +196,7 @@ fn feature_fixture() {
                 ub_differs_from_c += 1;
             }
             // With byte 1 actually inside a 2-byte report: mode 3 reproduces C; mode 0 with wsm=0
-            // succeeds without a transfer under Step 2 (B-4).
+            // succeeds without a transfer under Step 2 (KM-B14).
             let mut longer = Record::parse(
                 r.line_no,
                 &record_line(r)
@@ -222,7 +222,7 @@ fn feature_fixture() {
             && num(r.req("report_buffer_len")) >= 2
             && hex(r.req("buf_in"))[1] == 0;
         if is_mode0_set {
-            // Step 2 (B-4): mode 0 (mouse collection) switches Wellspring mode off when on and
+            // Step 2 (KM-B14): mode 0 (mouse collection) switches Wellspring mode off when on and
             // completes with STATUS_SUCCESS (C returned STATUS_NOT_SUPPORTED).
             assert_eq!(status(r.req("status")), STATUS_NOT_SUPPORTED, "{id}");
             assert_eq!(o.completion, Completion::status(0), "{id}");

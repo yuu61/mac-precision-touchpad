@@ -30,6 +30,10 @@ const DRIVER_TARGET_ENV: [&str; 3] = [
     "CARGO_BUILD_TARGET",
 ];
 
+/// The members of the driver workspace that are not drivers (`driver_list::DRIVERS`): libraries
+/// the drivers share. They follow the drivers in the workspace's member list.
+pub const LIBRARIES: [&str; 1] = ["wdf-support"];
+
 pub fn driver_dir() -> PathBuf {
     repo_root().join("drivers")
 }

@@ -11,7 +11,9 @@
 use crate::ptp::descriptor::{
     HID_DESCRIPTOR_U32_ID, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id,
 };
+use crate::ptp::report::PTP_REPORT_LEN;
 use amtptp_core::hid::common::DEVICE_VID;
+use amtptp_core::hid::descriptor::declares_report_lengths;
 use amtptp_core::hid::hidport::{HID_DESCRIPTOR_LEN, HidDeviceAttributes};
 
 use crate::wellspring::config::MAGIC_TRACKPAD_2_AXES;
@@ -31,6 +33,9 @@ pub static REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_U32_ID_LEN] =
 pub static HID_DESCRIPTOR: [u8; HID_DESCRIPTOR_LEN] = HID_DESCRIPTOR_U32_ID;
 
 const _: () = assert!(REPORT_DESCRIPTOR_U32_ID_LEN == 511);
+// It declares the input report `PtpReport` writes and the feature reports of
+// `amtptp_core::hid::feature`.
+const _: () = assert!(declares_report_lengths(&REPORT_DESCRIPTOR, PTP_REPORT_LEN));
 // C copies `DescriptorList[0].wReportLength` bytes of the report descriptor; it equals its length.
 const _: () = assert!(
     u16::from_le_bytes([HID_DESCRIPTOR_U32_ID[7], HID_DESCRIPTOR_U32_ID[8]]) as usize

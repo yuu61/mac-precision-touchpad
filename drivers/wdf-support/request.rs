@@ -27,7 +27,7 @@
 //! (`WdfRequestCreate`) are never completed; they are deleted with
 //! `WdfObjectDelete` and must not be wrapped in [`Request`].
 //!
-//! All methods are callable at IRQL <= `DISPATCH_LEVEL` (KMDF) and in UMDF.
+//! All methods are callable at IRQL <= `DISPATCH_LEVEL`.
 
 use core::mem::ManuallyDrop;
 use core::ptr::null_mut;

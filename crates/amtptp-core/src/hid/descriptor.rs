@@ -25,18 +25,22 @@
 //!
 //! Every function here is a `const fn`, so a crate can write
 //! `pub const REPORT_DESCRIPTOR: [u8; REPORT_DESCRIPTOR_SPI_LEN] = report_descriptor_spi(usage, AXES);`.
-//! All length arithmetic is checked at compile time.
+//! All length arithmetic is checked at compile time, and so are the report lengths each shipped
+//! descriptor declares ([`declares_report_lengths`]).
 
 use crate::hid::bytes::put;
 use crate::hid::common::{
     BUTTON_SWITCH, PTP_COLLECTION_WINDOWS, PTP_MAX_CONTACT_POINTS, REPORTID_DEVICE_CAPS,
     REPORTID_FUNCSWITCH, REPORTID_MULTITOUCH, REPORTID_PTPHQA, REPORTID_REPORTMODE, SURFACE_SWITCH,
 };
+use crate::hid::feature::{
+    DEVICE_CAPS_REPORT_LEN, HQA_REPORT_LEN, INPUT_MODE_REPORT_LEN, SELECTIVE_REPORT_LEN,
+};
 use crate::hid::item::{
     BEGIN_COLLECTION, END_COLLECTION, FEATURE, INPUT, LOGICAL_MAXIMUM, LOGICAL_MAXIMUM_2,
     LOGICAL_MAXIMUM_3, LOGICAL_MINIMUM, PHYSICAL_MAXIMUM, PHYSICAL_MAXIMUM_2, PHYSICAL_MAXIMUM_3,
-    REPORT_COUNT, REPORT_COUNT_2, REPORT_ID, REPORT_SIZE, UNIT, UNIT_2, UNIT_EXPONENT, USAGE,
-    USAGE_PAGE, USAGE_PAGE_1,
+    REPORT_COUNT, REPORT_COUNT_2, REPORT_ID, REPORT_SIZE, ReportKind, UNIT, UNIT_2, UNIT_EXPONENT,
+    USAGE, USAGE_PAGE, USAGE_PAGE_1, declared_report_len,
 };
 
 /// The four per-family 16-bit values in each finger collection. They are encoded little-endian in the
@@ -337,6 +341,42 @@ pub const fn report_descriptor<const H: usize, const N: usize>(
     out
 }
 
+/// Whether `descriptor` declares the reports of the template ([`report_descriptor`]) with the lengths
+/// the drivers write and read, report ID included: input report 0x05 of `input_len` bytes (the
+/// encoder's length), and the feature reports 0x07 ([`DEVICE_CAPS_REPORT_LEN`]), 0x08
+/// ([`HQA_REPORT_LEN`]), 0x04 ([`INPUT_MODE_REPORT_LEN`]) and 0x06 ([`SELECTIVE_REPORT_LEN`]). Each
+/// crate checks its shipped descriptors with it at compile time.
+#[must_use]
+pub const fn declares_report_lengths(descriptor: &[u8], input_len: usize) -> bool {
+    let reports = [
+        (ReportKind::Input, REPORTID_MULTITOUCH, input_len),
+        (
+            ReportKind::Feature,
+            REPORTID_DEVICE_CAPS,
+            DEVICE_CAPS_REPORT_LEN,
+        ),
+        (ReportKind::Feature, REPORTID_PTPHQA, HQA_REPORT_LEN),
+        (
+            ReportKind::Feature,
+            REPORTID_REPORTMODE,
+            INPUT_MODE_REPORT_LEN,
+        ),
+        (
+            ReportKind::Feature,
+            REPORTID_FUNCSWITCH,
+            SELECTIVE_REPORT_LEN,
+        ),
+    ];
+    let mut rest = reports.as_slice();
+    while let [(kind, id, len), after @ ..] = rest {
+        match declared_report_len(descriptor, *kind, *id) {
+            Some(declared) if declared == *len => rest = after,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// The `SpiKm` report descriptor (496 bytes): `AmtPtpSpiFamily{1,2,3a,3b}ReportDescriptor` with
 /// [`TlcUsage::TouchPad`] and `...TouchscreenReportDescriptor` with [`TlcUsage::TouchScreen`]. Inside each
 /// finger collection the axis value bytes are at offsets 33, 44, 51 and 54.
@@ -348,6 +388,8 @@ pub const fn report_descriptor_spi(usage: TlcUsage, axes: Axes) -> [u8; REPORT_D
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hid::input::SPI_PTP_REPORT_LEN;
+    use crate::hid::item::split_item;
 
     const AXES: Axes = Axes {
         x_logical_max: 0x1122,
@@ -418,37 +460,38 @@ mod tests {
 
     #[test]
     fn collections_are_balanced() {
-        // Walk the item stream of a full descriptor: every item must be well-formed and collections
-        // must nest back to depth 0 at each TLC boundary.
-        fn walk(d: &[u8]) -> usize {
-            let mut i = 0;
-            let mut depth: i32 = 0;
-            let mut tlcs = 0;
-            while i < d.len() {
-                let prefix = d[i];
-                let size = match prefix & 3 {
-                    3 => 4,
-                    s => s as usize,
-                };
-                match prefix {
-                    BEGIN_COLLECTION => {
-                        if depth == 0 {
-                            tlcs += 1;
-                        }
-                        depth += 1;
-                    }
-                    END_COLLECTION => {
-                        depth -= 1;
-                        assert!(depth >= 0);
-                    }
-                    _ => {}
+        // Every item must be well-formed, and collections must nest back to depth 0 at each TLC
+        // boundary.
+        let d = report_descriptor_spi(TlcUsage::TouchPad, AXES);
+        let mut rest = &d[..];
+        let (mut depth, mut tlcs) = (0_u32, 0);
+        while let Some((item, after)) = split_item(rest) {
+            if item.is(BEGIN_COLLECTION) {
+                if depth == 0 {
+                    tlcs += 1;
                 }
-                i += 1 + size;
+                depth += 1;
             }
-            assert_eq!(i, d.len());
-            assert_eq!(depth, 0);
-            tlcs
+            if item.is(END_COLLECTION) {
+                depth = depth.checked_sub(1).unwrap();
+            }
+            rest = after;
         }
-        assert_eq!(walk(&report_descriptor_spi(TlcUsage::TouchPad, AXES)), 2);
+        assert_eq!(rest, []);
+        assert_eq!((depth, tlcs), (0, 2));
+    }
+
+    #[test]
+    fn report_lengths_follow_the_contact_shape() {
+        let d = report_descriptor_spi(TlcUsage::TouchScreen, AXES);
+        assert!(declares_report_lengths(&d, SPI_PTP_REPORT_LEN));
+        assert!(!declares_report_lengths(&d, SPI_PTP_REPORT_LEN + 1));
+        let declared = |kind, id| declared_report_len(&d, kind, id);
+        assert_eq!(declared(ReportKind::Input, REPORTID_MULTITOUCH), Some(30));
+        assert_eq!(declared(ReportKind::Feature, REPORTID_PTPHQA), Some(257));
+        // Reports of the other kind, and IDs the descriptor does not use, are not declared.
+        assert_eq!(declared(ReportKind::Feature, REPORTID_MULTITOUCH), None);
+        assert_eq!(declared(ReportKind::Input, REPORTID_PTPHQA), None);
+        assert_eq!(declared(ReportKind::Input, 0x31), None);
     }
 }

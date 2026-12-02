@@ -54,7 +54,7 @@ fn touch(contacts: &mut ContactTracker) {
             confidence: true,
             ..Contact::EMPTY
         }],
-        0,
+        false,
         Reporting {
             surface: true,
             button: true,

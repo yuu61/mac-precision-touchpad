@@ -152,7 +152,7 @@ fn replay(case: &Case<'_>, prev_out: Option<&str>, exact_c_matches: &mut usize) 
     io.fw.counter = num(case.get("qpc_freq")) as i64;
     let outcome = interrupt_packet(&mut io, &state, &packet);
 
-    // Step 2 (B-4): packets arriving with Wellspring mode off are discarded without dequeuing.
+    // Step 2 (KM-B14): packets arriving with Wellspring mode off are discarded without dequeuing.
     if !state.wellspring_mode_on() {
         assert!(
             matches!(outcome, Packet::ModeOff | Packet::RecoveryQueued),

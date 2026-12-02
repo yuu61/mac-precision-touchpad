@@ -164,7 +164,7 @@ impl UsbIo<'_> {
             memory_descriptor_init_buffer(data.as_mut_ptr().cast(), TRANSFER_LENGTH);
         let mut transferred: ULONG = 0;
         // Not in C (no options, no timeout): a device that never answers would block the PnP/power
-        // or dispatch thread forever (B-3).
+        // or dispatch thread forever (PR #9).
         let mut options = sync_send_options(0);
         // SAFETY: `usb_device` is the live WDFUSBDEVICE of this device; WDF_NO_HANDLE request as in C;
         // `options` (SYNC_IO_TIMEOUT), `packet`, `descriptor` and `transferred` are valid for the

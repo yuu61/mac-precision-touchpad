@@ -116,7 +116,7 @@ pub(crate) enum ReplenishAction {
 /// (`SelfManagedIoSuspend`), so a callback can still run after a suspend: one that was already queued
 /// or running, or a timer started just after the suspend stopped it. Each start is therefore
 /// recorded here with the epoch it belongs to, and a callback acts only on a start of the current
-/// epoch, which it consumes (audit R5).
+/// epoch, which it consumes (SPI-X13).
 #[derive(Debug)]
 pub struct SpiSession {
     phase: Phase,
@@ -247,7 +247,7 @@ impl SpiSession {
 
     /// A lower read could not be issued, or the lower driver failed it.
     ///
-    /// The budget counts rounds, not reads (audit R8-7): the first failure starts the read-retry
+    /// The budget counts rounds, not reads (SPI-X14): the first failure starts the read-retry
     /// timer and spends one unit, and the failures that follow before the timer runs belong to the
     /// same round. With several reads in flight, one fault of the lower driver fails all of them at
     /// once.

@@ -441,7 +441,7 @@ fn backlog_during_the_issue(io: &mut Bt) {
     assert_eq!(recovery_work_item(io, &state), None);
 }
 
-/// Audit R8-6: the dispatch path and the backlog both see the new upper read without a lower read.
+/// HF-X2: the dispatch path and the backlog both see the new upper read without a lower read.
 /// The decision under the lock lets only one of them issue it; the other's read is deleted unsent
 /// (before, both were sent, and the extra one later dropped a report).
 #[test]
