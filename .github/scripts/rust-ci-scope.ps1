@@ -67,14 +67,10 @@ function Get-ChangedFilesFromGit {
     }
 
     if ($TriggerEvent -eq 'push') {
-        if (-not (Test-GitCommit $Base)) {
-            return @{ Full = $true; Reason = 'push base commit unavailable (new branch or force-push)'; Files = @() }
-        }
-        $files = @(& git -c core.quotepath=false diff --name-only --no-renames $Base $Head)
-        if ($LASTEXITCODE -eq 0) {
-            return @{ Full = $false; Reason = "push diff ($Base..$Head)"; Files = $files }
-        }
-        return @{ Full = $true; Reason = 'git diff failed on push'; Files = @() }
+        # The workflow runs on pushes to main only. A newer push cancels the run of an older one
+        # (concurrency), and a run scoped to its own push's diff would then leave the older push's
+        # changes untested on main. So every push runs everything.
+        return @{ Full = $true; Reason = 'push to main'; Files = @() }
     }
 
     return @{ Full = $true; Reason = "unhandled event '$TriggerEvent'"; Files = @() }
@@ -93,7 +89,7 @@ function Add-All {
 $hostSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $kmSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 # `cargo xtask package` (build, link, stamp, verify and catalog the driver package) runs whenever a
-# driver is affected, and when the INF template or xtask changes.
+# driver is affected, and when the INF template changes. A change to xtask runs everything.
 $packageInputsChanged = $false
 
 if ($null -ne $ChangedFiles) {
@@ -124,15 +120,18 @@ if ($fullRun) {
 else {
     foreach ($path in $normalizedFiles) {
         # Global Rust, Clippy, toolchain and CI configuration affects every workspace and support crate.
+        # So does xtask: every job runs through `cargo xtask`, and a change to how it builds, lints or
+        # packages can only be seen by the jobs that use it.
         if (
             $path -in @(
                 '.cargo/config.toml', 'clippy.toml', 'rust-toolchain.toml', 'Cargo.toml',
                 '.github/workflows/rust-ci.yml'
             ) -or
-            $path -like '.github/scripts/rust-ci*.ps1'
+            $path -like '.github/scripts/rust-ci*.ps1' -or
+            $path -like 'tools/xtask/*'
         ) {
             $fullRun = $true
-            $fullReason = "global config changed ($path)"
+            $fullReason = "global config or xtask changed ($path)"
             Add-All $hostSet $AllHostPackages
             Add-All $kmSet $AllKmPackages
             continue
@@ -184,8 +183,8 @@ else {
             continue
         }
 
-        # xtask and the INF templates its tests check (SourceDisksFiles, model bindings).
-        if ($path -like 'tools/xtask/*' -or $path -like 'packaging/*.inx') {
+        # The INF template that xtask's tests check (SourceDisksFiles, model bindings).
+        if ($path -like 'packaging/*.inx') {
             [void]$hostSet.Add('xtask')
             $packageInputsChanged = $true
             continue

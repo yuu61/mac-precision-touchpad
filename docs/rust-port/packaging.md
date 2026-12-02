@@ -131,6 +131,9 @@ cargo xtask help
   `spi-deps` and `drivers` and defaults to `all`, as in CI. `--package` (repeatable) limits
   `host` and `drivers` to the listed packages, and a step skips itself when none of its
   workspace's packages is listed; CI's scoped jobs use it. All cargo runs use `--locked`.
+  In a pull request, [`rust-ci-scope.ps1`](../../.github/scripts/rust-ci-scope.ps1) picks the jobs
+  and packages that the changed files reach. Every job runs on a push to main, on a manual run,
+  and when xtask, the toolchain or the global configuration changes.
 
   [`.cargo/config.toml`](../../.cargo/config.toml) enables the `all`, `pedantic`, `nursery`, and
   `restriction` groups and records the reasons for individual exceptions. The Cargo manifests

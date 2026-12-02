@@ -120,6 +120,24 @@ fn ci_scope_lists_the_drivers() {
     assert_eq!(usb_bt, gpl);
 }
 
+/// The CI scope script's host packages are the host workspace's members, in order, so a new
+/// member's tests and Clippy run in CI.
+#[test]
+fn ci_scope_lists_the_host_packages() {
+    let manifest = read("Cargo.toml");
+    let members: Vec<String> = quoted(between(&manifest, "\nmembers = [", "]"), '"')
+        .into_iter()
+        .map(|member| {
+            let manifest = read(&format!("{member}/Cargo.toml"));
+            let name = toml_value(&manifest, "package", "name").unwrap();
+            unquote(&name).to_owned()
+        })
+        .collect();
+    let script = read(".github/scripts/rust-ci-scope.ps1");
+    let listed = quoted(between(&script, "$AllHostPackages = @(", ")"), '\'');
+    assert_eq!(listed, members);
+}
+
 /// The README's driver table lists the binaries in package order.
 #[test]
 fn readme_lists_the_drivers() {
