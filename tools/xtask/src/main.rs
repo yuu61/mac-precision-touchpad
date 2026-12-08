@@ -7,6 +7,8 @@
 //! cargo xtask package [--arch x64|arm64|all] [--release]
 //!                     [--driver-version a.b.c.d] [--sign <signtool sign args...>]
 //! cargo xtask check   [step...] [--arch x64|arm64|all] [--package <name>]...
+//! cargo xtask install
+//! cargo xtask uninstall [--all]
 //! ```
 
 mod check;
@@ -21,6 +23,8 @@ mod driver_list;
 #[cfg(test)]
 mod driver_list_checks;
 mod drivers;
+mod inf;
+mod install;
 mod package;
 mod paths;
 mod process;
@@ -62,5 +66,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         cli::Command::Package(opts) => package::package(&opts),
         cli::Command::Check(opts) => check::check(&opts),
+        cli::Command::Install => install::install(),
+        cli::Command::Uninstall(opts) => install::uninstall(&opts),
     }
 }

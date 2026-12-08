@@ -10,9 +10,7 @@ fn crlf_normalization() {
 }
 
 #[test]
-fn comments_and_tokens() {
-    assert_eq!(strip_inf_comment("A = 1 ; c"), "A = 1 ");
-    assert_eq!(strip_inf_comment("A = \"x;y\" ; c"), "A = \"x;y\" ");
+fn stampinf_tokens() {
     assert_eq!(unreplaced_token("Signature = \"$WINDOWS NT$\""), None);
     assert_eq!(
         unreplaced_token("%M%=Standard,NT$ARCH$.10.0...16299"),
@@ -191,31 +189,13 @@ fn vid_pid(id: &str) -> (u16, u16) {
     (vid, pid)
 }
 
-/// Every `(install section, hardware ID)` of every decorated models section of the INF.
+/// Every `(models section, install section, hardware ID)` of the INF template.
 fn model_bindings() -> Vec<(String, String, String)> {
     let text = fs::read_to_string(inx()).unwrap();
-    let mut bindings = Vec::new();
-    let mut section: Option<String> = None;
-    for line in text.lines() {
-        let line = strip_inf_comment(line).trim();
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = name
-                .starts_with("Standard.NT$ARCH$.")
-                .then(|| name.to_owned());
-            continue;
-        }
-        let Some(section) = &section else { continue };
-        if line.is_empty() {
-            continue;
-        }
-        let (_, entry) = line.split_once('=').unwrap();
-        let (install, id) = entry.split_once(',').unwrap();
-        bindings.push((
-            section.clone(),
-            install.trim().to_ascii_lowercase(),
-            id.trim().to_owned(),
-        ));
-    }
+    let bindings: Vec<_> = crate::inf::model_bindings(&text)
+        .into_iter()
+        .map(|b| (b.section, b.install, b.hardware_id))
+        .collect();
     assert!(!bindings.is_empty(), "{PACKAGE}: no models");
     bindings
 }

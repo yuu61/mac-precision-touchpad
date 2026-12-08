@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Render a command line for the log (quotes arguments that contain spaces).
 ///
@@ -64,6 +64,39 @@ pub fn run_redacted(cmd: &mut Command, what: &str, secret_flags: &[&str]) -> Res
             },
         ))
     }
+}
+
+/// Run `cmd` with inherited stdio and return its exit code, for tools whose nonzero codes are not
+/// all failures (pnputil). Error only if it does not start or ends without a code.
+pub fn run_code(cmd: &mut Command, what: &str) -> Result<i32, String> {
+    let shown = display(cmd, &[]);
+    println!("xtask: > {shown}");
+    let status = cmd
+        .status()
+        .map_err(|e| format!("{what}: could not start `{shown}`: {e}"))?;
+    status
+        .code()
+        .ok_or_else(|| format!("{what}: `{shown}` was terminated"))
+}
+
+/// Run `cmd` with stderr inherited and return its stdout as UTF-8; error unless it exits with 0.
+/// `shown` stands for the command line in the log and in errors.
+pub fn stdout(cmd: &mut Command, shown: &str, what: &str) -> Result<String, String> {
+    println!("xtask: > {shown}");
+    let output = cmd
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("{what}: could not start {shown}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{what} failed ({}): {shown}",
+            match output.status.code() {
+                Some(c) => format!("exit code {c}"),
+                None => "terminated".to_owned(),
+            },
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("{what}: output is not UTF-8: {e}"))
 }
 
 /// Error unless `path` is an existing file.
