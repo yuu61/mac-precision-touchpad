@@ -10,7 +10,7 @@ use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::mode::{AppliedMode, MAX_MODE_RECOVERIES, ModeState, RecoveryClaim};
 use amtptp_usb_bt::usb::reader::{
-    ModeRetried, Packet, interrupt_packet, mode_recovery_work_item, mode_retry_timer,
+    Escalation, ModeRetried, Packet, interrupt_packet, mode_recovery_work_item, mode_retry_timer,
 };
 use amtptp_usb_bt::usb::state::DeviceState;
 use amtptp_usb_bt::usb::wellspring::Recovered;
@@ -34,7 +34,7 @@ pub(super) fn prepared() -> (DeviceState, FakeHw) {
 /// A T2 trackpad in D0 with raw frames on.
 pub(super) fn started() -> (DeviceState, FakeHw) {
     let (state, mut hw) = prepared();
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     let _logs = hw.take_logs();
     (state, hw)
 }
@@ -52,6 +52,7 @@ pub(super) fn set_input_mode(state: &DeviceState, hw: &mut FakeHw, mode: u8) -> 
         },
         state,
         hw,
+        &mut Usb::default(),
     )
 }
 
@@ -69,7 +70,10 @@ pub(super) const fn mode(in_d0: bool, raw_requested: bool, applied: AppliedMode)
 fn d0_entry_starts_the_reader_after_a_failed_switch() {
     let (state, mut hw) = prepared();
     hw.set_inject("ctl_read", FAILED);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        STATUS_SUCCESS
+    );
     let (ops, _wire) = hw.take_logs();
     assert_eq!(
         ops[1..],
@@ -85,7 +89,10 @@ fn d0_entry_starts_the_reader_after_a_failed_switch() {
 fn a_failed_d0_entry_leaves_d0() {
     let (state, mut hw) = prepared();
     hw.set_inject("iotarget_start", FAILED);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), FAILED);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        FAILED
+    );
     assert!(!state.mode().in_d0);
     let _logs = hw.take_logs();
     assert_eq!(
@@ -105,7 +112,7 @@ fn input_mode_out_of_d0_is_recorded_without_a_transfer() {
     assert_eq!(state.mode(), mode(false, true, AppliedMode::Mouse));
 
     let (state, mut hw) = started();
-    let _exit = lifecycle::d0_exit(&state, &mut hw);
+    let _exit = lifecycle::d0_exit(&state, &mut hw, &mut Usb::default());
     let _logs = hw.take_logs();
     for input_mode in [3, 0, 3] {
         assert_eq!(
@@ -114,7 +121,10 @@ fn input_mode_out_of_d0_is_recorded_without_a_transfer() {
         );
     }
     assert_eq!(hw.take_logs().1, "-", "no transfer in Dx");
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        STATUS_SUCCESS
+    );
     assert_eq!(state.mode(), mode(true, true, AppliedMode::Raw));
 }
 
@@ -141,7 +151,7 @@ fn a_failed_switch_is_sent_again() {
 
     // The same after a failed D0Exit.
     hw.set_inject("ctl_write", FAILED);
-    let exit = lifecycle::d0_exit(&state, &mut hw);
+    let exit = lifecycle::d0_exit(&state, &mut hw, &mut Usb::default());
     assert_eq!(exit.mode_switch_status, FAILED);
     assert_eq!(state.mode(), mode(false, false, AppliedMode::Unknown));
     assert!(!state.wellspring_mode_on());
@@ -153,7 +163,10 @@ fn a_failed_switch_is_sent_again() {
 fn frames_are_delivered_while_the_mode_is_unknown() {
     let (state, mut hw) = prepared();
     hw.set_inject("ctl_read", FAILED);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        STATUS_SUCCESS
+    );
     let (mut io, _uppers) = with_parked_reads(vec![vec![0; 50]]);
     assert!(matches!(
         interrupt_packet(&mut io, &state, &FRAME),
@@ -168,7 +181,10 @@ fn frames_are_delivered_while_the_mode_is_unknown() {
 fn a_frame_ends_the_mode_retries() {
     let (state, mut hw) = prepared();
     hw.set_inject("ctl_read", FAILED);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        STATUS_SUCCESS
+    );
     let (mut io, _uppers) = with_parked_reads(vec![vec![0; 50]; 8]);
     assert_eq!(
         mode_retry_timer(&mut io, &state),
@@ -181,7 +197,7 @@ fn a_frame_ends_the_mode_retries() {
     ));
     assert_eq!(state.mode(), mode(true, true, AppliedMode::Raw));
     assert_eq!(mode_retry_timer(&mut io, &state), ModeRetried::NotOwed);
-    assert_eq!(io.ext.failed, 0);
+    assert_eq!(io.ext.escalations, []);
 }
 
 /// The mode-retry timer queues a recovery while the switch is owed; a recovery that fails again
@@ -190,7 +206,10 @@ fn a_frame_ends_the_mode_retries() {
 fn the_mode_retry_timer_retries_until_the_switch_succeeds() {
     let (state, mut hw) = prepared();
     hw.set_inject("ctl_read", FAILED);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        STATUS_SUCCESS
+    );
     let _logs = hw.take_logs();
     let mut io = Usb::new(UsbFramework::default());
 
@@ -224,7 +243,7 @@ fn the_mode_retry_timer_retries_until_the_switch_succeeds() {
         set_input_mode(&state, &mut hw, 0),
         Completion::status(FAILED)
     );
-    let _exit = lifecycle::d0_exit(&state, &mut hw);
+    let _exit = lifecycle::d0_exit(&state, &mut hw, &mut io);
     assert_eq!(mode_retry_timer(&mut io, &state), ModeRetried::NotOwed);
 }
 
@@ -253,14 +272,21 @@ fn recoveries_without_a_frame_fail_the_device_once() {
     for _ in 0..MAX_MODE_RECOVERIES {
         assert_eq!(recover(&mut io, &mut hw), Packet::RecoveryQueued);
     }
-    assert_eq!(io.ext.failed, 0);
+    assert_eq!(io.ext.escalations, []);
     assert_eq!(recover(&mut io, &mut hw), Packet::RecoveryExhausted);
-    assert_eq!(io.ext.failed, 1);
+    assert_eq!(io.ext.escalations, [Escalation::ModeRecovery]);
     assert_eq!(recover(&mut io, &mut hw), Packet::RecoveryPending);
-    assert_eq!(io.ext.failed, 1, "the device is failed once");
+    assert_eq!(
+        io.ext.escalations,
+        [Escalation::ModeRecovery],
+        "the device is failed once"
+    );
 
     // D0Entry (after the restart) gives the budget back.
-    let _exit = lifecycle::d0_exit(&state, &mut hw);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    let _exit = lifecycle::d0_exit(&state, &mut hw, &mut io);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut io),
+        STATUS_SUCCESS
+    );
     assert_eq!(recover(&mut io, &mut hw), Packet::RecoveryQueued);
 }

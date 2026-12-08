@@ -18,7 +18,7 @@ use amtptp_usb_bt::usb::hid::{not_supported, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle::{
     self, IoStopAction, MAX_READER_RESTARTS, ReaderFailureAction, io_stop, on_readers_failed,
 };
-use amtptp_usb_bt::usb::reader::interrupt_packet;
+use amtptp_usb_bt::usb::reader::{Escalation, interrupt_packet};
 use amtptp_usb_bt::usb::state::DeviceState;
 use common::{Record, Tally, hex, kv, load, num, replay_descriptor_ioctl, status, to_hex};
 
@@ -105,6 +105,7 @@ fn replay_route(r: &Record) -> &'static str {
                     },
                     &state,
                     &mut hw,
+                    &mut Usb::default(),
                 );
                 assert_eq!(hw.take_logs(), (Vec::new(), "-".to_owned()), "{id}");
                 c
@@ -153,7 +154,7 @@ impl Fifo {
         state.on_device_create();
         let mut hw = FakeHw::new(0x027a);
         assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-        assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+        assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
         let (io, reqs) = with_parked_reads(vec![vec![0xcc; 50]; 3]);
         Self { state, io, reqs }
     }
@@ -228,27 +229,32 @@ fn ioctl_fixture() {
                 let st = status(r.req("status"));
                 let usbd = status(r.req("usbd_status"));
                 let state = DeviceState::new();
+                let mut io = Usb::default();
                 assert_eq!(r.req("ret"), "1", "{id}: C restarted unconditionally");
                 if st == 0xc000_009d_u32 as i32 {
                     assert_eq!(
-                        on_readers_failed(&state, st, usbd),
+                        on_readers_failed(&mut io, &state, st, usbd),
                         ReaderFailureAction::Stop,
                         "{id}"
                     );
+                    assert_eq!(io.take_calls(), Vec::<String>::new(), "{id}");
                 } else {
                     for _ in 0..MAX_READER_RESTARTS {
                         assert_eq!(
-                            on_readers_failed(&state, st, usbd),
+                            on_readers_failed(&mut io, &state, st, usbd),
                             ReaderFailureAction::Restart,
                             "{id}"
                         );
+                        assert_eq!(io.take_calls(), ["WdfTimerStart(watchdog)"], "{id}");
                     }
                     assert_eq!(
-                        on_readers_failed(&state, st, usbd),
+                        on_readers_failed(&mut io, &state, st, usbd),
                         ReaderFailureAction::FailDevice,
                         "{id}"
                     );
+                    assert_eq!(io.ext.escalations, [Escalation::ReaderRestarts(st)], "{id}");
                 }
+                // The watchdog and the failure are the port's (KM-X8); C made no WDF call.
                 assert_eq!(r.req("ops"), "-", "{id}");
                 tally.add("readers_failed");
             }

@@ -9,7 +9,7 @@ use amtptp_core::domain::Reporting;
 use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
 use amtptp_core::hid::status::Completion;
 use amtptp_core::io::pipeline::park_upper_read;
-use amtptp_usb_bt::usb::feature::{contacts_stale, set_feature};
+use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::reader::{Packet, interrupt_packet};
 use amtptp_usb_bt::usb::state::DeviceState;
@@ -62,11 +62,11 @@ fn selective_reporting_shapes_the_input_report() {
     let state = DeviceState::new();
     state.on_device_create();
     let mut hw = FakeHw::new(0x027c);
+    let mut io = reader();
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut io), 0);
     let mut packet = two_finger_packet();
     packet[31] = 0x01;
-    let mut io = reader();
     for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
         let switches = [0x06, bits];
         let c = set_feature(
@@ -79,12 +79,15 @@ fn selective_reporting_shapes_the_input_report() {
             },
             &state,
             &mut hw,
+            &mut io,
         );
         assert_eq!(c, Completion::status(0));
-        // As the glue does after a SET_FEATURE.
-        assert_eq!(contacts_stale(&state), contacts == 0, "switch byte {bits}");
-        if contacts_stale(&state) {
-            io.pipeline.delivery.contacts.reset();
+        // With surface reports off, the contacts the host saw last are forgotten.
+        if contacts == 0 {
+            assert!(
+                !io.pipeline.delivery.contacts.has_active_contacts(),
+                "switch byte {bits}"
+            );
         }
         let r = delivered(&mut io, &state, &packet, 0);
         assert_eq!((r[48], r[49]), (contacts, button), "switch byte {bits}");
@@ -115,6 +118,7 @@ fn d0_entry_switches_the_mode_after_selective_reporting_off() {
             },
             &state,
             hw,
+            &mut Usb::default(),
         )
     };
     assert_eq!(set_switches(&mut hw, 0x00), Completion::status(0));
@@ -125,10 +129,10 @@ fn d0_entry_switches_the_mode_after_selective_reporting_off() {
             button: false,
         }
     );
-    let _outcome = lifecycle::d0_exit(&state, &mut hw);
+    let _outcome = lifecycle::d0_exit(&state, &mut hw, &mut Usb::default());
     assert!(!state.wellspring_mode_on());
     let _before = hw.take_logs();
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     assert!(state.wellspring_mode_on());
     let (_, wire) = hw.take_logs();
     assert!(
@@ -148,7 +152,7 @@ fn input_scan_time_restarts_on_d0_entry() {
     let mut hw = FakeHw::new(0x027a);
     hw.qpc_freq = 24_000_000;
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     let pack = [0_u8; 46];
     let mut io = reader();
     // An empty packet is not a raw frame: the reader takes it for a sign that the trackpad left raw
@@ -157,17 +161,17 @@ fn input_scan_time_restarts_on_d0_entry() {
         read(&mut io, &state, &[], 0),
         (Packet::RecoveryQueued, None)
     );
-    let mut scan_time = |counter| {
-        let report = delivered(&mut io, &state, &pack, counter);
+    let scan_time = |io: &mut Usb, counter| {
+        let report = delivered(io, &state, &pack, counter);
         u16::from_le_bytes([report[46], report[47]])
     };
 
-    assert_eq!(scan_time(200_000), 0);
-    assert_eq!(scan_time(204_800), 2);
-    let _outcome = lifecycle::d0_exit(&state, &mut hw);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
-    assert_eq!(scan_time(900_000), 0);
-    assert_eq!(scan_time(902_400), 1);
+    assert_eq!(scan_time(&mut io, 200_000), 0);
+    assert_eq!(scan_time(&mut io, 204_800), 2);
+    let _outcome = lifecycle::d0_exit(&state, &mut hw, &mut io);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut io), 0);
+    assert_eq!(scan_time(&mut io, 900_000), 0);
+    assert_eq!(scan_time(&mut io, 902_400), 1);
 }
 
 #[test]
@@ -176,7 +180,7 @@ fn multi_finger_tracking_liftoff_and_mode0_gate() {
     state.on_device_create();
     let mut hw = FakeHw::new(0x027a);
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
 
     // Build a 2-finger Type4 packet where both fingers are active (major = 300 >= 200).
     let mut f0 = vec![0_u8; 46 + 2 * 30];
@@ -226,8 +230,8 @@ fn multi_finger_tracking_liftoff_and_mode0_gate() {
         (0x03, 1)
     );
 
-    // Mode 0 switches Wellspring mode off: the reader drops the packet, leaves the read parked and
-    // forgets the contacts.
+    // Mode 0 switches Wellspring mode off and forgets the contacts; the reader drops the packet
+    // and leaves the read parked.
     let mode0 = [0x04_u8, 0x00];
     assert_eq!(
         set_feature(
@@ -238,12 +242,12 @@ fn multi_finger_tracking_liftoff_and_mode0_gate() {
             }),
             &state,
             &mut hw,
+            &mut io,
         ),
         Completion::status(0)
     );
     assert!(!state.wellspring_mode_on());
-    assert!(io.pipeline.delivery.contacts.has_active_contacts());
-    assert_eq!(read(&mut io, &state, &f1, 300), (Packet::ModeOff, None));
     assert!(!io.pipeline.delivery.contacts.has_active_contacts());
+    assert_eq!(read(&mut io, &state, &f1, 300), (Packet::ModeOff, None));
     assert_eq!(io.fw.parked.len(), 1, "the read stays parked");
 }

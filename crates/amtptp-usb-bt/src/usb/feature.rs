@@ -28,6 +28,7 @@ use amtptp_core::hid::hidport::{
 use amtptp_core::hid::status::{Completion, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 
 use crate::usb::mode::AppliedMode;
+use crate::usb::reader::{ReaderIo, reset_contacts};
 use crate::usb::state::DeviceState;
 use crate::usb::wellspring::{ControlTransfer, set_wellspring_mode};
 
@@ -71,10 +72,38 @@ pub fn get_feature<'a, F: FnOnce() -> Option<GetFeaturePacket<'a>>>(
 ///   `PtpReportButton` = Button Switch (bit 1) of byte 1. A report without byte 1 changes nothing.
 /// - any other ID → `STATUS_NOT_SUPPORTED`.
 ///
+/// Then, whatever the outcome and once the mode lock is released, the tracked contacts are
+/// forgotten if the host's are stale: the trackpad no longer sends raw frames, or surface reports
+/// are off.
+///
 /// Must run at `PASSIVE_LEVEL` (synchronous control transfers). `input_buffer_length` is
 /// `Parameters.DeviceIoControl.InputBufferLength`; `packet` is called only when it is at least
 /// [`amtptp_core::hid::hidport::HID_XFER_PACKET_LEN`].
-pub fn set_feature<'a, T: ControlTransfer + ?Sized, F: FnOnce() -> Option<SetFeaturePacket<'a>>>(
+pub fn set_feature<
+    'a,
+    T: ControlTransfer + ?Sized,
+    R: ReaderIo,
+    F: FnOnce() -> Option<SetFeaturePacket<'a>>,
+>(
+    input_buffer_length: usize,
+    packet: F,
+    state: &DeviceState,
+    io: &mut T,
+    reader: &mut R,
+) -> Completion {
+    let completion = apply_set_feature(input_buffer_length, packet, state, io);
+    if contacts_stale(state) {
+        reset_contacts(reader);
+    }
+    completion
+}
+
+/// [`set_feature`] up to the contacts.
+fn apply_set_feature<
+    'a,
+    T: ControlTransfer + ?Sized,
+    F: FnOnce() -> Option<SetFeaturePacket<'a>>,
+>(
     input_buffer_length: usize,
     packet: F,
     state: &DeviceState,
@@ -113,9 +142,8 @@ pub fn set_feature<'a, T: ControlTransfer + ?Sized, F: FnOnce() -> Option<SetFea
 }
 
 /// Whether the contacts the host last saw are stale after a `SET_FEATURE`: the trackpad no longer
-/// sends raw frames, or surface reports are off. The glue then forgets the tracked contacts.
-#[must_use]
-pub fn contacts_stale(state: &DeviceState) -> bool {
+/// sends raw frames, or surface reports are off.
+fn contacts_stale(state: &DeviceState) -> bool {
     !state.mode().delivers_frames() || !state.reporting().surface
 }
 

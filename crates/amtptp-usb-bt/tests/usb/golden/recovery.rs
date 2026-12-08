@@ -3,6 +3,7 @@
 use super::report;
 use crate::common::hex;
 use crate::fake::FakeHw;
+use crate::model::Usb;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
@@ -67,7 +68,7 @@ fn legacy_recovery_obeys_input_mode_and_power() {
     let state = DeviceState::new();
     let mut hw = FakeHw::new(0x0265);
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     assert!(needs_mode_recovery(&state, &[0; 3]));
     assert!(needs_mode_recovery(&state, &[0; 21]));
     let mut valid_mt2 = [0_u8; 21];
@@ -86,14 +87,15 @@ fn legacy_recovery_obeys_input_mode_and_power() {
                 report_buffer: &[4, 0]
             }),
             &state,
-            &mut hw
+            &mut hw,
+            &mut Usb::default()
         ),
         Completion::success(0)
     );
     let _mouse = hw.take_logs();
     recover_mode(&state, &mut hw);
     assert_eq!(hw.take_logs().1, "-");
-    let _outcome = lifecycle::d0_exit(&state, &mut hw);
+    let _outcome = lifecycle::d0_exit(&state, &mut hw, &mut Usb::default());
     let _exit = hw.take_logs();
     recover_mode(&state, &mut hw);
     assert_eq!(hw.take_logs().1, "-");
@@ -105,7 +107,7 @@ fn t2_supports_runtime_mode_recovery() {
     let state = DeviceState::new();
     let mut hw = FakeHw::new(0x027a);
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     assert!(state.can_recover_mode());
     assert!(needs_mode_recovery(&state, &[0; 8]));
     assert!(!needs_mode_recovery(&state, &[0; 46]));
@@ -122,7 +124,7 @@ fn wellspring8_enters_raw_mode_without_a_transfer() {
         let state = DeviceState::new();
         let mut hw = FakeHw::new(pid);
         assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-        assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+        assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
         assert!(state.wellspring_mode_on());
         assert!(!state.can_recover_mode());
         assert_eq!(hw.take_logs().1, "-");

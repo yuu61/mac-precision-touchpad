@@ -52,7 +52,7 @@ pub(crate) struct DeviceContext {
     /// The mode-recovery work item (not in C).
     pub(crate) mode_recovery: AtomicPtr<wdk_sys::WDFWORKITEM__>,
     /// The reader watchdog (not in C): started when the continuous reader is restarted after a
-    /// failure, stopped in `D0Exit` (`lifecycle::reader_watchdog_due`).
+    /// failure, stopped in `D0Exit` right after the pipe (`lifecycle::reader_watchdog`).
     pub(crate) reader_watchdog: AtomicPtr<wdk_sys::WDFTIMER__>,
     /// The mode-retry timer (not in C): started when a switch to raw frames fails, stopped in
     /// `D0Exit` (`reader::mode_retry_timer`, KM-X9).
@@ -155,14 +155,5 @@ impl DeviceContext {
 
     pub(crate) fn set_passive_queue(&self, queue: WDFQUEUE) {
         self.passive_queue.store(queue, RELAXED);
-    }
-
-    /// Resets tracked contacts under the pipeline spinlock.
-    ///
-    /// # Safety
-    /// `pipeline.create` succeeded; IRQL <= `DISPATCH_LEVEL`.
-    pub(crate) unsafe fn reset_contacts(&self) {
-        // SAFETY: caller guarantees initialized lock and IRQL <= DISPATCH_LEVEL; `reset` is pure.
-        unsafe { self.pipeline.with(|delivery| delivery.contacts.reset()) };
     }
 }

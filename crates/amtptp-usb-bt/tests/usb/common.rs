@@ -20,6 +20,7 @@ use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 
 use super::fake::FakeHw;
+use super::model::Usb;
 
 #[path = "../../../amtptp-core/tests/support/fixture.rs"]
 mod format;
@@ -180,7 +181,11 @@ pub fn replay_descriptor_ioctl(r: &Record) -> &'static str {
             bcd_device: num(r.req("bcd")) as u16,
         };
         assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0, "{id}");
-        assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0, "{id}");
+        assert_eq!(
+            lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+            0,
+            "{id}"
+        );
         assert_eq!(state.usb_device_ids(), hw.ids, "{id}");
         assert_eq!(
             state.config_index(),

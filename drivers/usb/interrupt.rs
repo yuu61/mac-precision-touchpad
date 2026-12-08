@@ -1,8 +1,9 @@
 //! Continuous-reader callbacks (`EvtUsbTargetPipeReadComplete`, `EvtUsbTargetPipeReadersFailed`),
 //! the reader watchdog and the mode-retry timer.
 //!
-//! What the completion does with a packet is [`amtptp_usb_bt::usb::reader::interrupt_packet`];
-//! [`ReaderCalls`] makes the framework calls it asks for.
+//! What each callback does is one function of `amtptp_usb_bt::usb` ([`interrupt_packet`],
+//! [`lifecycle::on_readers_failed`], [`lifecycle::reader_watchdog`], [`mode_retry_timer`]);
+//! [`ReaderCalls`] makes the framework calls they ask for, and traces the device failures.
 
 use core::slice;
 use core::sync::atomic::Ordering;
@@ -11,7 +12,7 @@ use amtptp_core::io::pipeline::{Clock, Delivery, DeliveryStep, UpperReads};
 use amtptp_usb_bt::usb::lifecycle::{self, ReaderFailureAction};
 use amtptp_usb_bt::usb::mode::RecoveryClaim;
 use amtptp_usb_bt::usb::reader::{
-    ModeRetried, Packet, ReaderIo, interrupt_packet, mode_retry_timer,
+    Escalation, ModeRetried, Packet, ReaderIo, interrupt_packet, mode_retry_timer,
 };
 use tracelogging as tlg;
 use wdf_support::device::fail_and_restart;
@@ -129,14 +130,67 @@ impl ReaderIo for ReaderCalls<'_> {
         let _was_queued = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStop, timer, 1) };
     }
 
-    fn fail_device(&mut self) {
+    fn start_reader_watchdog(&mut self) {
+        let watchdog = self.context.reader_watchdog.load(Ordering::Acquire);
+        if watchdog.is_null() {
+            return;
+        }
         tlg::write_event!(
             PROVIDER,
-            "ModeRecoveryEscalated",
-            level(Error),
-            keyword(KW_INPUT),
-            u32("ModeRecoveries", &self.context.state.mode_recoveries())
+            "ReaderWatchdogStarted",
+            level(Informational),
+            keyword(KW_INPUT)
         );
+        // SAFETY: the device's timer (created in DeviceAdd); callable at <= DISPATCH_LEVEL.
+        let _was_queued = unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfTimerStart,
+                watchdog,
+                lifecycle::READER_WATCHDOG_DUE_TIME
+            )
+        };
+    }
+
+    fn stop_reader_watchdog(&mut self) {
+        let watchdog = self.context.reader_watchdog.load(Ordering::Acquire);
+        if watchdog.is_null() {
+            return;
+        }
+        // SAFETY: the device's timer (created in DeviceAdd); the core stops it only from `D0Exit`,
+        // at PASSIVE_LEVEL and outside the timer's callback, so Wait = TRUE is allowed.
+        let _was_queued = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStop, watchdog, 1) };
+    }
+
+    fn fail_device(&mut self, reason: Escalation) {
+        match reason {
+            Escalation::ModeRecovery => {
+                tlg::write_event!(
+                    PROVIDER,
+                    "ModeRecoveryEscalated",
+                    level(Error),
+                    keyword(KW_INPUT),
+                    u32("ModeRecoveries", &self.context.state.mode_recoveries())
+                );
+            }
+            Escalation::ReaderRestarts(status) => {
+                tlg::write_event!(
+                    PROVIDER,
+                    "ReadersFailedEscalated",
+                    level(Error),
+                    keyword(KW_INPUT),
+                    win_ntstatus("Status", &status)
+                );
+            }
+            Escalation::ReaderStall(failures) => {
+                tlg::write_event!(
+                    PROVIDER,
+                    "ReaderStallRestart",
+                    level(Error),
+                    keyword(KW_INPUT),
+                    u32("ReaderFailures", &failures)
+                );
+            }
+        }
         // SAFETY: the parent device of this context is live; IRQL <= DISPATCH_LEVEL.
         unsafe { fail_and_restart(self.context.device()) };
     }
@@ -275,47 +329,15 @@ pub(crate) unsafe extern "C" fn evt_usb_interrupt_readers_failed(
     let Some(context) = (unsafe { DeviceContext::of(device) }) else {
         return BOOLEAN::from(false);
     };
-
-    match lifecycle::on_readers_failed(&context.state, status, usbd_status) {
-        ReaderFailureAction::Restart => {
-            let watchdog = context.reader_watchdog.load(Ordering::Acquire);
-            if !watchdog.is_null() {
-                tlg::write_event!(
-                    PROVIDER,
-                    "ReaderWatchdogStarted",
-                    level(Informational),
-                    keyword(KW_INPUT)
-                );
-                // SAFETY: the device's timer (created in DeviceAdd); callable at <= DISPATCH_LEVEL.
-                let _was_queued = unsafe {
-                    call_unsafe_wdf_function_binding!(
-                        WdfTimerStart,
-                        watchdog,
-                        lifecycle::READER_WATCHDOG_DUE_TIME
-                    )
-                };
-            }
-            BOOLEAN::from(true)
-        }
-        ReaderFailureAction::Stop => BOOLEAN::from(false),
-        ReaderFailureAction::FailDevice => {
-            tlg::write_event!(
-                PROVIDER,
-                "ReadersFailedEscalated",
-                level(Error),
-                keyword(KW_INPUT),
-                win_ntstatus("Status", &status)
-            );
-            // SAFETY: `device` is live; IRQL <= `DISPATCH_LEVEL`.
-            unsafe { fail_and_restart(device) };
-            BOOLEAN::from(false)
-        }
-    }
+    // SAFETY: the context of the live device whose reader failed; IRQL <= DISPATCH_LEVEL.
+    let mut io = unsafe { ReaderCalls::new(context) };
+    let action = lifecycle::on_readers_failed(&mut io, &context.state, status, usbd_status);
+    BOOLEAN::from(action == ReaderFailureAction::Restart)
 }
 
 /// The reader watchdog (not in C), `READER_WATCHDOG_DUE_TIME` after a reader restart, at
 /// `DISPATCH_LEVEL`: restarts the device when no valid packet arrived since the failure
-/// ([`lifecycle::reader_watchdog_due`], KM-X8).
+/// ([`lifecycle::reader_watchdog`], KM-X8).
 pub(crate) unsafe extern "C" fn evt_reader_watchdog(timer: WDFTIMER) {
     // SAFETY: DeviceAdd created this timer with the WDFDEVICE as its parent.
     let device = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) };
@@ -323,25 +345,16 @@ pub(crate) unsafe extern "C" fn evt_reader_watchdog(timer: WDFTIMER) {
     let Some(context) = (unsafe { DeviceContext::of(device) }) else {
         return;
     };
-    let failures = context.state.reader_failures();
-    if !lifecycle::reader_watchdog_due(&context.state) {
+    // SAFETY: the context of the timer's live parent device; IRQL <= DISPATCH_LEVEL.
+    let mut io = unsafe { ReaderCalls::new(context) };
+    if !lifecycle::reader_watchdog(&mut io, &context.state) {
         tlg::write_event!(
             PROVIDER,
             "ReaderWatchdogPassed",
             level(Informational),
             keyword(KW_INPUT)
         );
-        return;
     }
-    tlg::write_event!(
-        PROVIDER,
-        "ReaderStallRestart",
-        level(Error),
-        keyword(KW_INPUT),
-        u32("ReaderFailures", &failures)
-    );
-    // SAFETY: `device` is live; IRQL <= `DISPATCH_LEVEL`.
-    unsafe { fail_and_restart(device.cast()) };
 }
 
 /// The mode-retry timer (not in C, KM-X9), `MODE_RETRY_DUE_TIME` after a switch to raw frames

@@ -40,7 +40,7 @@
 //! - **`EvtDevicePrepareHardware` / `EvtDeviceD0Entry` / `EvtDeviceD0Exit`**: implement
 //!   [`lifecycle::UsbHardware`] (+ [`wellspring::ControlTransfer`]) on a small per-call struct that wraps
 //!   the device's WDF handles, then return [`lifecycle::prepare_hardware`], [`lifecycle::d0_entry`] or
-//!   [`lifecycle::d0_exit`].
+//!   [`lifecycle::d0_exit`]. `D0Entry` and `D0Exit` also take the reader's calls ([`reader::ReaderIo`]).
 //! - **`EvtIoInternalDeviceControl`** (default queue): `match` [`hid::route_internal_ioctl`]:
 //!   - descriptor / report descriptor: `WdfRequestRetrieveOutputMemory` → `WDFMEMORY` wrapper implementing
 //!     [`output::OutputMemory`] with `WdfMemoryCopyFromBuffer` (or `Err(status)`) →
@@ -51,7 +51,8 @@
 //!   - `READ_REPORT`: `amtptp_core::io::pipeline::park_upper_read`
 //!     (`WdfRequestForwardToIoQueue(InputQueue)`; a read the queue refuses is completed with that status);
 //!   - `GET/SET_FEATURE`: [`feature::get_feature`] / [`feature::set_feature`] with the request's
-//!     Output/InputBufferLength and a closure that reads `Irp->UserBuffer` as `HID_XFER_PACKET`;
+//!     Output/InputBufferLength and a closure that reads `Irp->UserBuffer` as `HID_XFER_PACKET`
+//!     (`SET_FEATURE` also takes the reader's calls, to forget the contacts);
 //!   - otherwise [`hid::not_supported`].
 //!
 //!   Complete every non-pending request like the C: `WdfRequestSetInformation(information)` only when
@@ -59,9 +60,11 @@
 //!   (`WdfRequestCompleteWithInformation(status, 0)` would overwrite an incoming non-zero Information
 //!   that the C leaves in place.)
 //! - **Continuous reader completion** (≤ `DISPATCH_LEVEL`): [`reader::interrupt_packet`]. The mode-recovery
-//!   work item is [`reader::mode_recovery_work_item`], and `D0Exit` ends with [`reader::reader_stopped`].
-//! - **`EvtUsbTargetPipeReadersFailed`**: apply the restart, stop, or device failure decision from
-//!   [`lifecycle::on_readers_failed`].
+//!   work item is [`reader::mode_recovery_work_item`], and the mode-retry timer
+//!   [`reader::mode_retry_timer`].
+//! - **`EvtUsbTargetPipeReadersFailed`**: [`lifecycle::on_readers_failed`], which starts the reader
+//!   watchdog or fails the device; return `TRUE` for [`lifecycle::ReaderFailureAction::Restart`]. The
+//!   watchdog's callback is [`lifecycle::reader_watchdog`].
 //! - **`EvtIoStop`**: [`lifecycle::io_stop`] (nothing to do).
 //!
 //! Scan Time uses the counter sampled in the reader callback and the frequency cached at D0 entry.

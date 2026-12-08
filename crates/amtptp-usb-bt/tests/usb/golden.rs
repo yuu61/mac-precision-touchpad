@@ -9,6 +9,7 @@ use super::common;
 use amtptp_core::hid::feature::HQA_REPORT;
 
 use super::fake::FakeHw;
+use super::model::Usb;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::hidport::{
@@ -262,7 +263,7 @@ fn feature_reports_5_5_and_5_6() {
     state.on_device_create();
     let mut hw = FakeHw::new(0x027a);
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     hw.take_logs();
 
     assert_eq!(
@@ -274,6 +275,7 @@ fn feature_reports_5_5_and_5_6() {
             }),
             &state,
             &mut hw,
+            &mut Usb::default(),
         ),
         Completion::status(STATUS_INVALID_BUFFER_SIZE)
     );
@@ -289,6 +291,7 @@ fn feature_reports_5_5_and_5_6() {
             }),
             &state,
             &mut hw,
+            &mut Usb::default(),
         ),
         Completion::status(0)
     );
@@ -308,6 +311,7 @@ fn feature_reports_5_5_and_5_6() {
             }),
             &state,
             &mut hw,
+            &mut Usb::default(),
         ),
         Completion::status(0)
     );
@@ -329,6 +333,7 @@ fn feature_reports_5_5_and_5_6() {
             },
             &state,
             &mut hw,
+            &mut Usb::default(),
         );
         assert_eq!(c, Completion::status(0), "mode {mode}");
         assert_eq!(hw.take_logs().1, "-");
@@ -346,6 +351,7 @@ fn feature_reports_5_5_and_5_6() {
             },
             &state,
             &mut hw,
+            &mut Usb::default(),
         );
         assert_eq!(c, Completion::status(0));
         assert_eq!(
@@ -367,6 +373,7 @@ fn feature_reports_5_5_and_5_6() {
         },
         &state,
         &mut hw,
+        &mut Usb::default(),
     );
     assert_eq!(c, Completion::status(0));
     assert_eq!(state.reporting(), Reporting::POWER_ON);

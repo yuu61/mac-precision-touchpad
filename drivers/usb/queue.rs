@@ -486,17 +486,16 @@ unsafe extern "C" fn evt_io_passive_device_control(
             let input_length = unsafe { parameters.Parameters.DeviceIoControl.InputBufferLength };
             // SAFETY: `device` owns `context`; `PassiveQueue` guarantees `PASSIVE_LEVEL`.
             let mut io = unsafe { UsbIo::new(device, context) };
+            // SAFETY: as above.
+            let mut reader = unsafe { ReaderCalls::new(context) };
             let completion = feature::set_feature(
                 input_length,
                 // SAFETY: SET_FEATURE from hidclass; the core calls it only after the 16-byte check.
                 || unsafe { set_feature_packet(&request) },
                 &context.state,
                 &mut io,
+                &mut reader,
             );
-            if feature::contacts_stale(&context.state) {
-                // SAFETY: live device context; spinlock created in `create_device`; no WDF calls.
-                unsafe { context.reset_contacts() };
-            }
             trace_failure("SetFeature", &completion);
             complete(request, completion);
         }

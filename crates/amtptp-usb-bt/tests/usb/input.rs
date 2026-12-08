@@ -13,7 +13,7 @@ use super::common;
 use amtptp_usb_bt::wellspring::config::TrackpadType;
 
 use super::fake::FakeHw;
-use super::model::{completion, with_parked_reads};
+use super::model::{Usb, completion, with_parked_reads};
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use amtptp_usb_bt::ptp::report::{PTP_REPORT_LEN, PTP_REPORT_SCAN_TIME_OFFSET};
@@ -46,7 +46,11 @@ fn state_for(case: &Case<'_>) -> DeviceState {
     let mut hw = FakeHw::new(pid);
     hw.qpc_freq = num(case.get("qpc_freq")) as i64;
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0, "{id}");
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0, "{id}");
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        0,
+        "{id}"
+    );
     // Record state (`st_in`): wsm/touch/button/lrt.
     let st = kv(case.get("st_in"));
     let mut snap = state.snapshot();
