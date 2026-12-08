@@ -14,6 +14,7 @@ the port was done and what changed.
 | [bthfilter.md](bthfilter.md) | AmtPtpBthFilter (KMDF, new: lower filter below HidBth that declares and pads the Magic Trackpad 2 reports, replacing the HIDCLASS detour) |
 | [packaging.md](packaging.md) | Building, packaging and signing; framework versions and OS floor; the one INF |
 | [packaging-history.md](packaging-history.md) | INF and packaging changes during the port (standalone HidFilter INF, UMDF driver, MSBuild pipeline) |
+| [driver-verifier.md](driver-verifier.md) | Running the drivers under Driver Verifier and the KMDF verifier on a Magic Trackpad 2; the run of 2026-12-02 and what it did not check |
 | [specs/](specs/) | Porting analyses of the C drivers (`usbum.md`, `usbkm.md`, `spikm.md`, `hidfilter.md`) and of the code shared between them (`crosscut.md`). Bug IDs such as `UM-B7` or `HF-B15` refer to the `Bn` items in these analyses. IDs such as `KM-X8` or `HF-X2` name changes that are not in C, in the record of that driver. File:line references point into the C tree at commit 2edb0f2. |
 
 ## Behavior policy
@@ -77,3 +78,6 @@ tests call the fixes of PR #13 and #14 "Step 2".
   AmtPtpDeviceUsbKm with the same trackpad over USB (since 2026-11-29); see their records.
   The former UMDF driver (AmtPtpDeviceUsbUm, removed in c39b7bf) also ran there.
   AmtPtpDeviceSpiKm has not been run on hardware.
+- Under Driver Verifier and the KMDF verifier (x64, 2026-12-02): the Bluetooth and USB drivers of a
+  release package, with no crash. The run did not check paged code at raised IRQL; see
+  [driver-verifier.md](driver-verifier.md).
