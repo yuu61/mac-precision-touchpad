@@ -1,5 +1,5 @@
-//! The Bluetooth filter on the recording framework model: [`FilterIo`], [`UpperRequests`] and
-//! [`DeviceAdd`] for the model, so the tests run the driver's own callbacks
+//! The Bluetooth filter on the recording framework model: [`FilterIo`], [`SourceIo`],
+//! [`UpperRequests`] and [`DeviceAdd`] for the model, so the tests run the driver's own callbacks
 //! (`amtptp_usb_bt::bluetooth::io`).
 
 #[path = "../../../amtptp-core/tests/support/framework.rs"]
@@ -11,8 +11,9 @@ use std::rc::Rc;
 use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
 use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_STATE};
 use amtptp_core::io::pipeline::{CompletedRead, LockedIo as _};
+use amtptp_usb_bt::bluetooth::io::source::{Link, OpenOutcome, SourceIo, SourceLinks};
 use amtptp_usb_bt::bluetooth::io::{
-    DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed,
+    DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed, open_source,
 };
 use amtptp_usb_bt::bluetooth::{DeviceState, LowerReadClass, ModeSwitch, REPORT_BUFFER_SIZE};
 use framework::{LowerState, Model, Read, Upper, st};
@@ -31,8 +32,18 @@ pub struct Feature {
 /// What the filter adds to the framework model.
 #[derive(Debug, Default)]
 pub struct BtFramework {
-    /// The data source's target is not published (the source is closing).
-    pub no_target: bool,
+    /// The links the interface notification queued for the source's work item.
+    pub links: SourceLinks,
+    /// How the next openings of a link end, oldest first (then: [`OpenOutcome::Opened`]).
+    pub open_outcomes: Vec<OpenOutcome>,
+    /// The status of the reopening after a cancelled removal.
+    pub reopen_status: NtStatus,
+    /// Runs once, after the next link's target opened and before it is checked: what other
+    /// callbacks do meanwhile.
+    pub during_open: Option<fn(&mut Bt)>,
+    /// Runs once, before the next `WdfIoTargetClose`: what other callbacks do while the target is
+    /// being closed.
+    pub before_close: Option<fn(&mut Bt)>,
     /// The recovery timer is queued.
     pub timer_queued: bool,
     /// The status the lower driver completes the next mode switch with.
@@ -67,9 +78,7 @@ pub fn device() -> Bt {
 }
 
 impl FilterIo for Bt {
-    fn source_target(&mut self) -> Option<()> {
-        (!self.ext.no_target).then_some(())
-    }
+    fn source_target(&mut self) {}
 
     fn start_recovery_timer(&mut self, due_time: i64) {
         self.ext.timer_queued = true;
@@ -106,6 +115,73 @@ impl FilterIo for Bt {
         self.ext.failed += 1;
         self.call("WdfDeviceSetFailed(AttemptRestart)".to_owned());
     }
+}
+
+impl SourceIo for Bt {
+    fn with_links<T>(&mut self, f: impl FnOnce(&mut SourceLinks) -> T) -> T {
+        f(&mut self.ext.links)
+    }
+
+    fn open(&mut self, _link: &Link) -> OpenOutcome {
+        let outcome = if self.ext.open_outcomes.is_empty() {
+            OpenOutcome::Opened
+        } else {
+            self.ext.open_outcomes.remove(0)
+        };
+        let status = match outcome {
+            OpenOutcome::Failed(status) => status,
+            OpenOutcome::Opened | OpenOutcome::OtherDevice => 0,
+        };
+        self.call(format!("WdfIoTargetOpen(source)={}", st(status)));
+        if status == 0
+            && let Some(during) = self.ext.during_open.take()
+        {
+            during(self);
+        }
+        outcome
+    }
+
+    fn published(&mut self) {
+        self.call("SourceOpened".to_owned());
+    }
+
+    fn reopen(&mut self) -> NtStatus {
+        let status = self.ext.reopen_status;
+        self.call(format!("WdfIoTargetOpen(reopen)={}", st(status)));
+        status
+    }
+
+    fn close_for_query_remove(&mut self) {
+        self.call("WdfIoTargetCloseForQueryRemove".to_owned());
+    }
+
+    fn close(&mut self) {
+        if let Some(before) = self.ext.before_close.take() {
+            before(self);
+        }
+        self.call("WdfIoTargetClose".to_owned());
+    }
+
+    fn start_retry_timer(&mut self, due_time: i64) {
+        self.call(format!("WdfTimerStart(source,{due_time})"));
+    }
+}
+
+/// A `Col03` link of the trackpad.
+pub const LINK: &str = "HID#VID_004C&PID_0265&Col03";
+
+/// The vendor collection arrives and the source's work item runs: returns how many links it
+/// tried.
+pub fn source_arrives(m: &mut Bt, state: &DeviceState) -> usize {
+    let units: Vec<u16> = LINK.encode_utf16().collect();
+    assert!(m.ext.links.arrived(&units));
+    open_source(m, state)
+}
+
+/// The vendor collection arrives and opens: the source is open.
+pub fn source_opens(m: &mut Bt, state: &DeviceState) {
+    assert_eq!(source_arrives(m, state), 1);
+    assert!(state.source_open());
 }
 
 impl UpperRequests for Bt {
@@ -228,7 +304,26 @@ impl DeviceAdd for Bt {
         self.call(format!("WdfIoQueueCreate={}", st(status)));
         status
     }
+
+    fn create_source_target(&mut self) -> NtStatus {
+        self.add_step("WdfIoTargetCreate")
+    }
+
+    fn create_source_work_item(&mut self) -> NtStatus {
+        self.add_step("WdfWorkItemCreate(source)")
+    }
+
+    fn create_source_retry_timer(&mut self) -> NtStatus {
+        self.add_step("WdfTimerCreate(source)")
+    }
 }
+
+/// The calls of `AddDevice` that create the data source's objects (not in C).
+pub const SOURCE_OBJECTS: [&str; 3] = [
+    "WdfIoTargetCreate",
+    "WdfWorkItemCreate(source)",
+    "WdfTimerCreate(source)",
+];
 
 /// A new upper request with an output buffer of `out_len` bytes of `fill`, and `Information`
 /// preset to [`INFO_IN`] (fixtures README 2.2).

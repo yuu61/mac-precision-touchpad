@@ -327,6 +327,57 @@ impl DeviceAdd for AddDevice {
         ctx.set_hid_read_queue(queue);
         status
     }
+
+    fn create_source_target(&mut self) -> NtStatus {
+        let Some(ctx) = self.context() else {
+            return STATUS_INVALID_DEVICE_STATE;
+        };
+        // SAFETY: the live device, at PASSIVE_LEVEL (DeviceAdd).
+        match unsafe { source::create_target(self.device) } {
+            Ok(target) => {
+                ctx.set_source_target(target);
+                STATUS_SUCCESS
+            }
+            Err(status) => {
+                Self::trace_failure("WdfIoTargetCreate", status);
+                status
+            }
+        }
+    }
+
+    fn create_source_work_item(&mut self) -> NtStatus {
+        let Some(ctx) = self.context() else {
+            return STATUS_INVALID_DEVICE_STATE;
+        };
+        // SAFETY: the live device, at PASSIVE_LEVEL (DeviceAdd).
+        match unsafe { source::create_work_item(self.device) } {
+            Ok(work_item) => {
+                ctx.set_source_work_item(work_item);
+                STATUS_SUCCESS
+            }
+            Err(status) => {
+                Self::trace_failure("WdfWorkItemCreate(source)", status);
+                status
+            }
+        }
+    }
+
+    fn create_source_retry_timer(&mut self) -> NtStatus {
+        let Some(ctx) = self.context() else {
+            return STATUS_INVALID_DEVICE_STATE;
+        };
+        // SAFETY: the live device, at PASSIVE_LEVEL (DeviceAdd).
+        match unsafe { source::create_retry_timer(self.device) } {
+            Ok(timer) => {
+                ctx.set_source_retry_timer(timer);
+                STATUS_SUCCESS
+            }
+            Err(status) => {
+                Self::trace_failure("WdfTimerCreate(source)", status);
+                status
+            }
+        }
+    }
 }
 
 /// `PtpFilterPrepareHardware` (Device.c:104-130): clears `DeviceConfigured`; the resource lists are
@@ -426,9 +477,9 @@ fn trace_configuration(event_is_init: bool, ctx: &DeviceContext, status: NtStatu
 
 /// `PtpFilterSelfManagedIoInit` (Device.c:184-245), once at the first start (`PASSIVE_LEVEL`): the
 /// core (a mode switch if the source is already open), then the search for the data source
-/// ([`source::start`]), whose opening sends the mode switch and issues the lower reads parked upper
-/// reads are missing. A failure to
-/// start the search fails the start: the device could never deliver input.
+/// ([`source::start`], whose objects `AddDevice` created), whose opening sends the mode switch and
+/// issues the lower reads parked upper reads are missing. A failure to start the search fails the
+/// start: the device could never deliver input.
 unsafe extern "C" fn evt_device_self_managed_io_init(device: WDFDEVICE) -> NTSTATUS {
     // SAFETY: PnP callback of a live device of this driver.
     let ctx = unsafe { device_context(device) };

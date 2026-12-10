@@ -20,7 +20,10 @@ use super::fixture::{ev_args, ev_name_result};
 pub const MODE_SWITCH: &str = "WdfIoTargetSendIoctlSynchronously";
 
 /// Framework calls the port makes and the C driver did not.
-const PORT_ONLY_CALLS: [&str; 4] = [
+const PORT_ONLY_CALLS: [&str; 6] = [
+    // The data source's opening (C read the Bluetooth device through the HIDCLASS detour).
+    "WdfIoTargetOpen",
+    "SourceOpened",
     // The backlog: one lower read per parked upper read that has none.
     "WdfIoQueueGetState",
     // D0Exit and the closing of the data source stop the timer and cancel the reads in flight

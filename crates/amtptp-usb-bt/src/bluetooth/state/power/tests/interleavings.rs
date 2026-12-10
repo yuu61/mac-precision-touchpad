@@ -14,8 +14,7 @@
 //! - a switch marks the device configured, or asks for the recovery timer, only when no `D0Exit`
 //!   and no closing of the source came after its claim;
 //! - when every callback has returned, a device in D0 with its source open is configured and no
-//!   request is left in the word (but a reopened source can leave a request to configure,
-//!   [`a_reopened_source_can_leave_a_request_on_a_configured_device`]).
+//!   request is left in the word.
 //!
 //! How many switches are sent is not checked.
 
@@ -33,12 +32,16 @@ enum Op {
     LeaveD0,
     /// `D0Entry`.
     EnterD0,
-    /// `source_closed`: `close_source`, then the timer stop.
-    CloseSource,
-    /// `open_source`.
-    OpenSource,
-    /// `source_reopened` after `open_source`: `request_configuration`, then the work item.
-    RequestConfiguration,
+    /// `source_query_remove`: `query_remove_source`, then the timer stop.
+    QueryRemove,
+    /// `source_remove_complete` after `QueryRemove` and the close: `end_query_remove(false)`.
+    EndRemoval,
+    /// `open_source`: `begin_source_open`.
+    BeginOpen,
+    /// `open_source`: `finish_source_open` of the ticket of its `BeginOpen`.
+    FinishOpen,
+    /// `source_remove_canceled` after a reopening: `end_query_remove`, then the work item.
+    EndQueryRemove,
     /// A report other than the multitouch report: `request_mode_switch`, then the work item.
     RequestSwitch,
     /// `issue_lower_read`: the word, read once before the read.
@@ -62,11 +65,11 @@ enum Program {
     PowerCycle,
     /// `D0Exit` only.
     D0Exit,
-    /// `source_closed` only.
+    /// `source_query_remove` only.
     SourceClose,
-    /// `source_closed`, then `source_opened`.
+    /// `source_remove_complete`, then `open_source`.
     SourceCycle,
-    /// `source_closed`, then `source_reopened` (the removal was cancelled).
+    /// `source_query_remove`, then `source_remove_canceled` (the removal was cancelled).
     SourceReopen,
     /// A lower read that completed with another report.
     OtherReport,
@@ -84,14 +87,16 @@ impl Program {
             Self::Restart | Self::Timer => &[Op::BeginConfigure, Op::Finish],
             Self::PowerCycle => &[Op::LeaveD0, Op::EnterD0, Op::BeginConfigure, Op::Finish],
             Self::D0Exit => &[Op::LeaveD0],
-            Self::SourceClose => &[Op::CloseSource],
+            Self::SourceClose => &[Op::QueryRemove],
             Self::SourceCycle => &[
-                Op::CloseSource,
-                Op::OpenSource,
+                Op::QueryRemove,
+                Op::EndRemoval,
+                Op::BeginOpen,
+                Op::FinishOpen,
                 Op::BeginConfigure,
                 Op::Finish,
             ],
-            Self::SourceReopen => &[Op::CloseSource, Op::OpenSource, Op::RequestConfiguration],
+            Self::SourceReopen => &[Op::QueryRemove, Op::EndQueryRemove],
             Self::OtherReport => &[Op::RequestSwitch],
             Self::ReadFailure => &[Op::Load, Op::Unconfigure],
             Self::WorkItem => &[Op::BeginWorkItem, Op::Finish],
@@ -115,7 +120,7 @@ struct Callback {
     /// The index of its next operation.
     next: usize,
     held: Option<Held>,
-    /// The word of its `Load`.
+    /// The word of its `Load`, or the generation of its `BeginOpen`.
     seen: u32,
 }
 
@@ -226,11 +231,11 @@ impl World {
         };
         let mut outcomes = vec![true];
         match op {
-            Op::LeaveD0 | Op::CloseSource => {
+            Op::LeaveD0 | Op::QueryRemove => {
                 if op == Op::LeaveD0 {
                     power.leave_d0();
                 } else {
-                    power.close_source();
+                    power.query_remove_source();
                 }
                 world.leaves += 1;
                 world.word = power.word.load(Ordering::SeqCst);
@@ -238,13 +243,23 @@ impl World {
                 return world.stop_timer(seen);
             }
             Op::EnterD0 => power.enter_d0(),
-            Op::OpenSource => power.open_source(),
-            Op::RequestConfiguration | Op::RequestSwitch => {
-                if op == Op::RequestConfiguration {
-                    power.request_configuration();
-                } else {
-                    power.request_mode_switch();
-                }
+            Op::BeginOpen => {
+                let opening = power.begin_source_open().expect("removed, so closed");
+                callback.seen = opening.0;
+            }
+            Op::FinishOpen => {
+                assert!(
+                    power.finish_source_open(OpenTicket(callback.seen)),
+                    "{self:?}"
+                );
+            }
+            Op::EndQueryRemove => {
+                assert!(power.end_query_remove(true), "{self:?}");
+                world.queue(Program::WorkItem);
+            }
+            Op::EndRemoval => assert!(power.end_query_remove(false), "{self:?}"),
+            Op::RequestSwitch => {
+                power.request_mode_switch();
                 world.queue(Program::WorkItem);
             }
             Op::Load => callback.seen = power.load().0,
@@ -346,33 +361,30 @@ impl World {
             "the claim and SENDING: {self:?}"
         );
         if self.word & CONFIGURED != 0 {
-            assert_eq!(
-                self.word & (IN_D0 | SOURCE_OPEN),
-                IN_D0 | SOURCE_OPEN,
-                "{self:?}"
-            );
+            assert!(self.ready(), "{self:?}");
         }
     }
 
-    /// The invariants once every callback has returned. With `reopened`, a request to configure
-    /// may outlive the configuration it asked for
-    /// ([`a_reopened_source_can_leave_a_request_on_a_configured_device`]).
-    fn check_quiescent(&self, reopened: bool) {
-        if self.word & (IN_D0 | SOURCE_OPEN) == IN_D0 | SOURCE_OPEN {
+    /// In D0 with the source open.
+    fn ready(&self) -> bool {
+        Power(self.word).in_d0() && Power(self.word).source_open()
+    }
+
+    /// The invariants once every callback has returned.
+    fn check_quiescent(&self) {
+        if self.ready() {
             assert!(self.word & CONFIGURED != 0, "left unconfigured: {self:?}");
-            let left = if reopened {
-                SWITCH_WANTED
-            } else {
-                SWITCH_WANTED | CONFIGURE_WANTED
-            };
-            assert_eq!(self.word & left, 0, "a request left: {self:?}");
+            assert_eq!(
+                self.word & (SWITCH_WANTED | CONFIGURE_WANTED),
+                0,
+                "a request left: {self:?}"
+            );
         }
     }
 }
 
 /// Visits every state reachable from `word` with `programs` running.
 fn search(word: u32, programs: &[Program], seen: &mut Seen) {
-    let reopened = programs.contains(&Program::SourceReopen);
     let mut visited = HashSet::new();
     let mut stack = vec![World::new(word, programs)];
     while let Some(world) = stack.pop() {
@@ -382,7 +394,7 @@ fn search(word: u32, programs: &[Program], seen: &mut Seen) {
         world.check();
         seen.states += 1;
         if world.callbacks.is_empty() {
-            world.check_quiescent(reopened);
+            world.check_quiescent();
             seen.quiescent += 1;
         }
         for index in 0..world.callbacks.len() {
@@ -461,33 +473,32 @@ fn every_interleaving_of_the_power_callbacks_keeps_the_word_consistent() {
     }
 }
 
-/// Known and left as it is: `source_reopened` opens the source and then asks the work item to
-/// configure the device, in two steps. A caller that configures the device in between (here the
-/// recovery timer, which the closing of the source did not stop in time) leaves the request on a
-/// configured device. The work item then finds the device configured and only issues the backlog.
-/// The request stays until the next claim of the switch, `D0Exit` or closing of the source. Meanwhile
-/// a work item that runs after an `unconfigure` configures the device without waiting for the
-/// recovery timer.
+/// The reopening after a cancelled removal makes the source open and asks the work item to
+/// configure the device in one step, so a caller that configures the device first (here the
+/// recovery timer, which the query-remove did not stop in time) answers the request with its claim.
+/// The work item then finds the device configured and no request left. (Before, the source opened
+/// and the request followed in a second step, which could leave the request on a configured
+/// device; a later `unconfigure` then let the work item configure it without waiting for the
+/// recovery timer.)
 #[test]
-fn a_reopened_source_can_leave_a_request_on_a_configured_device() {
+fn a_reopened_source_leaves_no_request_on_a_configured_device() {
     let state = ready();
     let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
     assert!(state.finish_mode_switch(claimed, true).configured);
-    state.close_source();
-    state.open_source();
+    state.query_remove_source();
+    assert!(state.end_query_remove(true));
     let timer = ticket(state.begin_mode_switch(SwitchCaller::Configure));
     assert!(state.finish_mode_switch(timer, true).configured);
-    state.request_configuration();
+    assert_eq!(state.word.load(Ordering::SeqCst) & CONFIGURE_WANTED, 0);
     assert_eq!(
         state.begin_mode_switch(SwitchCaller::WorkItem),
         SwitchStart::Configured
     );
-    assert_ne!(state.word.load(Ordering::SeqCst) & CONFIGURE_WANTED, 0);
     let seen = state.load();
     assert!(state.unconfigure(seen));
-    let work_item = ticket(state.begin_mode_switch(SwitchCaller::WorkItem));
-    assert!(work_item.configures());
-    let finished = state.finish_mode_switch(work_item, true);
-    assert!(finished.configured && !finished.rerun);
-    assert_eq!(state.word.load(Ordering::SeqCst) & CONFIGURE_WANTED, 0);
+    assert_eq!(
+        state.begin_mode_switch(SwitchCaller::WorkItem),
+        SwitchStart::Idle,
+        "the recovery timer configures it"
+    );
 }

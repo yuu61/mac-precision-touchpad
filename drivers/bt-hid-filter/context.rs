@@ -6,7 +6,7 @@
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use amtptp_core::io::pipeline::ReadPipeline;
 use amtptp_usb_bt::bluetooth::DeviceState;
@@ -66,31 +66,18 @@ impl SourceStrings {
     };
 }
 
-/// Where the data source's target is in its open/close cycle (not in C).
-///
-/// Only the source work item opens the target by name, and only from `Closed` (`Opening` keeps two
-/// runs of it apart). An arrival while the collection is closed for a query-remove does not open it:
-/// the removal callbacks reopen or close it, and a failed reopening is retried by name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum SourceState {
-    Closed = 0,
-    Opening = 1,
-    Open = 2,
-    QueryRemoved = 3,
-}
-
 /// `DEVICE_CONTEXT` (Device.h:26-60).
 ///
 /// The non-handle fields (IDs, transport parameters, `DeviceConfigured`, `LastReportTime`, the
-/// feature-report flags, whether the data source is open) are the core's [`DeviceState`] (atomics:
-/// the C code reads and writes them without locks from up to five concurrent contexts, port policy P2).
+/// feature-report flags, the data source's phase) are the core's [`DeviceState`] (atomics: the C
+/// code reads and writes them without locks from up to five concurrent contexts, port policy P2).
+/// Whether the data source is open is only there: the driver keeps no state of its own about it.
 ///
 /// The handles are atomics too: the context becomes visible to WDF as soon as it is written in the
-/// create path, and `AddDevice` and the data-source code store handles into it afterwards. No `&mut`
-/// to the context is ever formed after its initializing `ptr.write`. The handles stored during
-/// `AddDevice`, before the device can receive any callback, use `Relaxed`; the data source's target,
-/// its work item and the notification entry change later and use `Release`/`Acquire`.
+/// create path, and `AddDevice` stores handles into it afterwards. No `&mut` to the context is ever
+/// formed after its initializing `ptr.write`. The handles stored during `AddDevice`, before the
+/// device can receive any callback, use `Relaxed`; the notification entry changes later and uses
+/// `Release`/`Acquire`.
 pub(crate) struct DeviceContext {
     /// `WdmDeviceObject`: our own WDM device object (`WdfDeviceWdmGetDeviceObject`).
     wdm_device_object: AtomicPtr<_DEVICE_OBJECT>,
@@ -100,18 +87,14 @@ pub(crate) struct DeviceContext {
     hid_read_queue: AtomicPtr<WDFQUEUE__>,
     /// `HidReadBufferLookaside`: 1024-byte `NonPagedPoolNx` buffers for lower reads.
     hid_read_buffer_lookaside: AtomicPtr<WDFLOOKASIDE__>,
-    /// The data source's remote I/O target (the trackpad's vendor collection, `Col03`) while it is
-    /// open, NULL otherwise: what every request to the source is sent to. C's `HidIoTarget` was the
-    /// default local target, usable after the detour.
-    hid_io_target: AtomicPtr<WDFIOTARGET__>,
-    /// The remote I/O target object behind `hid_io_target` (not in C): created once at the first
-    /// start (parent = the device), opened and closed as the collection comes and goes, and never
-    /// deleted by the driver (the framework deletes it with the device). A sender that read
-    /// `hid_io_target` just before the source closed therefore holds a closed but valid handle, whose
+    /// The data source's remote I/O target (the trackpad's vendor collection, `Col03`; not in C,
+    /// whose `HidIoTarget` was the default local target, usable after the detour): what every
+    /// request to the source is sent to while the power word says the source is open. Created in
+    /// `AddDevice` (parent = the device), opened and closed as the collection comes and goes, and
+    /// never deleted by the driver (the framework deletes it with the device). A sender that read
+    /// the word just before the source closed therefore holds a closed but valid handle, whose
     /// requests fail, instead of a deleted one, which would bugcheck.
     source_target: AtomicPtr<WDFIOTARGET__>,
-    /// [`SourceState`] of `source_target`.
-    source_state: AtomicU8,
     /// `HidTransportRecoveryTimer`: one-shot passive-level retry timer.
     hid_transport_recovery_timer: AtomicPtr<WDFTIMER__>,
     /// `HidTransportRecoveryWorkItem`: re-issues a lower read at `PASSIVE_LEVEL`.
@@ -125,9 +108,9 @@ pub(crate) struct DeviceContext {
     pub(crate) links: SpinLocked<SourceLinks>,
     /// `IoRegisterPlugPlayNotification`'s entry for HID interface arrivals; NULL when not registered.
     notification_entry: AtomicPtr<c_void>,
-    /// The work item that opens the data source (created at the first start).
+    /// The work item that opens the data source (created in `AddDevice`).
     source_work_item: AtomicPtr<WDFWORKITEM__>,
-    /// The timer that tries a link again after it failed to open (created at the first start).
+    /// The timer that tries a link again after it failed to open (created in `AddDevice`).
     source_retry_timer: AtomicPtr<WDFTIMER__>,
     /// Every other `DEVICE_CONTEXT` member.
     pub(crate) state: DeviceState,
@@ -144,9 +127,7 @@ impl DeviceContext {
             device: AtomicPtr::new(device),
             hid_read_queue: AtomicPtr::new(null_mut()),
             hid_read_buffer_lookaside: AtomicPtr::new(null_mut()),
-            hid_io_target: AtomicPtr::new(null_mut()),
             source_target: AtomicPtr::new(null_mut()),
-            source_state: AtomicU8::new(SourceState::Closed as u8),
             hid_transport_recovery_timer: AtomicPtr::new(null_mut()),
             hid_transport_recovery_work_item: AtomicPtr::new(null_mut()),
             pipeline: SpinLocked::new(ReadPipeline::new()),
@@ -188,11 +169,6 @@ impl DeviceContext {
             .store(lookaside, Ordering::Relaxed);
     }
 
-    /// The data source's target; NULL while it is not open.
-    pub(crate) fn hid_io_target(&self) -> WDFIOTARGET {
-        self.hid_io_target.load(Ordering::Acquire)
-    }
-
     pub(crate) fn notification_entry(&self) -> *mut c_void {
         self.notification_entry.load(Ordering::Acquire)
     }
@@ -202,65 +178,28 @@ impl DeviceContext {
     }
 
     pub(crate) fn source_work_item(&self) -> WDFWORKITEM {
-        self.source_work_item.load(Ordering::Acquire)
+        self.source_work_item.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_source_work_item(&self, work_item: WDFWORKITEM) {
-        self.source_work_item.store(work_item, Ordering::Release);
+        self.source_work_item.store(work_item, Ordering::Relaxed);
     }
 
     pub(crate) fn source_retry_timer(&self) -> WDFTIMER {
-        self.source_retry_timer.load(Ordering::Acquire)
+        self.source_retry_timer.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_source_retry_timer(&self, timer: WDFTIMER) {
-        self.source_retry_timer.store(timer, Ordering::Release);
+        self.source_retry_timer.store(timer, Ordering::Relaxed);
     }
 
-    pub(crate) fn set_hid_io_target(&self, target: WDFIOTARGET) {
-        self.hid_io_target.store(target, Ordering::Release);
-    }
-
-    /// Unpublishes the data source's target; the previous value (NULL if it was not published).
-    pub(crate) fn take_hid_io_target(&self) -> WDFIOTARGET {
-        self.hid_io_target.swap(null_mut(), Ordering::AcqRel)
-    }
-
-    /// The data source's target object; NULL before the first start.
+    /// The data source's target object, created in `AddDevice`.
     pub(crate) fn source_target(&self) -> WDFIOTARGET {
-        self.source_target.load(Ordering::Acquire)
+        self.source_target.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_source_target(&self, target: WDFIOTARGET) {
-        self.source_target.store(target, Ordering::Release);
-    }
-
-    pub(crate) fn set_source_state(&self, state: SourceState) {
-        self.source_state.store(state as u8, Ordering::Release);
-    }
-
-    /// `Closed` -> `Opening`, for the source work item; false in any other state.
-    pub(crate) fn begin_source_open(&self) -> bool {
-        self.source_state
-            .compare_exchange(
-                SourceState::Closed as u8,
-                SourceState::Opening as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-
-    /// `Opening` -> `Open`; false if a query-remove came in between.
-    pub(crate) fn finish_source_open(&self) -> bool {
-        self.source_state
-            .compare_exchange(
-                SourceState::Opening as u8,
-                SourceState::Open as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
+        self.source_target.store(target, Ordering::Relaxed);
     }
 
     pub(crate) fn recovery_timer(&self) -> WDFTIMER {

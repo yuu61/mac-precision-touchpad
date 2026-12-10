@@ -6,7 +6,9 @@ use amtptp_core::domain::{Reporting, ReportingState};
 use amtptp_core::hid::status::NtStatus;
 use amtptp_core::io::scan_time::ScanClock;
 
-pub use power::{Power, PowerState, SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket};
+pub use power::{
+    Power, PowerState, SourcePhase, SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket,
+};
 
 /// Failed lower reads in a row that are re-issued at once by the work item, as C did (not in C: C had
 /// no limit). Past this, a failed read waits for the 3 s recovery timer instead, so a lower driver that
@@ -66,9 +68,10 @@ pub enum LowerReadClass {
 pub struct DeviceSnapshot {
     /// `DeviceConfigured`.
     pub device_configured: bool,
-    /// The data source is open: the glue has opened the vendor collection (`Col03`) that HIDCLASS
-    /// delivers the multitouch reports on. It replaces C's `IsHidIoDetourCompleted` and
-    /// `HidIoTarget != NULL` (the HIDCLASS detour is gone, `bth`).
+    /// The data source is open ([`SourcePhase::Open`]): the glue has opened the vendor collection
+    /// (`Col03`) that HIDCLASS delivers the multitouch reports on. It replaces C's
+    /// `IsHidIoDetourCompleted` and `HidIoTarget != NULL` (the HIDCLASS detour is gone, `bth`).
+    /// [`DeviceState::with`] makes `true` `Open` and `false` `Closed`.
     pub source_open: bool,
     /// `PtpInputOn`: written by `SET_FEATURE` 0x04 (`0x03` = TRUE, `0x00` = FALSE); gates PTP input
     /// reporting ([`ReportingState::effective`]).
@@ -95,8 +98,8 @@ pub struct DeviceSnapshot {
 /// ordering, which is what the plain C loads and stores amount to. Put one `DeviceState` in the WDF
 /// device context (initialize it with [`DeviceState::new`], which equals KMDF's zero-filled context).
 ///
-/// `DeviceConfigured` shares one atomic word with whether the device is in D0, whether its data
-/// source is open, the mode-switch claim and an epoch (not in C; see `power`).
+/// `DeviceConfigured` shares one atomic word with whether the device is in D0, the phase of its data
+/// source, the mode-switch claim and an epoch (not in C; see `power`).
 ///
 /// The glue keeps the WDF handles (queues, timer, work item, lookaside list, I/O target) itself, and the
 /// tracker of the lower reads in flight behind its own lock.
@@ -208,6 +211,11 @@ impl DeviceState {
     /// Whether the data source is open.
     pub fn source_open(&self) -> bool {
         self.power.load().source_open()
+    }
+
+    /// Where the data source is in its open/close cycle.
+    pub fn source_phase(&self) -> SourcePhase {
+        self.power.load().phase()
     }
 
     /// Reads every field (each with its own relaxed load).
