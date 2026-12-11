@@ -8,6 +8,7 @@
 use super::fake::FakeHw;
 use super::mode::{FAILED, FRAME, MOUSE_PACKET, mode, prepared, set_input_mode, started};
 use super::model::{Usb, UsbFramework, completion, with_parked_reads};
+use super::reader::touch_packet;
 use amtptp_core::hid::status::{Completion, STATUS_SUCCESS};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::mode::{AppliedMode, RecoveryClaim};
@@ -41,8 +42,9 @@ fn packet_during_transfer(
     seen
 }
 
-/// A frame that arrives while the switch to mouse mode is on the wire is dropped, and the read stays
-/// parked, whether the switch then succeeds or fails. The same frame before the switch is delivered.
+/// A frame that arrives while the switch to mouse mode is on the wire is dropped, the reader
+/// forgets the contacts, and the read stays parked, whether the switch then succeeds or fails. A
+/// frame before the switch is delivered.
 #[test]
 fn a_frame_during_the_switch_to_mouse_mode_is_not_delivered() {
     for status in [0, FAILED] {
@@ -51,9 +53,10 @@ fn a_frame_during_the_switch_to_mouse_mode_is_not_delivered() {
         let (io, uppers) = with_parked_reads(vec![vec![0xcc; 50]; 2]);
         let io = Rc::new(RefCell::new(io));
         assert!(matches!(
-            interrupt_packet(&mut *io.borrow_mut(), state, &FRAME),
+            interrupt_packet(&mut *io.borrow_mut(), state, &touch_packet()),
             Packet::Delivered { failure: None, .. }
         ));
+        assert!(io.borrow().pipeline.delivery.contacts.has_active_contacts());
         hw.set_inject("ctl_write", status);
         let seen = packet_during_transfer(&mut hw, &io, state, &FRAME);
         let expected = if status == 0 {
@@ -61,8 +64,10 @@ fn a_frame_during_the_switch_to_mouse_mode_is_not_delivered() {
         } else {
             Completion::status(status)
         };
+        // `set_input_mode` forgets the contacts on a reader of its own: these are the reader's.
         assert_eq!(set_input_mode(state, &mut hw, 0), expected);
         assert_eq!(seen.get(), Some(Packet::ModeOff));
+        assert!(!io.borrow().pipeline.delivery.contacts.has_active_contacts());
         assert_eq!(completion(&io.borrow(), uppers[1]), None, "u2 stays parked");
         let applied = if status == 0 {
             AppliedMode::Mouse
@@ -79,7 +84,10 @@ fn a_frame_during_the_switch_to_mouse_mode_is_not_delivered() {
 fn the_mode_retry_timer_during_a_recovery_claims_nothing() {
     let (state, mut hw) = prepared();
     hw.set_inject("ctl_read", FAILED);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), STATUS_SUCCESS);
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        STATUS_SUCCESS
+    );
     hw.set_inject("ctl_read", 0);
     let state = leak(state);
     let io = Rc::new(RefCell::new(Usb::new(UsbFramework::default())));

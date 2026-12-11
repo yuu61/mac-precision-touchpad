@@ -28,22 +28,22 @@
 //! same state unconfigured and end unconfigured; C kept the flag it had (HF-B12).
 //!
 //! The start changed with the data source (the HIDCLASS detour is gone, `amtptp_usb_bt::bluetooth::bth`):
-//! the mode switch is sent when the source opens. A start record is replayed as init + `source_opened`
-//! and expects the C sequence without the detour and the attribute query, and a restart before the
-//! source opened does nothing.
+//! the mode switch is sent when the source opens. A start record is replayed as init + the source's
+//! opening (`open_source`) and expects the C sequence without the detour and the attribute query,
+//! and a restart before the source opened does nothing.
 //!
 //! The device's identity is static, the Bluetooth Magic Trackpad 2: the records of any other identity
 //! (the USB transport, a non-Apple vendor, another product ID), whose mode switch or failure C chose
 //! by the IDs it read, are counted as removed.
 
 use super::common;
-use super::model::{device, pending_reads};
+use super::model::{device, pending_reads, source_opens};
 
 use amtptp_core::hid::status::{NtStatus, STATUS_UNSUCCESSFUL};
 use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::{
     configure_multitouch, d0_entry, d0_exit, prepare_hardware, recovery_timer,
-    self_managed_io_init, self_managed_io_restart, source_opened,
+    self_managed_io_init, self_managed_io_restart,
 };
 use common::*;
 
@@ -287,7 +287,7 @@ fn replay_wire() {
             "PtpFilterSelfManagedIoInit" => {
                 assert_eq!(d0_entry(&state), 0);
                 let ret = self_managed_io_init(&mut m, &state);
-                source_opened(&mut m, &state);
+                source_opens(&mut m, &state);
                 Some(ret)
             }
             "PtpFilterSelfManagedIoRestart" => {

@@ -8,8 +8,18 @@
 //! again after `SOURCE_RETRY_DUE_TIME`, up to `MAX_SOURCE_RETRIES` times. The link of the source
 //! that is open is kept, so that a reopening that fails after a cancelled removal is retried the
 //! same way.
+//!
+//! The target is one object, shared by the runs of the work item (a `WDFWORKITEM` can run its
+//! callback twice at once) and the removal callbacks. Who may open or close it is decided by the
+//! source's phase in the power word ([`crate::bluetooth::SourcePhase`]): a run opens it only after
+//! claiming `Closed` -> `Opening`, publishes it with `Opening` -> `Open`, and closes a collection of
+//! another device only while its claim still holds. A run whose claim a removal ended leaves the
+//! target to the removal callbacks.
 
+use super::FilterIo;
+use super::power::switch_mode;
 use crate::bluetooth::config::rel_timeout_in_sec;
+use crate::bluetooth::state::{DeviceState, PowerState, SwitchCaller};
 use amtptp_core::hid::status::NtStatus;
 
 /// Longest device-interface symbolic link kept, in UTF-16 units.
@@ -206,48 +216,70 @@ impl SourceLinks {
     }
 }
 
-/// How opening one link ended ([`SourceOpener::open`]).
+/// How opening one link ended ([`SourceIo::open`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenOutcome {
-    /// The link is the source now (or it was opened and a query-remove came in at once; the removal
-    /// callbacks take it from there).
+    /// The target is open and is this trackpad's collection.
     Opened,
-    /// The collection belongs to another device node: closed again, not retried.
+    /// The target is open, but the collection belongs to another device node. Not retried.
     OtherDevice,
-    /// The open failed with this status.
+    /// The open failed with this status (the target stays closed).
     Failed(NtStatus),
 }
 
-/// The calls of the source's work item that are not [`SourceLinks`] decisions.
-pub trait SourceOpener {
-    /// `Closed` -> `Opening` of the source's target; false in any other state (open, being opened
-    /// by another run, or closed for a query-remove).
-    fn begin_open(&mut self) -> bool;
-
-    /// The target is closed again (from `Opening`).
-    fn set_closed(&mut self);
-
+/// The framework calls on the source's target and links. The source's phase is in the power word,
+/// and the functions of this module and of `power` decide which call is made when.
+pub trait SourceIo {
     /// Runs `f` on the links, under their lock.
     fn with_links<T>(&mut self, f: impl FnOnce(&mut SourceLinks) -> T) -> T;
 
-    /// Opens the target by `link`, checks that it is this trackpad's collection, and publishes it
-    /// (which configures the device).
+    /// `WdfIoTargetOpen` of the target by `link`, then the check that it is this trackpad's
+    /// collection, and the reading of its strings. Only called by a run that holds the target
+    /// `Opening`.
     fn open(&mut self, link: &Link) -> OpenOutcome;
+
+    /// The target is open and published (`Open`), before the mode switch is sent: traces it.
+    fn published(&mut self);
+
+    /// `WdfIoTargetOpen(Reopen)`, after a cancelled removal.
+    fn reopen(&mut self) -> NtStatus;
+
+    /// `WdfIoTargetCloseForQueryRemove`.
+    fn close_for_query_remove(&mut self);
+
+    /// `WdfIoTargetClose`.
+    fn close(&mut self);
 
     /// `WdfTimerStart` of the source's retry timer.
     fn start_retry_timer(&mut self, due_time: i64);
 }
 
 /// The source's work item: opens the waiting links in order until one is this trackpad's
-/// collection. A link of another device is dropped; one that fails to open is retried later.
+/// collection, publishes it and configures the device (a mode switch, then the backlog of reads, as
+/// the recovery timer would). A link of another device is closed again and dropped; one that fails
+/// to open is retried later.
 ///
-/// After it closes the target again it looks at the links once more: an arrival whose work item
-/// ran while this one held the target `Opening` found nothing to do. Returns how many links it tried.
-pub fn open_source<S: SourceOpener>(s: &mut S) -> usize {
+/// Nothing is opened unless the source is `Closed`: it is open, another run is opening it, or a
+/// query-remove owns it. A removal that ends the opening while the target is checked leaves the
+/// target to the removal callbacks: it is not published, and not closed by the run. Returns how
+/// many links it tried.
+pub fn open_source<Io: SourceIo + FilterIo>(io: &mut Io, state: &DeviceState) -> usize {
+    let (tried, published) = open_links(io, state.power());
+    if published {
+        let _switched = switch_mode(io, state, SwitchCaller::Configure);
+    }
+    tried
+}
+
+/// The loop of [`open_source`]: returns how many links it tried, and whether it published one.
+///
+/// After it ends an opening it looks at the links once more: an arrival whose work item ran while
+/// this one held the target `Opening` found nothing to do.
+pub(crate) fn open_links<S: SourceIo>(s: &mut S, power: &PowerState) -> (usize, bool) {
     let mut tried = 0_usize;
-    while s.begin_open() {
+    while let Some(ticket) = power.begin_source_open() {
         let Some(link) = s.with_links(SourceLinks::take) else {
-            s.set_closed();
+            let _ended = power.abort_source_open(ticket);
             if s.with_links(|links| links.is_empty()) {
                 break;
             }
@@ -257,18 +289,26 @@ pub fn open_source<S: SourceOpener>(s: &mut S) -> usize {
         match s.open(&link) {
             OpenOutcome::Opened => {
                 s.with_links(|links| links.opened(&link));
-                break;
+                let published = power.finish_source_open(ticket);
+                if published {
+                    s.published();
+                }
+                return (tried, published);
             }
-            OpenOutcome::OtherDevice => s.set_closed(),
+            OpenOutcome::OtherDevice => {
+                if power.abort_source_open(ticket) {
+                    s.close();
+                }
+            }
             OpenOutcome::Failed(_) => {
-                s.set_closed();
+                let _ended = power.abort_source_open(ticket);
                 if let Some(due_time) = s.with_links(|links| links.failed(&link)) {
                     s.start_retry_timer(due_time);
                 }
             }
         }
     }
-    tried
+    (tried, false)
 }
 
 #[cfg(test)]

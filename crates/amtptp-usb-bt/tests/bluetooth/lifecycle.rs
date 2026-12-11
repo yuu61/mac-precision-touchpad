@@ -14,7 +14,9 @@
 //! `PrepareHardware` zeroed the IDs (HF-B30), which the port does not have, so that record is exact.
 
 use super::common;
-use super::model::{Bt, complete_read, completed, device, pending_reads, read_buffer, upper};
+use super::model::{
+    Bt, SOURCE_OBJECTS, complete_read, completed, device, pending_reads, read_buffer, upper,
+};
 
 use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS};
 use amtptp_usb_bt::bluetooth::io::{
@@ -110,11 +112,16 @@ fn replay_add_device(record: &Rec, tally: &mut Tally) {
         .filter(|e| !e.starts_with("WdfDeviceCreateDeviceInterface("))
         .map(|e| ev_name_result(e))
         .collect();
-    // The model prints a status without its `0x`.
+    // The model prints a status without its `0x`. The data source's objects are not in C.
     let got: Vec<(String, Option<String>)> = mock
         .fw
         .calls
         .iter()
+        .filter(|e| {
+            !SOURCE_OBJECTS
+                .iter()
+                .any(|o| e.split('=').next() == Some(*o))
+        })
         .map(|e| match e.split_once('=') {
             Some((n, s)) => (n.to_owned(), Some(format!("0x{s}"))),
             None => (e.clone(), None),

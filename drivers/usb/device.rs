@@ -8,13 +8,14 @@
 //!   device object); `WdfDeviceCreate` with the `DEVICE_CONTEXT`; the context's initial state, locks, recovery
 //!   work item, reader watchdog, mode-retry timer and queues. The first failure is returned (WDF deletes the
 //!   device).
-//! - `PrepareHardware` / `D0Entry` / `D0Exit`: the core's sequencing over [`UsbIo`].
+//! - `PrepareHardware` / `D0Entry` / `D0Exit`: the core's sequencing over [`UsbIo`] (and, for
+//!   `D0Entry` and `D0Exit`, the reader's calls, [`ReaderCalls`]).
 //!
 //! Not present, as in C: `ReleaseHardware`, `SelfManagedIo`*, `SurpriseRemoval`, QueryRemove/Stop, power policy
 //! callbacks, idle/wake settings.
 
 use amtptp_usb_bt::usb::lifecycle;
-use amtptp_usb_bt::usb::reader::{mode_recovery_work_item, reader_stopped};
+use amtptp_usb_bt::usb::reader::mode_recovery_work_item;
 use amtptp_usb_bt::usb::wellspring::Recovered;
 use core::sync::atomic::Ordering;
 use tracelogging as tlg;
@@ -270,9 +271,9 @@ unsafe extern "C" fn evt_device_prepare_hardware(
 
 /// `AmtPtpEvtDeviceD0Entry` (Device.c:275-359). `PASSIVE_LEVEL`, non-paged as in C.
 ///
-/// Wellspring mode on (a failure does not fail `D0Entry`, B11, and starts the mode-retry timer, X9),
-/// cache the QPC frequency and restart the `ScanTime` clock (B1), start the interrupt pipe target (its
-/// failure fails `D0Entry`).
+/// [`lifecycle::d0_entry`]: forget the contacts, wellspring mode on (a failure does not fail
+/// `D0Entry`, B11, and starts the mode-retry timer, X9), cache the QPC frequency and restart the
+/// `ScanTime` clock (B1), start the interrupt pipe target (its failure fails `D0Entry`).
 unsafe extern "C" fn evt_device_d0_entry(
     device: WDFDEVICE,
     previous_state: WDF_POWER_DEVICE_STATE,
@@ -294,9 +295,9 @@ unsafe extern "C" fn evt_device_d0_entry(
     };
     // SAFETY: `device` owns `context`; D0Entry runs at PASSIVE_LEVEL.
     let mut io = unsafe { UsbIo::new(device, context) };
-    // SAFETY: live device context; spinlock created in `create_device`; no WDF calls inside.
-    unsafe { context.reset_contacts() };
-    let status = lifecycle::d0_entry(&context.state, &mut io);
+    // SAFETY: as above.
+    let mut reader = unsafe { ReaderCalls::new(context) };
+    let status = lifecycle::d0_entry(&context.state, &mut io, &mut reader);
     let wellspring = context.state.wellspring_mode_on();
     if NT_SUCCESS(status) {
         tlg::write_event!(
@@ -322,9 +323,10 @@ unsafe extern "C" fn evt_device_d0_entry(
 
 /// `AmtPtpEvtDeviceD0Exit` (Device.c:361-416). `PASSIVE_LEVEL`, non-paged as in C.
 ///
-/// Stop the interrupt pipe target (cancelling the reader's reads) and switch wellspring mode off, best
-/// effort: a failed transfer is traced, and the callback returns `STATUS_SUCCESS` (P3 fix of B10: on a
-/// surprise removal the transfer always fails, and a failed `D0Exit` is a failed power-down).
+/// [`lifecycle::d0_exit`]: stop the interrupt pipe target (cancelling the reader's reads) and the
+/// reader watchdog, switch wellspring mode off, then cancel the parked reads. The switch is best
+/// effort: a failed transfer is traced, and the callback returns `STATUS_SUCCESS` (P3 fix of B10: on
+/// a surprise removal the transfer always fails, and a failed `D0Exit` is a failed power-down).
 unsafe extern "C" fn evt_device_d0_exit(
     device: WDFDEVICE,
     target_state: WDF_POWER_DEVICE_STATE,
@@ -346,18 +348,9 @@ unsafe extern "C" fn evt_device_d0_exit(
     };
     // SAFETY: `device` owns `context`; D0Exit runs at PASSIVE_LEVEL.
     let mut io = unsafe { UsbIo::new(device, context) };
-    let outcome = lifecycle::d0_exit(&context.state, &mut io);
-    // The reader is stopped and the device out of D0: wait for a running mode recovery, stop the
-    // mode-retry timer, then cancel the parked reads.
-    // SAFETY: the context of the live device this callback is for; PASSIVE_LEVEL, no mode lock held.
-    let _drained = reader_stopped(&mut unsafe { ReaderCalls::new(context) });
-    // No reader failure starts the watchdog any more: stop it, and wait for a running callback.
-    let watchdog = context.reader_watchdog.load(Ordering::Acquire);
-    if !watchdog.is_null() {
-        // SAFETY: the device's timer (created in DeviceAdd); Wait = TRUE at PASSIVE_LEVEL, outside
-        // the timer's callback.
-        let _was_queued = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStop, watchdog, 1) };
-    }
+    // SAFETY: as above.
+    let mut reader = unsafe { ReaderCalls::new(context) };
+    let outcome = lifecycle::d0_exit(&context.state, &mut io, &mut reader);
     let mode_switch_status = outcome.mode_switch_status;
     if !NT_SUCCESS(mode_switch_status) {
         tlg::write_event!(

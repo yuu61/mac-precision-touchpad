@@ -1,5 +1,6 @@
-//! The continuous reader's completion (`AmtPtpEvtUsbInterruptPipeReadComplete`, Interrupt.c), and what
-//! the driver does with the parked `READ_REPORT`s around the reader's start and stop.
+//! The continuous reader's completion (`AmtPtpEvtUsbInterruptPipeReadComplete`, Interrupt.c), the
+//! timers and work item around it, and what the driver does with the parked `READ_REPORT`s when the
+//! reader stops.
 //!
 //! The driver crate implements [`ReaderIo`] (and the traits of [`amtptp_core::io::pipeline`]) with
 //! one framework call per method and calls these functions from its callbacks. The host tests
@@ -16,7 +17,21 @@ use crate::usb::mode::RecoveryClaim;
 use crate::usb::state::DeviceState;
 use crate::usb::wellspring::{ControlTransfer, ModeRetry, Recovered, recover_mode};
 
-/// The framework calls of the reader path that the read pipeline does not already name.
+/// Why the driver fails the device (`WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escalation {
+    /// The mode recoveries did not bring raw frames back ([`crate::usb::mode::MAX_MODE_RECOVERIES`]).
+    ModeRecovery,
+    /// The continuous reader failed more than [`crate::usb::lifecycle::MAX_READER_RESTARTS`] times in
+    /// a row; the status of the last failure.
+    ReaderRestarts(NtStatus),
+    /// The reader watchdog found no valid packet since a reader restart
+    /// ([`crate::usb::lifecycle::reader_watchdog`]); the reader failures counted.
+    ReaderStall(u32),
+}
+
+/// The framework calls of the reader path that the read pipeline does not already name. The
+/// methods are callable at IRQL <= `DISPATCH_LEVEL` unless they say otherwise.
 pub trait ReaderIo: UpperReads {
     /// `WdfWorkItemEnqueue` of the mode-recovery work item (a no-op while it is queued).
     fn enqueue_mode_recovery(&mut self);
@@ -27,9 +42,16 @@ pub trait ReaderIo: UpperReads {
     /// `WdfTimerStop(Wait = TRUE)` of the mode-retry timer. `PASSIVE_LEVEL`.
     fn stop_mode_retry_timer(&mut self);
 
-    /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`: the mode recoveries did not bring raw
-    /// frames back ([`crate::usb::mode::MAX_MODE_RECOVERIES`]).
-    fn fail_device(&mut self);
+    /// `WdfTimerStart` of the reader watchdog with
+    /// [`crate::usb::lifecycle::READER_WATCHDOG_DUE_TIME`] (not in C, KM-X8).
+    fn start_reader_watchdog(&mut self);
+
+    /// `WdfTimerStop(Wait = TRUE)` of the reader watchdog. `PASSIVE_LEVEL`, outside the timer's
+    /// callback.
+    fn stop_reader_watchdog(&mut self);
+
+    /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`, for `reason`.
+    fn fail_device(&mut self, reason: Escalation);
 }
 
 /// What [`interrupt_packet`] did with a packet.
@@ -73,7 +95,7 @@ fn queue_mode_recovery<Io: ReaderIo>(io: &mut Io, state: &DeviceState) -> Recove
     let claim = state.claim_mode_recovery();
     match claim {
         RecoveryClaim::Queue => io.enqueue_mode_recovery(),
-        RecoveryClaim::Exhausted => io.fail_device(),
+        RecoveryClaim::Exhausted => io.fail_device(Escalation::ModeRecovery),
         RecoveryClaim::Pending => {}
     }
     claim
@@ -102,7 +124,7 @@ pub fn interrupt_packet<Io: ReaderIo>(io: &mut Io, state: &DeviceState, packet: 
             io.enqueue_mode_recovery();
             Packet::RecoveryQueued
         } else {
-            io.fail_device();
+            io.fail_device(Escalation::ModeRecovery);
             Packet::RecoveryExhausted
         };
     }
@@ -205,11 +227,11 @@ pub fn mode_retry_timer<Io: ReaderIo>(io: &mut Io, state: &DeviceState) -> ModeR
     ModeRetried::Claimed(queue_mode_recovery(io, state))
 }
 
-/// `D0Exit`, once the reader is stopped and the device has left D0: waits for a running mode
-/// recovery, stops the mode-retry timer (which that recovery may have started), forgets the
-/// contacts and completes every parked `READ_REPORT` with `STATUS_CANCELLED`. Returns how many
-/// there were.
-pub fn reader_stopped<Io: ReaderIo>(io: &mut Io) -> usize {
+/// The end of `D0Exit` ([`crate::usb::lifecycle::d0_exit`]), once the reader is stopped and the
+/// device has left D0: waits for a running mode recovery, stops the mode-retry timer (which that
+/// recovery may have started), forgets the contacts and completes every parked `READ_REPORT` with
+/// `STATUS_CANCELLED`. Returns how many there were.
+pub(crate) fn reader_stopped<Io: ReaderIo>(io: &mut Io) -> usize {
     io.flush_mode_recovery();
     io.stop_mode_retry_timer();
     reset_contacts(io);

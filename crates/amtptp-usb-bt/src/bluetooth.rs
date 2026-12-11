@@ -13,5 +13,5 @@ pub use input::{REPORT_BUFFER_SIZE, build_report, classify_lower_read, finish_tr
 pub use magic_trackpad::{BUTTON_OFFSET, HEADER_LEN, MODE_SWITCH, ModeSwitch, decode_raw_packet};
 pub use state::{
     DeviceSnapshot, DeviceState, LowerReadClass, MAX_IMMEDIATE_READ_RETRIES, Power, PowerState,
-    ReadAction, SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket,
+    ReadAction, SourcePhase, SwitchCaller, SwitchFinished, SwitchStart, SwitchTicket,
 };

@@ -14,7 +14,7 @@ use std::rc::Rc;
 use super::common;
 use super::model::framework::{Memory, Read, Upper};
 use super::model::{
-    Bt, complete_read, completed, count, device, pending_reads, read_buffer, upper,
+    Bt, complete_read, completed, count, device, pending_reads, read_buffer, source_opens, upper,
 };
 
 use amtptp_core::hid::ioctl::IOCTL_HID_READ_REPORT;
@@ -23,7 +23,7 @@ use amtptp_core::io::read_tracker::ReadTicket;
 use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::{
     ReadCompletion, d0_entry, d0_exit, dispatch_internal_ioctl, prepare_hardware, recovery_timer,
-    recovery_work_item, self_managed_io_init, self_managed_io_restart, source_opened,
+    recovery_work_item, self_managed_io_init, self_managed_io_restart,
 };
 use common::{SEND_FAIL, TRUE_STATUS_FAIL};
 
@@ -36,7 +36,7 @@ fn bluetooth() -> (DeviceState, Bt) {
 fn start(state: &DeviceState, m: &mut Bt) {
     assert_eq!(d0_entry(state), 0);
     assert_eq!(self_managed_io_init(m, state), 0);
-    source_opened(m, state);
+    source_opens(m, state);
 }
 
 /// An upper `READ_REPORT` from HIDCLASS.

@@ -15,6 +15,7 @@ use super::common;
 use std::collections::BTreeMap;
 
 use super::fake::{FakeHw, normalize_ops};
+use super::model::Usb;
 use amtptp_core::hid::status::STATUS_INVALID_DEVICE_STATE;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
@@ -256,9 +257,12 @@ fn step(s: &mut Scenario, r: &Record) -> &'static str {
             // D0Exit: C returned the mode-switch status (B10); the port returns SUCCESS and reports that
             // status separately. Compare it with the C return value.
             let (st, d0_exit_failed_in_c) = if call == "d0_entry" {
-                (lifecycle::d0_entry(state, &mut s.hw), false)
+                (
+                    lifecycle::d0_entry(state, &mut s.hw, &mut Usb::default()),
+                    false,
+                )
             } else {
-                let outcome = lifecycle::d0_exit(state, &mut s.hw);
+                let outcome = lifecycle::d0_exit(state, &mut s.hw, &mut Usb::default());
                 let failed = outcome.mode_switch_status != 0;
                 (outcome.mode_switch_status, failed)
             };

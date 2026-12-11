@@ -48,6 +48,11 @@ impl<'a> Filter<'a> {
     pub(crate) const fn new(ctx: &'a DeviceContext) -> Self {
         Self { ctx }
     }
+
+    /// The device context.
+    pub(crate) const fn context(&self) -> &'a DeviceContext {
+        self.ctx
+    }
 }
 
 impl Clock for Filter<'_> {
@@ -228,17 +233,11 @@ impl LowerReads for Filter<'_> {
 }
 
 impl FilterIo for Filter<'_> {
-    /// The data source's target, or `None` while it is not published. A target read just before
-    /// the source closed is closed but still valid (the driver never deletes it), so its requests
-    /// fail; `None` keeps a NULL handle away from WDF (which would bugcheck).
-    fn source_target(&mut self) -> Option<WDFIOTARGET> {
-        let target = self.ctx.hid_io_target();
-        if target.is_null() {
-            tlg::write_event!(PROVIDER, "NoIoTarget", level(Warning), keyword(KW_DEVICE));
-            None
-        } else {
-            Some(target)
-        }
+    /// The data source's target object, created in `AddDevice`. The core asks only while the power
+    /// word says the source is open; a target that closed meanwhile is still valid (the driver
+    /// never deletes it), so its requests fail.
+    fn source_target(&mut self) -> WDFIOTARGET {
+        self.ctx.source_target()
     }
 
     fn start_recovery_timer(&mut self, due_time: i64) {

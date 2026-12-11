@@ -3,12 +3,24 @@ use crate::bluetooth::state::{
     DeviceState, LowerReadClass, MAX_IMMEDIATE_READ_RETRIES, ReadAction,
 };
 
+/// The source work item opens the source: `Closed` -> `Opening` -> `Open`.
+fn open_source(state: &PowerState) {
+    let opening = state.begin_source_open().expect("the source is closed");
+    assert!(state.finish_source_open(opening));
+}
+
 /// In D0 with the source open, not configured.
 fn ready() -> PowerState {
     let state = PowerState::new(false, false);
     state.enter_d0();
-    state.open_source();
+    open_source(&state);
     state
+}
+
+/// `source_remove_complete`: `QueryRemoved` until the target is closed, then `Closed`.
+fn remove(state: &PowerState) {
+    state.query_remove_source();
+    assert!(state.end_query_remove(false));
 }
 
 fn ticket(start: SwitchStart) -> SwitchTicket {
@@ -32,7 +44,7 @@ fn a_switch_is_claimed_only_in_d0_with_the_source_open() {
         state.begin_mode_switch(SwitchCaller::Configure),
         SwitchStart::Idle
     );
-    state.open_source();
+    open_source(&state);
     let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
     assert!(claimed.configures());
     let finished = state.finish_mode_switch(claimed, true);
@@ -57,16 +69,16 @@ fn a_switch_is_claimed_only_in_d0_with_the_source_open() {
 fn a_source_closing_during_the_switch_keeps_the_device_unconfigured() {
     let state = ready();
     let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
-    state.close_source();
+    remove(&state);
     let finished = state.finish_mode_switch(claimed, true);
     assert!(!finished.configured && !finished.retry && !finished.rerun);
     assert!(!state.load().configured());
-    // Closed and reopened (a cancelled removal) while the switch runs: the same flags, another
+    // Closed and reopened (a cancelled removal) while the switch runs: the same phase, another
     // epoch.
-    state.open_source();
+    open_source(&state);
     let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
-    state.close_source();
-    state.open_source();
+    state.query_remove_source();
+    assert!(state.end_query_remove(true));
     assert!(!state.finish_mode_switch(claimed, true).configured);
     assert!(!state.load().configured());
     let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
@@ -117,7 +129,7 @@ fn another_report_asks_the_work_item_for_the_switch_again() {
     let device = DeviceState::new();
     let state = device.power();
     state.enter_d0();
-    state.open_source();
+    open_source(state);
     let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
     assert!(state.finish_mode_switch(claimed, true).configured);
     assert_eq!(
@@ -173,17 +185,139 @@ fn a_failed_read_unconfigures_only_the_device_it_saw() {
 fn the_run_of_failed_reads_restarts_with_each_epoch() {
     let device = DeviceState::new();
     device.power().enter_d0();
-    device.power().open_source();
+    open_source(device.power());
     let failed = LowerReadClass::Failed { status: -1 };
     for _ in 0..MAX_IMMEDIATE_READ_RETRIES {
         assert_eq!(device.on_read(failed), ReadAction::Retry);
     }
-    device.power().close_source();
-    device.power().open_source();
+    remove(device.power());
+    open_source(device.power());
     for _ in 0..MAX_IMMEDIATE_READ_RETRIES {
         assert_eq!(device.on_read(failed), ReadAction::Retry);
     }
     assert_eq!(device.on_read(failed), ReadAction::ArmTimer);
+}
+
+/// One opening at a time: a second run of the work item finds the source `Opening` or `Open` and
+/// opens nothing. An opening that fails leaves the source `Closed` for the next arrival.
+#[test]
+fn the_source_is_opened_by_one_run_at_a_time() {
+    let state = PowerState::new(false, false);
+    let first = state.begin_source_open().expect("closed");
+    assert_eq!(state.load().phase(), SourcePhase::Opening);
+    assert_eq!(state.begin_source_open(), None);
+    assert!(state.abort_source_open(first));
+    assert_eq!(state.load().phase(), SourcePhase::Closed);
+    assert!(!state.finish_source_open(first), "an ended opening");
+    let second = state.begin_source_open().expect("closed again");
+    assert_ne!(second, first, "another generation");
+    assert!(state.finish_source_open(second));
+    assert_eq!(state.load().phase(), SourcePhase::Open);
+    assert_eq!(state.begin_source_open(), None);
+    assert!(!state.abort_source_open(second));
+    assert_eq!(state.load().phase(), SourcePhase::Open);
+}
+
+/// A `D0Exit` and the return to D0 while the target is being opened change the epoch, not the
+/// opening: the run still publishes the source.
+#[test]
+fn a_power_cycle_does_not_end_an_opening() {
+    let state = PowerState::new(false, false);
+    state.enter_d0();
+    let opening = state.begin_source_open().expect("closed");
+    state.leave_d0();
+    state.enter_d0();
+    assert!(state.finish_source_open(opening));
+    assert_eq!(state.load().phase(), SourcePhase::Open);
+}
+
+/// The collection is surprise-removed while a run checks it, and the next arrival's run begins
+/// before the first one finishes. The first run's ticket is of an ended opening, so it neither
+/// publishes the source nor closes it; the second one does (the target object is the same: before,
+/// the first run's compare-exchange took the second run's `Opening` for its own).
+#[test]
+fn a_removal_ends_an_opening_and_the_next_run_owns_the_next() {
+    let state = PowerState::new(false, false);
+    let first = state.begin_source_open().expect("closed");
+    remove(&state);
+    assert_eq!(state.load().phase(), SourcePhase::Closed);
+    let second = state.begin_source_open().expect("closed by the removal");
+    assert!(!state.finish_source_open(first));
+    assert!(!state.abort_source_open(first));
+    assert_eq!(state.load().phase(), SourcePhase::Opening);
+    assert!(state.finish_source_open(second));
+    assert_eq!(state.load().phase(), SourcePhase::Open);
+    // The generation has three bits: it wraps, and a ticket of the same opening still holds.
+    for _ in 0..9 {
+        remove(&state);
+        let opening = state.begin_source_open().expect("closed");
+        assert!(state.finish_source_open(opening));
+    }
+}
+
+/// A query-remove while a run checks the target ends the opening: the run does not publish it, and
+/// the removal callbacks reopen it (`Open`, with a request to configure) or close it. Nothing but
+/// them leaves `QueryRemoved`.
+#[test]
+fn a_query_remove_ends_an_opening_and_its_callbacks_own_the_source() {
+    for reopened in [true, false] {
+        let state = PowerState::new(false, false);
+        state.enter_d0();
+        let opening = state.begin_source_open().expect("closed");
+        state.query_remove_source();
+        assert!(!state.finish_source_open(opening));
+        assert!(!state.abort_source_open(opening));
+        assert_eq!(state.begin_source_open(), None, "an arrival meanwhile");
+        assert!(!state.close_open_source());
+        assert_eq!(state.load().phase(), SourcePhase::QueryRemoved);
+        assert!(state.end_query_remove(reopened));
+        if reopened {
+            assert_eq!(state.load().phase(), SourcePhase::Open);
+            // The request: the work item configures the device.
+            assert!(ticket(state.begin_mode_switch(SwitchCaller::WorkItem)).configures());
+        } else {
+            assert_eq!(state.load().phase(), SourcePhase::Closed);
+        }
+        assert!(!state.end_query_remove(reopened), "only from QueryRemoved");
+    }
+}
+
+/// Only a query-remove's callbacks end it: in any other phase, the end of a cancelled removal
+/// changes nothing (it relies on the removal callbacks of one target not overlapping).
+#[test]
+fn a_cancelled_removal_changes_nothing_outside_its_query_remove() {
+    let closed = PowerState::new(false, false);
+    let opening = PowerState::new(false, false);
+    let _ticket = opening.begin_source_open().expect("closed");
+    for state in [closed, opening, ready()] {
+        for reopened in [true, false] {
+            let before = state.load();
+            assert!(!state.end_query_remove(reopened));
+            assert_eq!(state.load(), before, "{:?}", before.phase());
+        }
+    }
+}
+
+/// The removal callbacks and the device's cleanup move the source from the phases they own, and
+/// each starts a new epoch when the source leaves `Open`.
+#[test]
+fn every_close_of_an_open_source_starts_a_new_epoch() {
+    for close in [
+        PowerState::query_remove_source as fn(&PowerState),
+        remove,
+        |state: &PowerState| assert!(state.close_open_source()),
+    ] {
+        let state = ready();
+        let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+        assert!(state.finish_mode_switch(claimed, true).configured);
+        let seen = state.load();
+        close(&state);
+        assert!(!state.load().source_open() && !state.load().configured());
+        assert!(!state.unchanged_since(seen));
+    }
+    let state = PowerState::new(false, false);
+    assert!(!state.close_open_source(), "closed already");
+    assert_eq!(state.load().phase(), SourcePhase::Closed);
 }
 
 mod interleavings;

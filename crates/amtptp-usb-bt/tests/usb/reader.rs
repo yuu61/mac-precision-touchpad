@@ -2,30 +2,27 @@
 //! lock covers, when the host's contact state is committed, and the mode recovery.
 
 use super::fake::FakeHw;
+use super::mode::set_input_mode;
 use super::model::{Usb, completion, with_parked_reads};
-use amtptp_core::hid::status::{
-    Completion, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_SUCCESS,
-};
-use amtptp_core::io::pipeline::{DeliveryStep, UpperReads as _, drain_completions};
+use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
+use amtptp_core::io::pipeline::DeliveryStep;
 use amtptp_usb_bt::usb::lifecycle::{self, ReaderFailureAction};
-use amtptp_usb_bt::usb::reader::{
-    Packet, interrupt_packet, mode_recovery_work_item, reader_stopped,
-};
+use amtptp_usb_bt::usb::reader::{Packet, interrupt_packet, mode_recovery_work_item};
 use amtptp_usb_bt::usb::state::DeviceState;
 
 /// A T2 trackpad (0x027a) in D0 with wellspring mode on.
-fn started() -> (DeviceState, FakeHw) {
+pub(super) fn started() -> (DeviceState, FakeHw) {
     let state = DeviceState::new();
     state.on_device_create();
     let mut hw = FakeHw::new(0x027a);
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0);
+    assert_eq!(lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()), 0);
     let _logs = hw.take_logs();
     (state, hw)
 }
 
 /// A Type4 frame with one finger pressed hard enough to count as touching.
-fn touch_packet() -> [u8; 76] {
+pub(super) fn touch_packet() -> [u8; 76] {
     let mut packet = [0_u8; 76];
     packet[64..66].copy_from_slice(&150_i16.to_le_bytes());
     packet
@@ -34,7 +31,7 @@ fn touch_packet() -> [u8; 76] {
 /// A Type4 frame without fingers.
 const EMPTY_PACKET: [u8; 46] = [0; 46];
 
-fn delivered(io: &mut Usb, state: &DeviceState, packet: &[u8]) -> Packet {
+pub(super) fn delivered(io: &mut Usb, state: &DeviceState, packet: &[u8]) -> Packet {
     let outcome = interrupt_packet(io, state, packet);
     assert!(matches!(outcome, Packet::Delivered { .. }), "{outcome:?}");
     outcome
@@ -160,7 +157,7 @@ fn a_mouse_packet_queues_the_mode_recovery_once() {
 fn nothing_is_delivered_while_wellspring_mode_is_off() {
     let (state, mut hw) = started();
     let (mut io, uppers) = with_parked_reads(vec![vec![0; 50]]);
-    let _exit = lifecycle::d0_exit(&state, &mut hw);
+    assert_eq!(set_input_mode(&state, &mut hw, 0), Completion::success(0));
     assert!(!state.wellspring_mode_on());
     assert_eq!(
         interrupt_packet(&mut io, &state, &touch_packet()),
@@ -178,7 +175,12 @@ fn only_a_valid_frame_ends_a_reader_failure() {
     let (state, _hw) = started();
     let (mut io, _uppers) = with_parked_reads(vec![vec![0; 50]; 2]);
     assert_eq!(
-        lifecycle::on_readers_failed(&state, 0xC000_0001_u32 as i32, 0xC000_0011_u32 as i32),
+        lifecycle::on_readers_failed(
+            &mut io,
+            &state,
+            0xC000_0001_u32 as i32,
+            0xC000_0011_u32 as i32
+        ),
         ReaderFailureAction::Restart
     );
     assert!(lifecycle::reader_watchdog_due(&state));
@@ -189,41 +191,4 @@ fn only_a_valid_frame_ends_a_reader_failure() {
     assert!(lifecycle::reader_watchdog_due(&state));
     let _touch = delivered(&mut io, &state, &touch_packet());
     assert!(!lifecycle::reader_watchdog_due(&state));
-}
-
-/// `D0Exit` ends with the parked reads cancelled, after a running mode recovery finished and the
-/// mode-retry timer it may have started was stopped.
-#[test]
-fn stopping_the_reader_cancels_the_parked_reads() {
-    let (state, _hw) = started();
-    let (mut io, uppers) = with_parked_reads(vec![vec![0; 50]; 3]);
-    let _touch = delivered(&mut io, &state, &touch_packet());
-    let _calls = io.take_calls();
-    assert_eq!(reader_stopped(&mut io), 2);
-    assert_eq!(
-        io.take_calls(),
-        [
-            "WdfWorkItemFlush",
-            "WdfTimerStop(mode_retry,wait)",
-            "WdfIoQueueRetrieveNextRequest=u2",
-            "WdfRequestComplete(u2,c0000120,info=0)",
-            "WdfIoQueueRetrieveNextRequest=u3",
-            "WdfRequestComplete(u3,c0000120,info=0)",
-            "WdfIoQueueRetrieveNextRequest=8000001a",
-        ]
-    );
-    assert!(!io.pipeline.delivery.contacts.has_active_contacts());
-    assert_eq!(
-        completion(&io, uppers[2]),
-        Some(Completion::status(STATUS_CANCELLED))
-    );
-    // A completion another processor queued meanwhile is still made in order.
-    let late = io.new_upper(vec![0; 50]);
-    let queued =
-        io.with_delivery(|_, delivery| delivery.completions.enqueue((late, STATUS_SUCCESS)));
-    drain_completions(&mut io, queued);
-    assert_eq!(
-        completion(&io, late),
-        Some(Completion::status(STATUS_SUCCESS))
-    );
 }

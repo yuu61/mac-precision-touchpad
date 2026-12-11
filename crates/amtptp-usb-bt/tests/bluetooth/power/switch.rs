@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use super::{in_flight, read_report, start, timer_starts};
 use crate::common::SEND_FAIL;
-use crate::model::{Bt, count, device};
-use amtptp_usb_bt::bluetooth::DeviceState;
+use crate::model::{Bt, count, device, source_opens};
 use amtptp_usb_bt::bluetooth::io::{
-    d0_entry, d0_exit, recovery_timer, recovery_work_item, self_managed_io_restart, source_closed,
-    source_opened, source_reopened,
+    d0_entry, d0_exit, recovery_timer, recovery_work_item, self_managed_io_restart,
+    source_query_remove, source_remove_canceled, source_remove_complete,
 };
+use amtptp_usb_bt::bluetooth::{DeviceState, SourcePhase};
 
 /// A device whose first mode switch failed: in D0, source open, not configured, the timer started.
 fn waiting_for_the_timer() -> (Rc<DeviceState>, Bt) {
@@ -29,33 +29,34 @@ fn work_item_queued(m: &Bt) -> bool {
     count(&m.fw.calls, "WdfWorkItemEnqueue") > 0
 }
 
-/// A query-remove of the source while the timer's switch is with the lower driver.
-fn source_closes(m: &mut Bt) {
+/// The collection is surprise-removed while the timer's switch is with the lower driver.
+fn source_removed(m: &mut Bt) {
     let state = m.ext.state.clone().expect("the test sets the state");
-    let _cancelled = source_closed(m, &state);
+    let _cancelled = source_remove_complete(m, &state);
 }
 
 /// A query-remove and its cancellation while the timer's switch is with the lower driver.
 fn source_closes_and_reopens(m: &mut Bt) {
-    source_closes(m);
     let state = m.ext.state.clone().expect("the test sets the state");
-    source_reopened(m, &state);
+    let _cancelled = source_query_remove(m, &state);
+    assert!(source_remove_canceled(m, &state));
 }
 
-/// The source closes while the recovery timer's mode switch runs, and the switch then succeeds: the
-/// device stays unconfigured and no timer is started (before, the switch marked the device
-/// configured with its source closed). The source opening again configures it.
+/// The source is removed while the recovery timer's mode switch runs, and the switch then succeeds:
+/// the device stays unconfigured and no timer is started (before, the switch marked the device
+/// configured with its source closed). The source arriving again configures it.
 #[test]
 fn a_switch_that_outlives_its_source_does_not_configure_the_device() {
     let (state, mut m) = waiting_for_the_timer();
     let _parked = read_report(&state, &mut m);
-    m.ext.during_mode_switch = Some(source_closes);
+    m.ext.during_mode_switch = Some(source_removed);
     recovery_timer(&mut m, &state);
-    assert!(!state.device_configured() && !state.source_open());
+    assert!(!state.device_configured());
+    assert_eq!(state.source_phase(), SourcePhase::Closed);
     assert_eq!(timer_starts(&m), 0);
     assert_eq!(in_flight(&m), 0);
 
-    source_opened(&mut m, &state);
+    source_opens(&mut m, &state);
     assert!(state.device_configured());
     assert_eq!(m.ext.mode_switches.len(), 3);
     assert_eq!(in_flight(&m), 1, "the parked read gets its lower read");
@@ -116,11 +117,14 @@ fn a_reopened_source_is_configured_by_the_work_item() {
     let mut m = device();
     start(&state, &mut m);
     let _parked = read_report(&state, &mut m);
-    let _cancelled = source_closed(&mut m, &state);
+    assert_eq!(source_query_remove(&mut m, &state), 1);
     let _calls = m.take_calls();
 
-    source_reopened(&mut m, &state);
-    assert_eq!(m.take_calls(), ["WdfWorkItemEnqueue"]);
+    assert!(source_remove_canceled(&mut m, &state));
+    assert_eq!(
+        m.take_calls(),
+        ["WdfIoTargetOpen(reopen)=00000000", "WdfWorkItemEnqueue"]
+    );
     assert!(state.source_open() && !state.device_configured());
     assert_eq!(recovery_work_item(&mut m, &state), Some(0));
     assert!(state.device_configured());

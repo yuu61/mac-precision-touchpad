@@ -1,16 +1,18 @@
 //! PnP/power sequencing: `AmtPtpDeviceUsbKmEvtDevicePrepareHardware` (Device.c:130-272),
 //! `SelectInterruptInterface` (Device.c:418-501), `AmtPtpConfigContReaderForInterruptEndPoint`
 //! (Interrupt.c:14-87), `AmtPtpEvtDeviceD0Entry` / `AmtPtpEvtDeviceD0Exit` (Device.c:275-416), the
-//! continuous reader's `EvtUsbTargetPipeReadersFailed` and the queue's `EvtIoStop`, plus the reader
-//! configuration the glue passes to WDF.
+//! continuous reader's `EvtUsbTargetPipeReadersFailed`, the reader watchdog (not in C) and the
+//! queue's `EvtIoStop`, plus the reader configuration the glue passes to WDF.
 //!
-//! The WDF calls are behind [`UsbHardware`]; the order of the calls, which failures are returned and
-//! which are ignored, and every context update live here.
+//! The WDF calls are behind [`UsbHardware`] (`PASSIVE_LEVEL`) and [`ReaderIo`] (the reader's
+//! calls, IRQL <= `DISPATCH_LEVEL`); `D0Entry` and `D0Exit` take both. The order of the calls,
+//! which failures are returned and which are ignored, and every context update live here.
 
 use amtptp_core::hid::status::{
     NtStatus, STATUS_INVALID_DEVICE_STATE, STATUS_SUCCESS, is_device_gone, nt_success,
 };
 
+use super::reader::{Escalation, ReaderIo, reader_stopped, reset_contacts};
 use super::state::{DeviceState, UsbDeviceIds};
 use super::wellspring::{ControlTransfer, ModeRetry, set_wellspring_mode};
 use crate::usb::config::{config_index_for_pid, reader_transfer_length};
@@ -50,7 +52,7 @@ impl UsbPipeInfo {
 
 /// The fields of `WDF_USB_CONTINUOUS_READER_CONFIG` the C sets (via `WDF_USB_CONTINUOUS_READER_CONFIG_INIT`
 /// plus `EvtUsbTargetPipeReadersFailed`). The glue adds the callbacks: `EvtUsbTargetPipeReadComplete`
-/// (context = the device), and `EvtUsbTargetPipeReadersFailed` applying [`on_readers_failed`].
+/// (context = the device), and `EvtUsbTargetPipeReadersFailed` calling [`on_readers_failed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContinuousReaderConfig {
     /// `TransferLength`: 526 for TYPE4 (`HEADER_TYPE4 + FSIZE_TYPE4 * MAX_FINGERS`).
@@ -228,8 +230,8 @@ pub fn prepare_hardware<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H
 
 /// `AmtPtpEvtDeviceD0Entry`.
 ///
-/// 1. Reset the reader failures and the mode-recovery budget. The device is in D0, and raw frames
-///    are requested.
+/// 1. Forget the tracked contacts, and reset the reader failures and the mode-recovery budget. The
+///    device is in D0, and raw frames are requested.
 /// 2. Switch the trackpad to raw frames. A failure does not fail `D0Entry` (KM-B11, as in C): the
 ///    mode is then unknown, and step 4 retries the switch.
 /// 3. Cache the QPC frequency (restarting the reporting clock), and start the interrupt pipe's I/O
@@ -237,7 +239,12 @@ pub fn prepare_hardware<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H
 ///    so the device leaves D0 here.
 /// 4. If the switch failed, start the mode-retry timer (KM-X9, not in C). A trackpad that sends
 ///    nothing would otherwise stay in mouse mode, since only a mouse packet starts a recovery.
-pub fn d0_entry<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> NtStatus {
+pub fn d0_entry<H: UsbHardware + ?Sized, R: ReaderIo>(
+    state: &DeviceState,
+    hw: &mut H,
+    reader: &mut R,
+) -> NtStatus {
+    reset_contacts(reader);
     state.reset_reader_failures();
     state.reset_mode_recovery();
     let mode_status = hw.serialized(|hw| {
@@ -267,55 +274,71 @@ pub fn d0_entry<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> NtS
 pub struct D0ExitOutcome {
     /// Status of the wellspring-OFF transfer (C returned it from the callback), for the trace.
     pub mode_switch_status: NtStatus,
+    /// Parked `READ_REPORT`s completed with `STATUS_CANCELLED`.
+    pub drained: usize,
 }
 
-/// `AmtPtpEvtDeviceD0Exit`: stop the interrupt pipe (cancelling the reader's reads), leave D0, then
-/// wellspring mode off, best effort. A failed switch leaves the mode unknown.
+/// `AmtPtpEvtDeviceD0Exit`:
+/// 1. Stop the interrupt pipe. This cancels the reader's reads and waits for a running
+///    `EvtUsbTargetPipeReadersFailed`, and no reader failure starts the watchdog after it.
+/// 2. Stop the reader watchdog, and wait for a running callback (not in C, KM-X8). The OFF transfer
+///    of step 3 can take up to the synchronous I/O timeout on a trackpad that stopped answering,
+///    the very state the watchdog acts on; stopped only after it, the watchdog could fail the
+///    device in the middle of its power-down.
+/// 3. Leave D0, then switch wellspring mode off, best effort. A failed switch leaves the mode
+///    unknown.
+/// 4. Wait for a running mode recovery, stop the mode-retry timer, forget the contacts and complete
+///    the parked `READ_REPORT`s with `STATUS_CANCELLED` (`reader::reader_stopped`).
 ///
 /// P3 fix of B10: C returned the mode-switch status, so a failed OFF transfer failed the power-down. On
 /// a surprise removal (`D3Final`) the trackpad is already gone and the transfer always fails, and a failed
 /// `D0Exit` makes the framework treat the power-down as a device failure. The switch is still attempted
 /// on every target state (an orderly removal or sleep leaves the trackpad in mouse mode); its status is
 /// only reported in [`D0ExitOutcome::mode_switch_status`].
-pub fn d0_exit<H: UsbHardware + ?Sized>(state: &DeviceState, hw: &mut H) -> D0ExitOutcome {
+pub fn d0_exit<H: UsbHardware + ?Sized, R: ReaderIo>(
+    state: &DeviceState,
+    hw: &mut H,
+    reader: &mut R,
+) -> D0ExitOutcome {
     if let Some(pipe) = state.interrupt_pipe() {
         hw.stop_pipe(pipe);
     }
+    reader.stop_reader_watchdog();
+    let mode_switch_status = hw.serialized(|hw| {
+        state.update_mode(|mode| {
+            mode.in_d0 = false;
+            mode.raw_requested = false;
+        });
+        set_wellspring_mode(state, hw, false)
+    });
+    let drained = reader_stopped(reader);
     D0ExitOutcome {
-        mode_switch_status: hw.serialized(|hw| {
-            state.update_mode(|mode| {
-                mode.in_d0 = false;
-                mode.raw_requested = false;
-            });
-            set_wellspring_mode(state, hw, false)
-        }),
+        mode_switch_status,
+        drained,
     }
 }
 
 /// Maximum consecutive continuous-reader pipe restarts before escalating to `WdfDeviceSetFailed`.
 pub const MAX_READER_RESTARTS: u32 = 3;
 
-/// Decision returned by [`on_readers_failed`] for `EvtUsbTargetPipeReadersFailed`.
+/// What [`on_readers_failed`] did; the glue returns `TRUE` from `EvtUsbTargetPipeReadersFailed` for
+/// [`ReaderFailureAction::Restart`] only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReaderFailureAction {
-    /// Return `TRUE` so WDF resets the pipe and restarts the continuous reader, and start the reader
-    /// watchdog ([`READER_WATCHDOG_DUE_TIME`], [`reader_watchdog_due`]).
+    /// WDF is to reset the pipe and restart the continuous reader; the reader watchdog was started
+    /// ([`READER_WATCHDOG_DUE_TIME`], [`reader_watchdog`]).
     Restart,
-    /// Return `FALSE` quietly (e.g. cancelled during power-down or device removed).
+    /// Nothing more (e.g. cancelled during power-down or device removed).
     Stop,
-    /// Return `FALSE` and call `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`.
+    /// The device was failed (`WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`,
+    /// [`Escalation::ReaderRestarts`]).
     FailDevice,
 }
 
 /// Evaluates a continuous-reader failure against the statuses of a device that is gone or going
 /// ([`is_device_gone`], the list the SPI read retries use) and the consecutive-restart budget
 /// ([`MAX_READER_RESTARTS`]).
-#[must_use]
-pub fn on_readers_failed(
-    state: &DeviceState,
-    status: NtStatus,
-    _usbd_status: i32,
-) -> ReaderFailureAction {
+pub(crate) fn reader_failure_action(state: &DeviceState, status: NtStatus) -> ReaderFailureAction {
     if is_device_gone(status) {
         return ReaderFailureAction::Stop;
     }
@@ -326,12 +349,32 @@ pub fn on_readers_failed(
     }
 }
 
+/// `EvtUsbTargetPipeReadersFailed` (C restarted the reader whatever the status). A device that is
+/// gone or going ([`is_device_gone`], the list the SPI read retries use) is left alone. Otherwise
+/// the reader is restarted and the reader watchdog started, until the restarts in a row pass
+/// [`MAX_READER_RESTARTS`]; then the device is failed.
+pub fn on_readers_failed<R: ReaderIo>(
+    reader: &mut R,
+    state: &DeviceState,
+    status: NtStatus,
+    _usbd_status: i32,
+) -> ReaderFailureAction {
+    let action = reader_failure_action(state, status);
+    match action {
+        ReaderFailureAction::Restart => reader.start_reader_watchdog(),
+        ReaderFailureAction::Stop => {}
+        ReaderFailureAction::FailDevice => reader.fail_device(Escalation::ReaderRestarts(status)),
+    }
+    action
+}
+
 /// Due time of the reader watchdog, started with every [`ReaderFailureAction::Restart`]: 2 s,
 /// relative, in 100 ns units (not in C).
 ///
 /// A reader failure is also how an unplugged cable first shows itself: on hardware (2026-11-30) the
 /// failure came up to 0.56 s before `D0Exit`, with the same statuses (`STATUS_UNSUCCESSFUL`,
-/// `USBD_STATUS_XACT_ERROR`). `D0Exit` stops the watchdog, so it only acts on a device that stayed.
+/// `USBD_STATUS_XACT_ERROR`). [`d0_exit`] stops the watchdog right after the pipe, before the
+/// switch to mouse mode, so it only acts on a device that stayed in D0.
 pub const READER_WATCHDOG_DUE_TIME: i64 = -2 * 10_000_000;
 
 /// The reader watchdog, [`READER_WATCHDOG_DUE_TIME`] after a reader restart: whether the device is
@@ -345,6 +388,16 @@ pub const READER_WATCHDOG_DUE_TIME: i64 = -2 * 10_000_000;
 #[must_use]
 pub fn reader_watchdog_due(state: &DeviceState) -> bool {
     state.reader_failures() > 0
+}
+
+/// The reader watchdog's callback, at `DISPATCH_LEVEL`: fails the device
+/// ([`Escalation::ReaderStall`]) when [`reader_watchdog_due`]. Returns whether it did.
+pub fn reader_watchdog<R: ReaderIo>(reader: &mut R, state: &DeviceState) -> bool {
+    if !reader_watchdog_due(state) {
+        return false;
+    }
+    reader.fail_device(Escalation::ReaderStall(state.reader_failures()));
+    true
 }
 
 /// What `AmtPtpDeviceUsbKmEvtIoStop` does with a request.

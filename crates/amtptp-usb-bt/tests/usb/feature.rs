@@ -4,6 +4,7 @@
 use super::common;
 
 use super::fake::{FakeHw, normalize_ops};
+use super::model::Usb;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_REPORTMODE};
 use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
@@ -37,7 +38,11 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
     state.on_device_create();
     let mut hw = FakeHw::new(0x027a);
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0, "{id}");
-    assert_eq!(lifecycle::d0_entry(&state, &mut hw), 0, "{id}");
+    assert_eq!(
+        lifecycle::d0_entry(&state, &mut hw, &mut Usb::default()),
+        0,
+        "{id}"
+    );
     let mut snap = state.snapshot();
     snap.wellspring_mode_on = st_in["wsm"] == "1";
     snap.report_touch = st_in["touch"] == "1";
@@ -97,6 +102,7 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
                 },
                 &state,
                 &mut hw,
+                &mut Usb::default(),
             )
         }
         (kind, route) => panic!("{id}: {kind} routed to {route:?}"),

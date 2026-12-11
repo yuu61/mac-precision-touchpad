@@ -12,7 +12,9 @@
 )]
 
 use amtptp_core::hid::status::STATUS_INVALID_DEVICE_STATE;
+use core::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use amtptp_core::hid::status::NtStatus;
 use amtptp_usb_bt::usb::lifecycle::{
@@ -26,8 +28,12 @@ use amtptp_usb_bt::wellspring::usb::{
 
 use super::common::{status_str, to_hex};
 
+/// The calls a test reads in order. Shared, so that the reader model can write the driver's own
+/// calls into the same log ([`super::model::Usb::linked`]).
+pub type OpsLog = Rc<RefCell<Vec<String>>>;
+
 pub struct FakeHw {
-    pub ops: Vec<String>,
+    pub ops: OpsLog,
     pub wire: Vec<String>,
     /// The transfer buffer the mode-switch lock guards. Not zero at first: the core must fill in
     /// every byte it sends.
@@ -54,7 +60,7 @@ pub struct FakeHw {
 impl FakeHw {
     pub fn new(product_id: u16) -> Self {
         Self {
-            ops: Vec::new(),
+            ops: OpsLog::default(),
             wire: Vec::new(),
             transfer_buffer: [0xEE; WELLSPRING_DATA_LEN],
             inject: BTreeMap::new(),
@@ -86,11 +92,11 @@ impl FakeHw {
         self.inject.get(point).copied()
     }
 
-    fn log(&mut self, op: String) {
-        self.ops.push(op);
+    fn log(&self, op: String) {
+        self.ops.borrow_mut().push(op);
     }
 
-    fn log_st(&mut self, name: &str, args: &str, st: Option<i32>) {
+    fn log_st(&self, name: &str, args: &str, st: Option<i32>) {
         let mut op = name.to_owned();
         let mut parts: Vec<String> = Vec::new();
         if !args.is_empty() {
@@ -108,7 +114,7 @@ impl FakeHw {
 
     /// Takes the ops and wire logs (for one fixture step).
     pub fn take_logs(&mut self) -> (Vec<String>, String) {
-        let ops = core::mem::take(&mut self.ops);
+        let ops = core::mem::take(&mut *self.ops.borrow_mut());
         let wire = core::mem::take(&mut self.wire);
         let wire = if wire.is_empty() {
             "-".to_owned()

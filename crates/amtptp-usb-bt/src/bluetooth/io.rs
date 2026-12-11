@@ -7,8 +7,8 @@
 //! the driver runs.
 //!
 //! The read path (`Input.c`) is here; the dispatcher (`Queue.c`, `Hid.c`) is in `dispatch`, PnP,
-//! power, the data source's opening and closing and the recovery timer (`Device.c`) in `power`,
-//! the search for the data source in [`source`], and `AddDevice` in `add`.
+//! power, the removal callbacks of the data source and the recovery timer (`Device.c`) in `power`,
+//! the search for the data source and its opening in [`source`], and `AddDevice` in `add`.
 //!
 //! Lower reads are triggered by an upper `READ_REPORT` while the device is configured, and by
 //! `issue_backlog_reads` after the device became configured, from the recovery timer, and from the
@@ -29,9 +29,11 @@ pub mod source;
 pub use add::{DeviceAdd, add_device};
 pub use dispatch::{UpperRequests, dispatch_internal_ioctl};
 pub use power::{
-    D0Exited, configure_multitouch, d0_entry, d0_exit, prepare_hardware, recovery_timer,
-    self_managed_io_init, self_managed_io_restart, source_closed, source_opened, source_reopened,
+    D0Exited, close_source, configure_multitouch, d0_entry, d0_exit, prepare_hardware,
+    recovery_timer, self_managed_io_init, self_managed_io_restart, source_query_remove,
+    source_remove_canceled, source_remove_complete,
 };
+pub use source::open_source;
 
 use crate::ptp::report::PTP_REPORT_LEN;
 use amtptp_core::hid::status::{NtStatus, nt_success};
@@ -51,9 +53,10 @@ use crate::bluetooth::state::{DeviceState, LowerReadClass, ReadAction, SwitchCal
 /// and the mode switch go to the data source, the vendor collection that `AmtPtpBthFilter` declares
 /// ([`LowerReads::Target`]).
 pub trait FilterIo: LowerReads {
-    /// The data source's target, or `None` while it is not published. The callbacks only ask while
-    /// the source is open, so `None` is a race with its closing.
-    fn source_target(&mut self) -> Option<Self::Target>;
+    /// The data source's target object, created in `AddDevice` and alive as long as the device.
+    /// The callbacks only ask for it while the power word says the source is open; one that closes
+    /// meanwhile leaves the object valid, and the request sent to it fails.
+    fn source_target(&mut self) -> Self::Target;
 
     /// `WdfTimerStart` of the recovery timer.
     fn start_recovery_timer(&mut self, due_time: i64);
@@ -75,10 +78,8 @@ pub trait FilterIo: LowerReads {
 /// What [`issue_lower_read`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LowerRead {
-    /// The data source is closed: nothing was created.
+    /// The data source is not open: nothing was created.
     SourceClosed,
-    /// The data source's target is not published (the source is closing): nothing was created.
-    NoTarget,
     /// The read went through the pipeline.
     Issued(Issued<ReadRefused>),
 }
@@ -120,9 +121,8 @@ pub(crate) fn read_report<Io: FilterIo>(
 /// and the backlog both issue reads, and only the decision under the lock keeps them from issuing
 /// two for one upper read (HF-X2).
 ///
-/// The power word and the source's target are read once. The source can close in between (a
-/// query-remove of `Col03`); the target then stays valid but closed, and the format or the send
-/// fails.
+/// The power word is read once. The source can close after it (a query-remove of `Col03`); the
+/// target then stays valid but closed, and the format or the send fails.
 ///
 /// What a failure leads to:
 /// - the create or the send: the device is no longer configured and the recovery timer is started
@@ -137,9 +137,7 @@ pub fn issue_lower_read<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Lower
     if !seen.source_open() {
         return LowerRead::SourceClosed;
     }
-    let Some(target) = io.source_target() else {
-        return LowerRead::NoTarget;
-    };
+    let target = io.source_target();
     let issued = pipeline::issue_lower_read(io, target, |locked, reads, _, read| {
         admit_owed(locked, reads, state.device_configured(), read)
     });

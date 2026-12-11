@@ -10,5 +10,6 @@ mod interleavings;
 mod ioctl;
 mod mode;
 mod model;
+mod power;
 mod reader;
 mod wire;
