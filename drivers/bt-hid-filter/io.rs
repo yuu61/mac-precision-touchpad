@@ -10,7 +10,7 @@ mod upper;
 use core::mem::size_of;
 use core::ptr::null_mut;
 
-use amtptp_core::hid::ioctl::IOCTL_HID_SET_FEATURE;
+use amtptp_core::hid::ioctl::{IOCTL_HID_FLUSH_QUEUE, IOCTL_HID_SET_FEATURE};
 use amtptp_core::hid::status::NtStatus;
 use amtptp_core::io::pipeline::{Clock, Delivery, LowerReads, ReadPipeline, UpperReads};
 use amtptp_core::io::read_tracker::ReadTicket;
@@ -320,6 +320,50 @@ impl FilterIo for Filter<'_> {
                 PROVIDER,
                 "MultitouchModeSendFailed",
                 level(Error),
+                keyword(KW_DEVICE),
+                win_ntstatus("Status", &status),
+                u64("ElapsedMs", &elapsed_ms)
+            );
+        }
+        status
+    }
+
+    /// `IOCTL_HID_FLUSH_QUEUE` without buffers, sent synchronously to the source's handle, bounded
+    /// by `SYNC_IO_TIMEOUT`. A failure is a warning: the core goes on, and the first reads return
+    /// the stale reports as they did before the flush.
+    fn flush_source_queue(&mut self, target: WDFIOTARGET) -> NtStatus {
+        let mut options = sync_send_options(0);
+        let started = time::query_performance_counter();
+        // SAFETY: no buffers; the target is the source's, valid as long as the device; the core
+        // flushes only after a mode switch, from the PnP, timer and work-item callbacks, which run
+        // at PASSIVE_LEVEL.
+        let status = unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfIoTargetSendIoctlSynchronously,
+                target,
+                null_mut(),
+                IOCTL_HID_FLUSH_QUEUE,
+                null_mut(),
+                null_mut(),
+                &raw mut options,
+                null_mut()
+            )
+        };
+        let elapsed_ms = elapsed_ms_since(started);
+        if NT_SUCCESS(status) {
+            tlg::write_event!(
+                PROVIDER,
+                "SourceQueueFlushed",
+                level(Informational),
+                keyword(KW_DEVICE),
+                win_ntstatus("Status", &status),
+                u64("ElapsedMs", &elapsed_ms)
+            );
+        } else {
+            tlg::write_event!(
+                PROVIDER,
+                "SourceQueueFlushFailed",
+                level(Warning),
                 keyword(KW_DEVICE),
                 win_ntstatus("Status", &status),
                 u64("ElapsedMs", &elapsed_ms)

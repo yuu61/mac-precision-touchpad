@@ -1,5 +1,6 @@
 //! Who sends the mode switch, and what happens when the device or its source changes while one is
-//! with the lower driver (HF-X1).
+//! with the lower driver (HF-X1); which requests a switch answers, and the flush of the source's
+//! queue after a configuring switch (HF-B8).
 
 use std::rc::Rc;
 
@@ -7,8 +8,8 @@ use super::{in_flight, read_report, start, timer_starts};
 use crate::common::SEND_FAIL;
 use crate::model::{Bt, count, device, source_opens};
 use amtptp_usb_bt::bluetooth::io::{
-    d0_entry, d0_exit, recovery_timer, recovery_work_item, self_managed_io_restart,
-    source_query_remove, source_remove_canceled, source_remove_complete,
+    d0_entry, d0_exit, recovery_timer, recovery_work_item, self_managed_io_init,
+    self_managed_io_restart, source_query_remove, source_remove_canceled, source_remove_complete,
 };
 use amtptp_usb_bt::bluetooth::{DeviceState, SourcePhase};
 
@@ -133,15 +134,16 @@ fn a_reopened_source_is_configured_by_the_work_item() {
 }
 
 /// The work item sends the switch again for a report other than the multitouch report; a second
-/// request that comes while it runs is answered by one more run, not by a second sender.
+/// request comes while it runs, and finds the claim taken.
 fn another_request(m: &mut Bt) {
     let state = m.ext.state.clone().expect("the test sets the state");
     state.power().request_mode_switch();
     assert_eq!(recovery_work_item(m, &state), None, "the claim is taken");
 }
 
-#[test]
-fn a_request_during_the_switch_again_runs_the_work_item_once_more() {
+/// A configured device whose work item is about to send the switch again, with a second request
+/// coming while it runs.
+fn switching_again() -> (Rc<DeviceState>, Bt) {
     let state = Rc::new(DeviceState::new());
     let mut m = device();
     m.ext.state = Some(Rc::clone(&state));
@@ -149,12 +151,97 @@ fn a_request_during_the_switch_again_runs_the_work_item_once_more() {
     state.power().request_mode_switch();
     let _calls = m.take_calls();
     m.ext.during_mode_switch = Some(another_request);
+    (state, m)
+}
+
+/// The switch answers a request that came while it was sent, when it succeeds (the report was
+/// mostly sent before the trackpad took the switch). Before, the work item ran once more and sent
+/// the switch a third time.
+#[test]
+fn a_request_during_a_switch_that_succeeds_is_answered_by_it() {
+    let (state, mut m) = switching_again();
     assert_eq!(recovery_work_item(&mut m, &state), Some(0));
     assert_eq!(m.ext.mode_switches.len(), 2);
+    assert!(!work_item_queued(&m));
+    assert_eq!(recovery_work_item(&mut m, &state), None);
+    assert_eq!(m.ext.mode_switches.len(), 2);
+}
+
+/// A switch that fails leaves the request: the work item runs once more and sends it again.
+#[test]
+fn a_request_during_a_switch_that_fails_runs_the_work_item_once_more() {
+    let (state, mut m) = switching_again();
+    m.ext.mode_switch_status = SEND_FAIL;
+    assert_eq!(recovery_work_item(&mut m, &state), Some(SEND_FAIL));
+    assert_eq!(m.ext.mode_switches.len(), 2);
     assert!(work_item_queued(&m));
+    assert!(state.device_configured());
+    m.ext.mode_switch_status = 0;
     assert_eq!(recovery_work_item(&mut m, &state), Some(0));
     assert_eq!(m.ext.mode_switches.len(), 3);
     assert_eq!(recovery_work_item(&mut m, &state), None);
+}
+
+/// The calls of `calls` from the first one that starts with `prefix`.
+fn position(calls: &[String], prefix: &str) -> usize {
+    calls
+        .iter()
+        .position(|call| call.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no {prefix} in {calls:?}"))
+}
+
+/// A configuring switch that succeeded flushes the source's queue while the device is not yet
+/// configured, and only then issues the reads that parked upper reads are missing. HIDCLASS queued
+/// what the trackpad sent while no read was pending (stale frames, or mode-lost markers if the
+/// trackpad came back in mouse mode); the first reads would have returned all of it at once, each
+/// marker asking for another switch.
+#[test]
+fn a_configuring_switch_flushes_the_source_before_the_reads() {
+    let state = Rc::new(DeviceState::new());
+    let mut m = device();
+    m.ext.state = Some(Rc::clone(&state));
+    assert_eq!(d0_entry(&state), 0);
+    assert_eq!(self_managed_io_init(&mut m, &state), 0);
+    let _parked = read_report(&state, &mut m);
+    assert_eq!(in_flight(&m), 0, "no read without the source");
+    let _calls = m.take_calls();
+    source_opens(&mut m, &state);
+    let calls = m.take_calls();
+    let switch = position(&calls, "WdfIoTargetSendIoctlSynchronously(SET_FEATURE");
+    let flush = position(
+        &calls,
+        "WdfIoTargetSendIoctlSynchronously(FLUSH_QUEUE)=00000000",
+    );
+    let read = position(&calls, "WdfRequestCreate");
+    assert!(switch < flush && flush < read, "{calls:?}");
+    assert_eq!(m.ext.flushed_configured, [false]);
+    assert!(state.device_configured());
+    assert_eq!(in_flight(&m), 1);
+}
+
+/// No flush after a configuring switch that failed, nor after a switch sent again to a configured
+/// device: its reads are pending, so HIDCLASS completes them instead of queueing. A flush that
+/// fails leaves the configuration as it is.
+#[test]
+fn only_a_configuring_switch_that_succeeded_flushes() {
+    let state = Rc::new(DeviceState::new());
+    let mut m = device();
+    m.ext.state = Some(Rc::clone(&state));
+    m.ext.mode_switch_status = SEND_FAIL;
+    start(&state, &mut m);
+    assert!(!state.device_configured());
+    assert_eq!(m.ext.flushed_configured, []);
+    m.ext.mode_switch_status = 0;
+    m.ext.flush_status = SEND_FAIL;
+    recovery_timer(&mut m, &state);
+    assert!(state.device_configured());
+    assert_eq!(m.ext.flushed_configured, [false]);
+    let _upper = read_report(&state, &mut m);
+    assert_eq!(in_flight(&m), 1);
+    state.power().request_mode_switch();
+    assert_eq!(recovery_work_item(&mut m, &state), Some(0));
+    assert_eq!(m.ext.mode_switches.len(), 3);
+    assert_eq!(m.ext.flushed_configured.len(), 1);
 }
 
 /// The work item configures the device for a restart that found the claim taken; when that switch

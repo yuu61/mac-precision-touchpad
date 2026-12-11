@@ -6,14 +6,15 @@
 //!
 //! Sources: `km/hidport.h` (`HID_CTL_CODE` = `METHOD_NEITHER`, the minidriver IOCTLs and the
 //! `IOCTL_UMDF_*` codes) and `shared/hidclass.h` (`HID_IN_CTL_CODE` / `HID_OUT_CTL_CODE` =
-//! `METHOD_IN_DIRECT` / `METHOD_OUT_DIRECT`).
+//! `METHOD_IN_DIRECT` / `METHOD_OUT_DIRECT`, and `IOCTL_HID_FLUSH_QUEUE` with `HID_CTL_CODE`).
 //!
 //! Which driver uses which code:
 //! - The three HID drivers (`UsbKm`, `SpiKm`, `HidFilter`) dispatch on the 9 `hidport.h` minidriver
 //!   codes and handle `IOCTL_HID_GET_FEATURE` / `IOCTL_HID_SET_FEATURE`; every other code, including
 //!   the `IOCTL_UMDF_*` ones (named here only for traces), completes with `STATUS_NOT_SUPPORTED`.
 //! - `SpiKm` and `HidFilter` also *send* `IOCTL_HID_GET_DEVICE_ATTRIBUTES`, `IOCTL_HID_SET_FEATURE` and
-//!   `IOCTL_HID_READ_REPORT` down their stacks.
+//!   `IOCTL_HID_READ_REPORT` down their stacks. `HidFilter` sends `IOCTL_HID_FLUSH_QUEUE` to its data
+//!   source as well.
 
 /// `FILE_DEVICE_KEYBOARD`: the device type of every HID IOCTL.
 pub(crate) const FILE_DEVICE_KEYBOARD: u32 = 0x0000_000B;
@@ -107,6 +108,9 @@ pub const IOCTL_HID_GET_MANUFACTURER_STRING: u32 = hid_out_ctl_code(110);
 pub const IOCTL_HID_GET_PRODUCT_STRING: u32 = hid_out_ctl_code(111);
 /// `IOCTL_HID_GET_SERIALNUMBER_STRING` (0x000B01C2): a collection's serial-number string (class IOCTL).
 pub const IOCTL_HID_GET_SERIALNUMBER_STRING: u32 = hid_out_ctl_code(112);
+/// `IOCTL_HID_FLUSH_QUEUE` (0x000B0197, `METHOD_NEITHER`, no buffers): HIDCLASS drops the input reports
+/// it queued for the file object the request comes with (a collection's handle, `HidD_FlushQueue`).
+pub const IOCTL_HID_FLUSH_QUEUE: u32 = hid_ctl_code(101);
 
 // Compile-time cross-check against the values printed by the C compiler from the 10.0.28000.0 headers
 // (windows-drivers-rs spec §2, "IOCTL constants").
@@ -132,6 +136,7 @@ const _: () = assert!(IOCTL_HID_GET_FEATURE == 0x000B_0192);
 const _: () = assert!(IOCTL_HID_SET_OUTPUT_REPORT == 0x000B_0195);
 const _: () = assert!(IOCTL_HID_GET_INPUT_REPORT == 0x000B_01A2);
 const _: () = assert!(IOCTL_HID_GET_INDEXED_STRING == 0x000B_01E2);
+const _: () = assert!(IOCTL_HID_FLUSH_QUEUE == 0x000B_0197);
 
 /// Returns the symbolic name of an IOCTL code for tracing, or `"IOCTL_UNKNOWN"`.
 ///
@@ -159,6 +164,7 @@ pub const fn ioctl_name(code: u32) -> &'static str {
         IOCTL_HID_SET_OUTPUT_REPORT => "IOCTL_HID_SET_OUTPUT_REPORT",
         IOCTL_HID_GET_INPUT_REPORT => "IOCTL_HID_GET_INPUT_REPORT",
         IOCTL_HID_GET_INDEXED_STRING => "IOCTL_HID_GET_INDEXED_STRING",
+        IOCTL_HID_FLUSH_QUEUE => "IOCTL_HID_FLUSH_QUEUE",
         _ => "IOCTL_UNKNOWN",
     }
 }
@@ -222,6 +228,7 @@ mod tests {
         assert_eq!(IOCTL_UMDF_HID_GET_FEATURE & 3, METHOD_NEITHER);
         assert_eq!(IOCTL_HID_SET_FEATURE & 3, METHOD_IN_DIRECT);
         assert_eq!(IOCTL_HID_GET_FEATURE & 3, METHOD_OUT_DIRECT);
+        assert_eq!(IOCTL_HID_FLUSH_QUEUE & 3, METHOD_NEITHER);
     }
 
     #[test]
@@ -246,6 +253,7 @@ mod tests {
             IOCTL_HID_SET_OUTPUT_REPORT,
             IOCTL_HID_GET_INPUT_REPORT,
             IOCTL_HID_GET_INDEXED_STRING,
+            IOCTL_HID_FLUSH_QUEUE,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(ioctl_name(*a).starts_with("IOCTL_"));

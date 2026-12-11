@@ -31,7 +31,8 @@ pub(super) const CONFIGURED: u32 = 1 << 3;
 /// A caller holds the mode-switch claim.
 const SENDING: u32 = 1 << 4;
 /// A report other than the multitouch report arrived while the device is configured: the recovery
-/// work item sends the mode switch again.
+/// work item sends the mode switch again. A switch that succeeds answers the reports that arrived
+/// while it was sent.
 const SWITCH_WANTED: u32 = 1 << 5;
 /// A caller that would have configured the device found the claim taken, or the source reopened
 /// after a cancelled removal: the recovery work item configures it.
@@ -414,7 +415,10 @@ impl PowerState {
     /// A configuring switch that succeeded marks the device configured, if nothing changed since the
     /// claim (no `D0Exit`, the source not closed). One that failed while nothing changed asks for
     /// the recovery timer, which answers a request of a caller that found the claim taken as well.
-    /// A request left in the word asks for the recovery work item.
+    /// A switch of either kind that succeeded while nothing changed also answers the reports that
+    /// asked for a switch while it was sent: they were mostly sent before the trackpad took the
+    /// switch, and one that is still in mouse mode asks again with its next report. A request left
+    /// in the word asks for the recovery work item.
     pub(crate) fn finish_mode_switch(
         &self,
         ticket: SwitchTicket,
@@ -430,6 +434,9 @@ impl PowerState {
             }
             if configured(w) || retry(w) {
                 next &= !CONFIGURE_WANTED;
+            }
+            if succeeded && current(w) {
+                next &= !SWITCH_WANTED;
             }
             next
         };

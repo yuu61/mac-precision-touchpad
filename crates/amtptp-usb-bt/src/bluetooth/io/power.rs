@@ -214,6 +214,14 @@ pub(super) fn switch_mode<Io: FilterIo>(
 /// The mode switch of the caller that holds the claim, and what its result asks for: the reporting
 /// clock restarts after a configuring switch that succeeded, a failure the device is still waiting
 /// on starts the 2 s timer, and a request another caller left meanwhile queues the work item.
+///
+/// A configuring switch that succeeded flushes the source's queue before the word says configured
+/// (not in C, which did not read the source). No lower read is pending while the device is not
+/// configured, so HIDCLASS queued what the trackpad sent meanwhile: up to 32 reports, stale
+/// multitouch frames, or mode-lost markers if the trackpad came back in mouse mode. The first reads
+/// would return them at once: the frames as old touches, and each marker asking for another
+/// switch. A switch to a configured device needs no flush: its reads are pending, and HIDCLASS
+/// completes them instead of queueing.
 fn send_claimed_switch<Io: FilterIo>(
     io: &mut Io,
     state: &DeviceState,
@@ -224,6 +232,8 @@ fn send_claimed_switch<Io: FilterIo>(
     if ticket.configures() && succeeded {
         let frequency = io.query_performance_frequency();
         state.set_qpc_frequency(frequency);
+        let target = io.source_target();
+        let _flushed = io.flush_source_queue(target);
     }
     let finished = state.power().finish_mode_switch(ticket, succeeded);
     if finished.retry {
