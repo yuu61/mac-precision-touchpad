@@ -227,7 +227,7 @@ Events:
 
 - driver and device setup: `DriverEntry`, `WdfDriverCreateFailed`, `DriverContextCleanup`, `DeviceAdd`, `CreateDeviceFailed`, `QueueCreateFailed`;
 - PrepareHardware: `PrepareHardware`, `PrepareHardwareFailed`;
-- power: `D0Entry`, `D0Exit` (with the number of cancelled reads);
+- power: `D0Entry`, `D0Exit` (`DrainedReads`: the parked upper reads it completed; named `CancelledReads` before 2026-12-13);
 - mode switch: `SetState`, `SetStateFailed`, `SetStateFailedRetryIn5s`, `PowerRecoveryTimer`, `PowerRecoveryTimerSkipped`, `ModeRecoveryEscalated`;
 - IOCTLs: `IoctlNotSupported`, `HidRequestFailed`, `GetStringForwardFailed`, `GetFeatureFailed`, `SetFeature`;
 - read path: `ForwardToHidQueueFailed`, `LowerReadIssueFailed`, `LowerReadSendFailed`, `LowerReadDropped`, `LowerReadTooShort`, `ReportCopyFailed`, `ReadRetryTimerSkipped`, `ReadReplenishEscalated`.

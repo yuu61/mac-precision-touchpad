@@ -44,7 +44,7 @@ use amtptp_core::io::pipeline::{
 use amtptp_core::io::read_tracker::LowerReadOrigin;
 
 use super::config::TRANSPORT_RETRY_DUE_TIME;
-use super::input::{classify_lower_read, finish_tracked_report};
+use super::input::{classify_lower_read, tracked_report};
 use crate::bluetooth::bth::{PADDED_REPORT_LEN, PaddedReport, unpad_report};
 use crate::bluetooth::magic_trackpad::{ModeSwitch, decode_raw_packet};
 use crate::bluetooth::state::{DeviceState, LowerReadClass, ReadAction, SwitchCaller};
@@ -207,9 +207,16 @@ pub fn recovery_work_item<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> Opt
 pub enum ReportDelivery {
     /// No upper read was parked (the status of the retrieve). The report is dropped.
     NoParkedRead(NtStatus),
-    /// An upper read was completed: with its report (`None`), or with the status of the step that
-    /// failed.
-    Completed(Option<(DeliveryStep, NtStatus)>),
+    /// An upper read was completed.
+    Completed {
+        /// `ContactCount` of the report.
+        contact_count: u8,
+        /// `IsButtonClicked` of the report.
+        button: u8,
+        /// The step that failed and the status the read completed with, or `None` when it got the
+        /// report.
+        failure: Option<(DeliveryStep, NtStatus)>,
+    },
 }
 
 /// What [`lower_read_completed`] did with a lower read.
@@ -282,6 +289,7 @@ pub fn lower_read_completed<Io: FilterIo>(
         None
     };
 
+    let mut summary = (0, 0);
     let handled = io.with_pipeline(|locked, pipeline| {
         if pipeline.reads.finish(read, ticket) == LowerReadOrigin::Stale {
             return None;
@@ -295,13 +303,15 @@ pub fn lower_read_completed<Io: FilterIo>(
                 &mut pipeline.delivery,
                 |clock, contacts| -> Result<[u8; PTP_REPORT_LEN], NtStatus> {
                     let scan_time = state.sample_scan_time(clock.query_performance_counter());
-                    Ok(finish_tracked_report(
+                    let report = tracked_report(
                         fingers.get(..*count).unwrap_or_default(),
                         *button_pressed,
                         scan_time,
                         state.reporting().effective(),
                         contacts,
-                    ))
+                    );
+                    summary = (report.contact_count, report.is_button_clicked);
+                    Ok(report.to_bytes())
                 },
             ))
         } else {
@@ -327,7 +337,12 @@ pub fn lower_read_completed<Io: FilterIo>(
                     failure,
                 } => {
                     pipeline::drain_completions(io, completion);
-                    ReportDelivery::Completed(failure)
+                    let (contact_count, button) = summary;
+                    ReportDelivery::Completed {
+                        contact_count,
+                        button,
+                        failure,
+                    }
                 }
             });
             ReadCompletion::Handled {

@@ -54,6 +54,20 @@ pub fn finish_tracked_report(
     reporting: Reporting,
     contacts: &mut ContactTracker,
 ) -> [u8; PTP_REPORT_LEN] {
+    tracked_report(decoded, button_pressed, scan_time, reporting, contacts).to_bytes()
+}
+
+/// [`finish_tracked_report`] before it is encoded: the report as the host gets it, whose
+/// `ContactCount` and `IsButtonClicked` are traced (they differ from the decoded count and button
+/// on a liftoff, above five contacts, and with selective reporting).
+#[must_use]
+pub(crate) fn tracked_report(
+    decoded: &[Contact],
+    button_pressed: bool,
+    scan_time: u16,
+    reporting: Reporting,
+    contacts: &mut ContactTracker,
+) -> PtpReport {
     let frame = report_input(
         contacts,
         ContactMatching::HardwareId,
@@ -61,7 +75,7 @@ pub fn finish_tracked_report(
         button_pressed,
         reporting,
     );
-    PtpReport::from_frame(&frame, scan_time).to_bytes()
+    PtpReport::from_frame(&frame, scan_time)
 }
 
 /// Builds a tracked 50-byte `PTP_REPORT` for a [`LowerReadClass::Report`] packet using `contacts`.
