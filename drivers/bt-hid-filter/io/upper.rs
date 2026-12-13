@@ -1,13 +1,12 @@
 //! The framework calls on requests from HIDCLASS that the dispatcher answers itself.
 
 use amtptp_core::domain::FeatureChange;
-use amtptp_core::hid::feature::decode_set_feature;
-use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
+use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket, decode_set_feature_packet};
 use amtptp_core::hid::status::{NtStatus, STATUS_INVALID_DEVICE_REQUEST};
 use amtptp_usb_bt::bluetooth::io::UpperRequests;
 use amtptp_usb_bt::hid_string::HidStrings;
 use tracelogging as tlg;
-use wdf_support::hid as wdf_hid;
+use wdf_support::hid::{self as wdf_hid, XferPacket};
 use wdf_support::init::request_parameters_init;
 use wdf_support::ntstatus::NT_SUCCESS;
 use wdf_support::pipeline::RequestHandle;
@@ -78,42 +77,38 @@ impl UpperRequests for Filter<'_> {
         Ok(unsafe { core::slice::from_raw_parts_mut(buffer, minimum_length) })
     }
 
-    fn get_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacketMut<'_>> {
-        // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
-        let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
-        let report_id = packet.reportId;
-        // SAFETY: `reportBuffer`/`reportBufferLen` describe the caller's report buffer, which the C
-        // code trusts the same way (kernel caller, HIDCLASS). It stays valid until the request is
-        // completed, after the slice's last use.
-        let report_buffer = unsafe { wdf_hid::report_buffer_mut(&packet) };
+    fn get_feature_packet(&mut self, request: RequestHandle) -> Option<GetFeaturePacket> {
+        // SAFETY: the dispatcher owns the live HIDCLASS request; the packet is used here only.
+        let packet = unsafe { XferPacket::read(request.get()) }
+            .ok()?
+            .get_packet();
         // Hid.c:217, 240, 253: with the status of `RequestCompleted` this tells "buffer too small"
         // from "unsupported ID".
-        let report_buffer_len = report_buffer.len();
+        let report_buffer_len = packet.report_buffer_len as usize;
         tlg::write_event!(
             PROVIDER,
             "GetFeature",
             level(Informational),
             keyword(KW_HID),
-            u8_hex("ReportId", &report_id),
+            u8_hex("ReportId", &packet.report_id),
             usize("ReportBufferLen", &report_buffer_len)
         );
-        Some(XferPacketMut {
-            report_id,
-            report_buffer,
-        })
+        Some(packet)
     }
 
-    fn set_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacket<'_>> {
-        // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
-        let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
-        let report_id = packet.reportId;
-        // SAFETY: as in `get_feature_packet` (read-only view).
-        let report_buffer = unsafe { wdf_hid::report_buffer(&packet) };
-        trace_set_feature(report_id, report_buffer);
-        Some(XferPacket {
-            report_id,
-            report_buffer,
-        })
+    fn write_feature_report(&mut self, request: RequestHandle, report: &[u8]) -> bool {
+        // SAFETY: as in `get_feature_packet`; the request is still pending.
+        unsafe { XferPacket::read(request.get()) }
+            .is_ok_and(|mut packet| packet.write_report(report))
+    }
+
+    fn set_feature_packet(&mut self, request: RequestHandle) -> Option<SetFeaturePacket> {
+        // SAFETY: as in `get_feature_packet`.
+        let packet = unsafe { XferPacket::read(request.get()) }
+            .ok()?
+            .set_packet();
+        trace_set_feature(packet);
+        Some(packet)
     }
 
     fn string_request(&mut self, request: RequestHandle) -> usize {
@@ -140,17 +135,17 @@ impl UpperRequests for Filter<'_> {
 /// Traces a `SET_FEATURE` (Hid.c:298-336): the report, then the change the core will apply (decoded
 /// the same way, from the same bytes) or the rejection. The core reaches `set_feature_packet` only
 /// after its length and NULL `UserBuffer` checks, as in C.
-fn trace_set_feature(report_id: u8, report_buffer: &[u8]) {
-    let report_buffer_len = report_buffer.len();
+fn trace_set_feature(packet: SetFeaturePacket) {
+    let report_buffer_len = packet.report_buffer_len as usize;
     tlg::write_event!(
         PROVIDER,
         "SetFeature",
         level(Informational),
         keyword(KW_HID),
-        u8_hex("ReportId", &report_id),
+        u8_hex("ReportId", &packet.report_id),
         usize("ReportBufferLen", &report_buffer_len)
     );
-    match decode_set_feature(report_id, report_buffer) {
+    match decode_set_feature_packet(&packet) {
         Ok(FeatureChange::InputMode { ptp_input_on }) => {
             tlg::write_event!(
                 PROVIDER,
@@ -177,7 +172,7 @@ fn trace_set_feature(report_id: u8, report_buffer: &[u8]) {
                 "SetFeatureNotSupported",
                 level(Informational),
                 keyword(KW_HID),
-                u8_hex("ReportId", &report_id),
+                u8_hex("ReportId", &packet.report_id),
                 win_ntstatus("Status", &status)
             );
         }

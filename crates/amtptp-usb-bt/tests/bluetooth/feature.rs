@@ -45,29 +45,21 @@ fn replay_feature_reports() {
         let buf_in = r.bytes("buf_in");
         let oob = r.opt("oob") == Some("1");
         // The physical buffer is at least `rblen` bytes (README 4.3), except `oob` (rblen < 2) and
-        // SET `set-mode-rblen300`, where only 2 bytes were allocated; pad with zeros, which C never
-        // reads there (SET reads byte 1 only).
-        let mut buf = buf_in.clone();
-        if buf.len() < rblen {
-            assert_eq!(
-                r.get("op"),
-                "set",
-                "{}: GET buffer shorter than rblen",
-                r.case()
-            );
-            buf.resize(rblen, 0);
-        }
+        // SET `set-mode-rblen300`, where only 2 bytes were allocated. The glue copies only the
+        // first min(rblen, 2) bytes of a SET and writes a GET reply only inside `rblen`, so the
+        // buffer is used as allocated.
+        let buf = buf_in.clone();
+        assert!(
+            buf.len() >= rblen || r.get("op") == "set",
+            "{}: GET buffer shorter than rblen",
+            r.case()
+        );
         let mut m = device();
         let req = upper(&mut m, 0, 0);
         if r.get("ub") == "1" {
-            m.ext.features.insert(
-                req,
-                Feature {
-                    rid: r.num("rid") as u8,
-                    buf,
-                    rblen,
-                },
-            );
+            m.ext
+                .features
+                .insert(req, Feature::new(r.num("rid") as u8, buf, rblen));
         }
         dispatch_internal_ioctl(
             &mut m,
@@ -192,4 +184,80 @@ fn replay_feature_reports() {
     ]);
     assert_eq!(total, TOTAL);
     assert_eq!(gets, GETS);
+}
+
+/// A packet whose `reportBuffer` is NULL follows the rule all three drivers share (the NULL
+/// `reportBuffer` row of `docs/rust-port/hidfilter.md`): the ID and the length decide first, then the
+/// NULL buffer fails where a byte of the report would be touched. Nothing is written, applied or set as `Information`. No C record has one
+/// (C dereferenced it).
+#[test]
+fn a_null_report_buffer_follows_the_shared_rule() {
+    use amtptp_core::hid::ioctl::{IOCTL_HID_GET_FEATURE, IOCTL_HID_SET_FEATURE};
+    use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
+
+    for (ioctl, rid, rblen, status) in [
+        (
+            IOCTL_HID_GET_FEATURE,
+            0x07,
+            3,
+            STATUS_INVALID_DEVICE_REQUEST,
+        ),
+        (
+            IOCTL_HID_GET_FEATURE,
+            0x08,
+            257,
+            STATUS_INVALID_DEVICE_REQUEST,
+        ),
+        (IOCTL_HID_GET_FEATURE, 0x07, 2, STATUS_INVALID_BUFFER_SIZE),
+        (
+            IOCTL_HID_SET_FEATURE,
+            0x04,
+            2,
+            STATUS_INVALID_DEVICE_REQUEST,
+        ),
+        (
+            IOCTL_HID_SET_FEATURE,
+            0x06,
+            2,
+            STATUS_INVALID_DEVICE_REQUEST,
+        ),
+        (IOCTL_HID_SET_FEATURE, 0x04, 1, STATUS_INVALID_BUFFER_SIZE),
+        (IOCTL_HID_SET_FEATURE, 0x06, 1, STATUS_SUCCESS),
+    ] {
+        let snap = started();
+        let state = DeviceState::with(&snap);
+        let mut m = device();
+        let req = upper(&mut m, 0, 0);
+        let mut feature = Feature::new(rid, Vec::new(), rblen);
+        feature.null_report_buffer = true;
+        m.ext.features.insert(req, feature);
+        dispatch_internal_ioctl(&mut m, &state, req, 16, 16, ioctl);
+        let case = format!("0x{ioctl:08x} 0x{rid:02x} rblen {rblen}");
+        assert_eq!(completed(&m, req), Some((status, INFO_IN)), "{case}");
+        assert_eq!(m.fw.calls.len(), 1, "{case}: only the completion");
+        assert_eq!(state.snapshot(), snap, "{case}: nothing applied");
+    }
+}
+
+/// A reply the glue could not write fails the request with `STATUS_INVALID_DEVICE_REQUEST` and no
+/// `Information` (not reachable: the rule replies only for a report buffer that is there and holds
+/// the report; here the model's buffer is shorter than the length it declares).
+#[test]
+fn a_reply_that_could_not_be_written_fails() {
+    use amtptp_core::hid::ioctl::IOCTL_HID_GET_FEATURE;
+    use amtptp_core::hid::status::STATUS_INVALID_DEVICE_REQUEST;
+
+    let state = DeviceState::with(&started());
+    let mut m = device();
+    let req = upper(&mut m, 0, 0);
+    m.ext
+        .features
+        .insert(req, Feature::new(0x07, vec![0xAA; 2], 3));
+    dispatch_internal_ioctl(&mut m, &state, req, 16, 16, IOCTL_HID_GET_FEATURE);
+    assert_eq!(
+        completed(&m, req),
+        Some((STATUS_INVALID_DEVICE_REQUEST, INFO_IN))
+    );
+    assert_eq!(m.fw.calls.len(), 1, "only the completion");
+    assert_eq!(m.ext.features[&req].buf, [0xAA; 2]);
 }

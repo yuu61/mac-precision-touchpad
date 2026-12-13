@@ -8,7 +8,7 @@
 use crate::hid::BufferTooSmall;
 use crate::hid::bytes::{put, take, write_prefix};
 use crate::hid::descriptor::REPORT_DESCRIPTOR_SPI_LEN;
-use crate::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL};
+use crate::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST};
 
 /// `HID_HID_DESCRIPTOR_TYPE` (0x21): `bDescriptorType` of the HID descriptor.
 pub(crate) const HID_HID_DESCRIPTOR_TYPE: u8 = 0x21;
@@ -222,6 +222,73 @@ impl HidDeviceAttributes {
 const _: () = assert!(HID_DESCRIPTOR_LEN == 9);
 const _: () = assert!(HID_DEVICE_ATTRIBUTES_LEN == 32);
 
+/// Size of a `HID_XFER_PACKET` in both supported 64-bit ABIs. wdf-support checks it against the
+/// KMDF bindings' `size_of::<HID_XFER_PACKET>()`.
+pub const HID_XFER_PACKET_LEN: usize = 16;
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("HID_XFER_PACKET is laid out for 64-bit targets (x64, ARM64) only");
+
+/// Checks the length of the transfer header before accessing request data.
+///
+/// # Errors
+/// Returns `STATUS_BUFFER_TOO_SMALL` if the header is truncated.
+pub const fn check_xfer_length(length: usize) -> Result<(), NtStatus> {
+    if length < HID_XFER_PACKET_LEN {
+        Err(STATUS_BUFFER_TOO_SMALL)
+    } else {
+        Ok(())
+    }
+}
+
+/// The checks of a `GET_FEATURE` or `SET_FEATURE` before its packet is read (the C drivers' Hid.c
+/// order): the IOCTL buffer length first ([`check_xfer_length`]: `STATUS_BUFFER_TOO_SMALL`, even when
+/// `UserBuffer` is NULL), then `Irp->UserBuffer == NULL` (`STATUS_INVALID_DEVICE_REQUEST`).
+/// `wdf_support::hid::XferPacket::read` makes them before it reads `UserBuffer`.
+///
+/// `ioctl_buffer_length` is `Parameters.DeviceIoControl.OutputBufferLength` for GET and
+/// `InputBufferLength` for SET.
+///
+/// # Errors
+/// Returns `STATUS_BUFFER_TOO_SMALL` for a short transfer buffer or
+/// `STATUS_INVALID_DEVICE_REQUEST` for a missing user buffer.
+pub const fn check_xfer_packet(
+    ioctl_buffer_length: usize,
+    user_buffer_present: bool,
+) -> Result<(), NtStatus> {
+    if let Err(status) = check_xfer_length(ioctl_buffer_length) {
+        Err(status)
+    } else if !user_buffer_present {
+        Err(STATUS_INVALID_DEVICE_REQUEST)
+    } else {
+        Ok(())
+    }
+}
+
+/// Borrows an aligned transfer packet for a synchronous minidriver request.
+/// The embedded pointer addresses the report immediately following the header.
+/// Returns None if the requested buffer cannot hold the header and payload.
+pub(crate) fn with_xfer_packet<const N: usize, R, F: FnOnce(&[u8; N]) -> R>(
+    id: u8,
+    report: &[u8],
+    send: F,
+) -> Option<R> {
+    #[repr(align(8))]
+    struct Storage<const N: usize>([u8; N]);
+    let mut storage = Storage([0; N]);
+    let (header, payload) = storage.0.split_first_chunk_mut::<HID_XFER_PACKET_LEN>()?;
+    let dest = payload.get_mut(..report.len())?;
+    dest.copy_from_slice(report);
+    let address = (dest.as_ptr() as usize as u64).to_le_bytes();
+    let length = u32::try_from(dest.len()).ok()?.to_le_bytes();
+    let (pointer, rest) = header.split_first_chunk_mut::<8>()?;
+    *pointer = address;
+    let (size, rest) = rest.split_first_chunk_mut::<4>()?;
+    *size = length;
+    *rest.first_mut()? = id;
+    Some(send(&storage.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,65 +387,4 @@ mod tests {
             (14, 15, 16)
         );
     }
-}
-
-/// Writable report passed with a HID feature request.
-#[derive(Debug)]
-pub struct XferPacketMut<'a> {
-    /// HID report identifier.
-    pub report_id: u8,
-    /// Output storage owned by the request.
-    pub report_buffer: &'a mut [u8],
-}
-
-/// Read-only report passed with a HID feature request.
-#[derive(Clone, Copy, Debug)]
-pub struct XferPacket<'a> {
-    /// HID report identifier.
-    pub report_id: u8,
-    /// Input report bytes owned by the request.
-    pub report_buffer: &'a [u8],
-}
-
-/// Size of a `HID_XFER_PACKET` in both supported 64-bit ABIs. wdf-support checks it against the
-/// KMDF bindings' `size_of::<HID_XFER_PACKET>()`.
-pub const HID_XFER_PACKET_LEN: usize = 16;
-
-#[cfg(not(target_pointer_width = "64"))]
-compile_error!("HID_XFER_PACKET is laid out for 64-bit targets (x64, ARM64) only");
-
-/// Checks the length of the transfer header before accessing request data.
-///
-/// # Errors
-/// Returns `STATUS_BUFFER_TOO_SMALL` if the header is truncated.
-pub const fn check_xfer_length(length: usize) -> Result<(), NtStatus> {
-    if length < HID_XFER_PACKET_LEN {
-        Err(STATUS_BUFFER_TOO_SMALL)
-    } else {
-        Ok(())
-    }
-}
-
-/// Borrows an aligned transfer packet for a synchronous minidriver request.
-/// The embedded pointer addresses the report immediately following the header.
-/// Returns None if the requested buffer cannot hold the header and payload.
-pub(crate) fn with_xfer_packet<const N: usize, R, F: FnOnce(&[u8; N]) -> R>(
-    id: u8,
-    report: &[u8],
-    send: F,
-) -> Option<R> {
-    #[repr(align(8))]
-    struct Storage<const N: usize>([u8; N]);
-    let mut storage = Storage([0; N]);
-    let (header, payload) = storage.0.split_first_chunk_mut::<HID_XFER_PACKET_LEN>()?;
-    let dest = payload.get_mut(..report.len())?;
-    dest.copy_from_slice(report);
-    let address = (dest.as_ptr() as usize as u64).to_le_bytes();
-    let length = u32::try_from(dest.len()).ok()?.to_le_bytes();
-    let (pointer, rest) = header.split_first_chunk_mut::<8>()?;
-    *pointer = address;
-    let (size, rest) = rest.split_first_chunk_mut::<4>()?;
-    *size = length;
-    *rest.first_mut()? = id;
-    Some(send(&storage.0))
 }

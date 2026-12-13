@@ -10,11 +10,13 @@
 use std::collections::BTreeMap;
 
 use amtptp_core::hid::descriptor::{FINGER_SEPARATOR_LEN, TOUCHPAD_TLC_HEADER_LEN};
+use amtptp_core::hid::feature::GetFeaturePacket;
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
 use amtptp_usb_bt::ptp::descriptor::{FINGER_COLLECTION_U32_ID_LEN, FINGER_HEAD_U32_ID_LEN};
 use amtptp_usb_bt::usb::config::{UsbModel, config_index_for_pid};
+use amtptp_usb_bt::usb::feature::get_feature;
 use amtptp_usb_bt::usb::hid::{self, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
@@ -25,6 +27,24 @@ use super::model::Usb;
 #[path = "../../../amtptp-core/tests/support/fixture.rs"]
 mod format;
 pub use format::{Tally, hex, to_hex};
+
+/// `usb::feature::get_feature` on the non-NULL report buffer `buf`, declared as `buf.len()` bytes: the
+/// reply is written to its start, never past the declared length.
+pub fn get_feature_into(output_buffer_length: usize, report_id: u8, buf: &mut [u8]) -> Completion {
+    let packet = GetFeaturePacket {
+        report_id,
+        report_buffer_len: u32::try_from(buf.len()).expect("report buffer"),
+        report_buffer_present: true,
+    };
+    get_feature(
+        output_buffer_length,
+        || Some(packet),
+        |report| {
+            buf[..report.len()].copy_from_slice(report);
+            true
+        },
+    )
+}
 
 #[path = "../../../amtptp-core/tests/support/legacy_descriptor.rs"]
 mod legacy_descriptor;

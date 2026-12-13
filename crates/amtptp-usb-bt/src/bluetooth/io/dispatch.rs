@@ -1,9 +1,9 @@
 //! `FilterEvtIoIntDeviceControl` (Queue.c:56-117) and the synchronous IOCTL handlers (Hid.c).
 
-use amtptp_core::hid::feature::{decode_set_feature, get_feature_report};
-use amtptp_core::hid::hidport::{
-    HID_DEVICE_ATTRIBUTES_LEN, XferPacket, XferPacketMut, check_xfer_length,
+use amtptp_core::hid::feature::{
+    GetFeaturePacket, SetFeaturePacket, decode_set_feature_packet, get_feature as feature_reply,
 };
+use amtptp_core::hid::hidport::{HID_DEVICE_ATTRIBUTES_LEN, check_xfer_length};
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
@@ -47,12 +47,18 @@ pub trait UpperRequests: UpperReads {
         minimum_length: usize,
     ) -> Result<&mut [u8], NtStatus>;
 
-    /// The `HID_XFER_PACKET` behind `Irp->UserBuffer` of a `GET_FEATURE`: its report ID and the
-    /// `reportBufferLen` bytes at `reportBuffer`. `None` for a NULL `UserBuffer`.
-    fn get_feature_packet(&mut self, request: Self::Upper) -> Option<XferPacketMut<'_>>;
+    /// The `HID_XFER_PACKET` behind `Irp->UserBuffer` of a `GET_FEATURE`: its report ID,
+    /// `reportBufferLen` and whether `reportBuffer` is NULL. `None` for a NULL `UserBuffer`.
+    fn get_feature_packet(&mut self, request: Self::Upper) -> Option<GetFeaturePacket>;
 
-    /// The same for a `SET_FEATURE`.
-    fn set_feature_packet(&mut self, request: Self::Upper) -> Option<XferPacket<'_>>;
+    /// Writes `report` to the start of the `reportBuffer` of a `GET_FEATURE` whose packet
+    /// [`Self::get_feature_packet`] returned. Returns whether it wrote it: not for a NULL
+    /// `reportBuffer` or one shorter than `report`.
+    fn write_feature_report(&mut self, request: Self::Upper, report: &[u8]) -> bool;
+
+    /// The same packet for a `SET_FEATURE`, with the first `min(reportBufferLen, 2)` bytes of
+    /// `reportBuffer` copied out (none for a NULL `reportBuffer`).
+    fn set_feature_packet(&mut self, request: Self::Upper) -> Option<SetFeaturePacket>;
 
     /// The `Type3InputBuffer` of an `IOCTL_HID_GET_STRING` (`WdfRequestGetParameters`): the
     /// string ID and the language ID ([`StringRequest`]).
@@ -178,16 +184,19 @@ fn get_feature<Io: UpperRequests>(
     if let Err(status) = check_xfer_length(output_buffer_length) {
         return status;
     }
-    match io.get_feature_packet(request) {
-        Some(packet) => match get_feature_report(packet.report_id, packet.report_buffer) {
-            Ok(written) => {
-                io.set_information(request, written);
-                STATUS_SUCCESS
-            }
-            Err(status) => status,
-        },
-        None => STATUS_INVALID_DEVICE_REQUEST,
+    let Some(packet) = io.get_feature_packet(request) else {
+        return STATUS_INVALID_DEVICE_REQUEST;
+    };
+    let reply = feature_reply(packet);
+    if !nt_success(reply.status) {
+        return reply.status;
     }
+    // Not reachable: the rule replies only for a report buffer that is there and holds the report.
+    if !io.write_feature_report(request, reply.write) {
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+    io.set_information(request, reply.write.len());
+    STATUS_SUCCESS
 }
 
 /// `PtpFilterSetHidFeatures` (Hid.c:264-345). `Information` is never set (HF-B21). A change that
@@ -202,7 +211,7 @@ fn set_feature<Io: UpperRequests>(
         return status;
     }
     let decoded = match io.set_feature_packet(request) {
-        Some(packet) => decode_set_feature(packet.report_id, packet.report_buffer),
+        Some(packet) => decode_set_feature_packet(&packet),
         None => return STATUS_INVALID_DEVICE_REQUEST,
     };
     match decoded {

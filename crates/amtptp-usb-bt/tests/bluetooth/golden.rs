@@ -4,7 +4,7 @@
 
 use amtptp_core::domain::{ContactTracker, FeatureChange, Reporting};
 use amtptp_core::hid::feature::decode_set_feature;
-use amtptp_core::hid::feature::{HQA_REPORT, get_feature_report};
+use amtptp_core::hid::feature::{GetFeaturePacket, GetFeatureReply, HQA_REPORT, get_feature};
 use amtptp_core::hid::hidport::check_xfer_length;
 use amtptp_core::hid::status::{
     STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
@@ -229,27 +229,26 @@ fn d3_length_classification() {
 #[test]
 fn d5_feature_requests() {
     assert_eq!(check_xfer_length(8), Err(STATUS_BUFFER_TOO_SMALL));
-    let mut b = [0_u8; 3];
-    assert_eq!(get_feature_report(0x07, &mut b), Ok(3));
-    assert_eq!(b, [0x07, 0x05, 0x00]);
-    let mut b = [0xAA_u8; 2];
+    let get = |report_id, report_buffer_len| {
+        get_feature(GetFeaturePacket {
+            report_id,
+            report_buffer_len,
+            report_buffer_present: true,
+        })
+    };
+    let failed = |status| GetFeatureReply { status, write: &[] };
     assert_eq!(
-        get_feature_report(0x07, &mut b),
-        Err(STATUS_INVALID_BUFFER_SIZE)
+        get(0x07, 3),
+        GetFeatureReply {
+            status: STATUS_SUCCESS,
+            write: &[0x07, 0x05, 0x00],
+        }
     );
-    assert_eq!(b, [0xAA; 2]);
-    let mut b = [0xAA_u8; 257];
-    assert_eq!(get_feature_report(0x08, &mut b), Ok(257));
-    assert_eq!(b, HQA_REPORT);
-    assert_eq!(
-        get_feature_report(0x08, &mut [0_u8; 256]),
-        Err(STATUS_INVALID_BUFFER_SIZE)
-    );
+    assert_eq!(get(0x07, 2), failed(STATUS_INVALID_BUFFER_SIZE));
+    assert_eq!(get(0x08, 257).write, HQA_REPORT);
+    assert_eq!(get(0x08, 256), failed(STATUS_INVALID_BUFFER_SIZE));
     for id in [0x04, 0x06, 0x09] {
-        assert_eq!(
-            get_feature_report(id, &mut [0_u8; 8]),
-            Err(STATUS_NOT_SUPPORTED)
-        );
+        assert_eq!(get(id, 8), failed(STATUS_NOT_SUPPORTED));
     }
     let state = DeviceState::new();
     for (bytes, on) in [([0x04_u8, 0x03], true), ([0x04, 0x00], false)] {

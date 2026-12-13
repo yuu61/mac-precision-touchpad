@@ -11,13 +11,13 @@ use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::spi::descriptors::{
     DEVICE_ATTRIBUTES_INFORMATION, device_attributes, hid_descriptor_for, report_descriptor_for,
 };
-use amtptp_core::spi::feature::{SET_FEATURE_READ_LEN, check_xfer_packet, get_feature};
+use amtptp_core::spi::feature::get_feature;
 use amtptp_core::spi::io::set_feature;
 use tracelogging as tlg;
-use wdf_support::hid as wdf_hid;
+use wdf_support::hid::{self as wdf_hid, XferPacket};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
 use wdf_support::request::Request;
-use wdk_sys::{HID_XFER_PACKET, NTSTATUS, ULONG_PTR};
+use wdk_sys::{NTSTATUS, ULONG_PTR};
 
 use crate::device::DeviceContext;
 use crate::io::Io;
@@ -146,24 +146,14 @@ pub(crate) fn get_strings(context: &DeviceContext, request: Request) {
 
 /// Reads the request's `HID_XFER_PACKET` after the C checks (Hid.c:604-618, 749-763): the IOCTL buffer
 /// length (`OutputBufferLength` for GET, `InputBufferLength` for SET) must be at least 16, then
-/// `Irp->UserBuffer` must not be NULL.
+/// `Irp->UserBuffer` must not be NULL ([`XferPacket::read`]).
 ///
 /// hidclass puts the address of a kernel `HID_XFER_PACKET` in `Irp->UserBuffer` (HID minidriver
 /// contract); that address is trusted exactly as the C driver trusts it.
-fn read_xfer_packet(request: &Request, get: bool) -> Result<HID_XFER_PACKET, NTSTATUS> {
-    let parameters = request.parameters();
-    // SAFETY: an internal device-control request, so `DeviceIoControl` is the
-    // active member of the parameters union (plain integer reads).
-    let ioctl_buffer_length = unsafe {
-        if get {
-            parameters.Parameters.DeviceIoControl.OutputBufferLength
-        } else {
-            parameters.Parameters.DeviceIoControl.InputBufferLength
-        }
-    };
-    check_xfer_packet(ioctl_buffer_length, true)?;
-    // SAFETY: the dispatcher owns this HIDCLASS request and the packet length has been validated.
-    unsafe { wdf_hid::read_xfer_packet(request.as_raw()) }.ok_or(STATUS_INVALID_DEVICE_REQUEST)
+fn read_xfer_packet(request: &Request) -> Result<XferPacket<'_>, NTSTATUS> {
+    // SAFETY: the dispatcher owns this HIDCLASS feature request and completes it after the packet's
+    // last use (the packet borrows `request`).
+    unsafe { XferPacket::read(request.as_raw()) }
 }
 
 /// `AmtPtpReportFeatures` (Hid.c:581-725), `IOCTL_HID_GET_FEATURE`.
@@ -173,28 +163,19 @@ fn read_xfer_packet(request: &Request, get: bool) -> Result<HID_XFER_PACKET, NTS
 /// Any other report ID: `STATUS_NOT_SUPPORTED`. Information is the bytes written (3 or 257) on
 /// success and stays 0 otherwise (SPI-B4: C never set it).
 pub(crate) fn report_features(request: &Request) -> NTSTATUS {
-    let packet = match read_xfer_packet(request, true) {
+    let mut packet = match read_xfer_packet(request) {
         Ok(packet) => packet,
         Err(status) => return status,
     };
-    let reply = get_feature(
-        packet.reportId,
-        packet.reportBufferLen,
-        !packet.reportBuffer.is_null(),
-    );
-    // `get_feature` only returns bytes when `reportBufferLen` covers them and `reportBuffer` is non-NULL;
-    // checked again so that no write can exceed the caller's buffer.
-    let fits = (reply.write.len() as u64) <= u64::from(packet.reportBufferLen);
-    if !reply.write.is_empty() && fits && !packet.reportBuffer.is_null() {
-        // SAFETY: `reportBuffer` is the caller's report buffer of
-        // `reportBufferLen` bytes (HID contract), and `reply.write` is no
-        // longer than that; a 'static source cannot overlap it. No reference
-        // to the caller's memory is created; bytes past `reply.write` stay
-        // untouched, as in C.
-        unsafe {
-            copy_nonoverlapping(reply.write.as_ptr(), packet.reportBuffer, reply.write.len());
-        };
-        request.set_information(reply.write.len() as ULONG_PTR);
+    let mut reply = get_feature(packet.get_packet());
+    if NT_SUCCESS(reply.status) {
+        if packet.write_report(reply.write) {
+            request.set_information(reply.write.len() as ULONG_PTR);
+        } else {
+            // Not reachable: the rule replies only for a report buffer that is there and holds the
+            // report.
+            reply.status = STATUS_INVALID_DEVICE_REQUEST;
+        }
     }
     if !NT_SUCCESS(reply.status) {
         tlg::write_event!(
@@ -202,8 +183,8 @@ pub(crate) fn report_features(request: &Request) -> NTSTATUS {
             "GetFeatureFailed",
             level(Warning),
             keyword(keyword::DRIVER),
-            u8("ReportId", &packet.reportId),
-            u32("ReportBufferLen", &packet.reportBufferLen),
+            u8("ReportId", &packet.report_id()),
+            u32("ReportBufferLen", &packet.report_buffer_len()),
             win_ntstatus("Status", &reply.status)
         );
     }
@@ -216,48 +197,22 @@ pub(crate) fn report_features(request: &Request) -> NTSTATUS {
 /// honours the selective-reporting switches of report 6 (byte 1: Surface bit 0, Button bit 1). Any other
 /// report ID: `STATUS_NOT_SUPPORTED`. `reportBufferLen` is not validated (SPI-B4). C read byte 2 of the
 /// 2-byte report 6 (out of bounds) and never used the flags; the port reads only the first
-/// `min(reportBufferLen, 2)` bytes. Information stays 0.
+/// `min(reportBufferLen, 2)` bytes ([`XferPacket::set_packet`]). Information stays 0.
 pub(crate) fn set_features(context: &DeviceContext, request: &Request) -> NTSTATUS {
-    let packet = match read_xfer_packet(request, false) {
-        Ok(packet) => packet,
+    let packet = match read_xfer_packet(request) {
+        Ok(packet) => packet.set_packet(),
         Err(status) => return status,
-    };
-    let mut report = [0_u8; SET_FEATURE_READ_LEN];
-    let readable = usize::try_from(packet.reportBufferLen)
-        .unwrap_or(usize::MAX)
-        .min(SET_FEATURE_READ_LEN);
-    let report_bytes = if packet.reportBuffer.is_null() {
-        None
-    } else {
-        // SAFETY: `reportBuffer` is the caller's report buffer of
-        // `reportBufferLen` bytes (HID contract) and `readable` is at most that
-        // (and at most the local array's length); copied out, no reference into
-        // the caller's memory.
-        unsafe {
-            copy_nonoverlapping(
-                packet.reportBuffer.cast_const(),
-                report.as_mut_ptr(),
-                readable,
-            );
-        };
-        report.get(..readable)
     };
     // SAFETY: the context of the live device this request is for; IRQL <= DISPATCH_LEVEL.
     let mut io = unsafe { Io::new(context) };
-    let status = set_feature(
-        &mut io,
-        &context.runtime,
-        packet.reportId,
-        packet.reportBufferLen,
-        report_bytes,
-    );
+    let status = set_feature(&mut io, &context.runtime, &packet);
     tlg::write_event!(
         PROVIDER,
         "SetFeature",
         level(Verbose),
         keyword(keyword::DRIVER),
-        u8("ReportId", &packet.reportId),
-        u32("ReportBufferLen", &packet.reportBufferLen),
+        u8("ReportId", &packet.report_id),
+        u32("ReportBufferLen", &packet.report_buffer_len),
         win_ntstatus("Status", &status)
     );
     status

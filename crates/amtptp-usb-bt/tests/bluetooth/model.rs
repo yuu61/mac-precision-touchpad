@@ -8,7 +8,7 @@ pub mod framework;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
+use amtptp_core::hid::feature::{GetFeaturePacket, SET_FEATURE_READ_LEN, SetFeaturePacket};
 use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL};
 use amtptp_core::io::pipeline::{CompletedRead, LockedIo as _};
 use amtptp_usb_bt::bluetooth::io::source::{Link, OpenOutcome, SourceIo, SourceLinks};
@@ -25,9 +25,27 @@ use super::common::{INFO_IN, to_hex};
 #[derive(Debug, Clone)]
 pub struct Feature {
     pub rid: u8,
-    /// Physical buffer (at least `rblen` bytes).
+    /// Physical buffer: the first `min(rblen, 2)` bytes for a SET, at least `rblen` bytes for a GET.
     pub buf: Vec<u8>,
     pub rblen: usize,
+    /// `reportBuffer` is NULL (`buf` is not there).
+    pub null_report_buffer: bool,
+}
+
+impl Feature {
+    /// A packet whose `reportBuffer` is `buf`, `rblen` bytes long.
+    pub fn new(rid: u8, buf: Vec<u8>, rblen: usize) -> Self {
+        Self {
+            rid,
+            buf,
+            rblen,
+            null_report_buffer: false,
+        }
+    }
+
+    fn report_buffer_len(&self) -> u32 {
+        u32::try_from(self.rblen).expect("reportBufferLen")
+    }
 }
 
 /// What the filter adds to the framework model.
@@ -247,20 +265,48 @@ impl UpperRequests for Bt {
             .output)
     }
 
-    fn get_feature_packet(&mut self, request: Upper) -> Option<XferPacketMut<'_>> {
+    fn get_feature_packet(&mut self, request: Upper) -> Option<GetFeaturePacket> {
         self.ext
             .features
-            .get_mut(&request)
-            .map(|feature| XferPacketMut {
+            .get(&request)
+            .map(|feature| GetFeaturePacket {
                 report_id: feature.rid,
-                report_buffer: &mut feature.buf[..feature.rblen],
+                report_buffer_len: feature.report_buffer_len(),
+                report_buffer_present: !feature.null_report_buffer,
             })
     }
 
-    fn set_feature_packet(&mut self, request: Upper) -> Option<XferPacket<'_>> {
-        self.ext.features.get(&request).map(|feature| XferPacket {
-            report_id: feature.rid,
-            report_buffer: &feature.buf[..feature.rblen],
+    fn write_feature_report(&mut self, request: Upper, report: &[u8]) -> bool {
+        let feature = self
+            .ext
+            .features
+            .get_mut(&request)
+            .expect("the packet of a GET_FEATURE");
+        if feature.null_report_buffer || report.len() > feature.rblen {
+            return false;
+        }
+        // A buffer shorter than the report it declares cannot take it either.
+        feature
+            .buf
+            .get_mut(..report.len())
+            .map(|dst| dst.copy_from_slice(report))
+            .is_some()
+    }
+
+    fn set_feature_packet(&mut self, request: Upper) -> Option<SetFeaturePacket> {
+        self.ext.features.get(&request).map(|feature| {
+            // The glue copies min(reportBufferLen, 2) bytes; the buffer holds them.
+            let take = feature.rblen.min(SET_FEATURE_READ_LEN);
+            let report = (!feature.null_report_buffer).then(|| {
+                let mut prefix = [0; SET_FEATURE_READ_LEN];
+                prefix[..take].copy_from_slice(&feature.buf[..take]);
+                prefix
+            });
+            SetFeaturePacket {
+                report_id: feature.rid,
+                report_buffer_len: feature.report_buffer_len(),
+                report,
+            }
         })
     }
 

@@ -32,16 +32,8 @@ fn replay_ioctl_routing() {
         // The output buffer is `outlen` bytes prefilled with 0xCC.
         let req = upper(&mut m, outlen, 0xCC);
         let feature = match code {
-            IOCTL_HID_GET_FEATURE => Some(Feature {
-                rid: 0x07,
-                buf: vec![0; 3],
-                rblen: 3,
-            }),
-            IOCTL_HID_SET_FEATURE => Some(Feature {
-                rid: 0x04,
-                buf: vec![0x04, 0x03],
-                rblen: 2,
-            }),
+            IOCTL_HID_GET_FEATURE => Some(Feature::new(0x07, vec![0; 3], 3)),
+            IOCTL_HID_SET_FEATURE => Some(Feature::new(0x04, vec![0x04, 0x03], 2)),
             _ => None,
         };
         if let Some(feature) = feature {

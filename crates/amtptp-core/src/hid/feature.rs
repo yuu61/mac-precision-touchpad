@@ -12,18 +12,25 @@
 //! - A buffer that is too short for the bytes the decoder reads gives `None`. What a driver does in that
 //!   case (the C code often reads past the end) is decided by its core crate.
 //!
-//! [`get_feature_report`] writes only the bytes of its report into the caller's buffer and leaves every
-//! other byte of the buffer untouched.
+//! [`get_feature`] and [`decode_set_feature_packet`] are the `GET_FEATURE` and `SET_FEATURE` rules of
+//! all three drivers. They read the request's `HID_XFER_PACKET` as plain values
+//! ([`GetFeaturePacket`], [`SetFeaturePacket`]): the glue copies the first bytes of the report buffer
+//! out and writes the reply's bytes in (`wdf_support::hid::XferPacket`), so no slice of the
+//! `reportBufferLen` bytes the caller declares is built, and a NULL `reportBuffer` gets one rule
+//! everywhere. A `GET_FEATURE` writes only the bytes of its report and leaves every other byte of
+//! the buffer untouched.
 
 use crate::domain::{FeatureChange, Reporting};
-use crate::hid::BufferTooSmall;
-use crate::hid::bytes::{concat, write_prefix};
+use crate::hid::bytes::concat;
 use crate::hid::common::{
     PTP_BUTTON_TYPE_CLICK_PAD, PTP_COLLECTION_MOUSE, PTP_COLLECTION_WINDOWS,
     PTP_MAX_CONTACT_POINTS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH, REPORTID_PTPHQA,
     REPORTID_REPORTMODE,
 };
-use crate::hid::status::{NtStatus, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
+use crate::hid::status::{
+    NtStatus, STATUS_INVALID_BUFFER_SIZE, STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
+    STATUS_SUCCESS,
+};
 
 // ---------------------------------------------------------------------------------------------------
 // 0x07 device capabilities
@@ -164,23 +171,137 @@ pub(crate) const fn feature_report(report_id: u8) -> Option<&'static [u8]> {
     }
 }
 
-/// `GET_FEATURE` for `report_id` into `report_buffer` (the `reportBufferLen` bytes at `reportBuffer`):
-/// the report of `feature_report` is written to the start of the buffer, every later byte is left
-/// untouched.
+/// The most bytes a `SET_FEATURE` decodes from the start of `reportBuffer`: the report ID and byte 1
+/// (the mode of 0x04, the switches of 0x06). The glue copies `min(reportBufferLen,
+/// SET_FEATURE_READ_LEN)` bytes into [`SetFeaturePacket::report`] and reads nothing else.
+pub const SET_FEATURE_READ_LEN: usize = SELECTIVE_REPORT_BITS_OFFSET + 1;
+const _: () = assert!(INPUT_MODE_OFFSET < SET_FEATURE_READ_LEN);
+
+/// What the `GET_FEATURE` rule reads of a request's `HID_XFER_PACKET`: the report ID, `reportBufferLen`
+/// and whether `reportBuffer` is NULL. The glue writes the reply ([`GetFeatureReply::write`]) to the
+/// start of `reportBuffer`; no slice of `reportBufferLen` bytes is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetFeaturePacket {
+    /// `reportId`.
+    pub report_id: u8,
+    /// `reportBufferLen`, as the caller declared it.
+    pub report_buffer_len: u32,
+    /// `reportBuffer` is not NULL.
+    pub report_buffer_present: bool,
+}
+
+/// What the `SET_FEATURE` rule reads of a request's `HID_XFER_PACKET`: the report ID,
+/// `reportBufferLen` and the first bytes of `reportBuffer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetFeaturePacket {
+    /// `reportId`.
+    pub report_id: u8,
+    /// `reportBufferLen`, as the caller declared it.
+    pub report_buffer_len: u32,
+    /// The first `min(reportBufferLen, SET_FEATURE_READ_LEN)` bytes of `reportBuffer`, later bytes 0;
+    /// `None` when `reportBuffer` is NULL.
+    pub report: Option<[u8; SET_FEATURE_READ_LEN]>,
+}
+
+impl SetFeaturePacket {
+    /// A packet whose `reportBuffer` holds `report`: `reportBufferLen` is its length.
+    #[must_use]
+    pub fn from_report(report_id: u8, report: &[u8]) -> Self {
+        let mut prefix = [0; SET_FEATURE_READ_LEN];
+        for (dst, src) in prefix.iter_mut().zip(report) {
+            *dst = *src;
+        }
+        Self {
+            report_id,
+            report_buffer_len: u32::try_from(report.len()).unwrap_or(u32::MAX),
+            report: Some(prefix),
+        }
+    }
+
+    /// The bytes a `SET_FEATURE` decodes: the first `min(reportBufferLen, SET_FEATURE_READ_LEN)` bytes
+    /// of the report, none when `reportBuffer` is NULL.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        let Some(report) = &self.report else {
+            return &[];
+        };
+        let len = usize::try_from(self.report_buffer_len)
+            .unwrap_or(usize::MAX)
+            .min(SET_FEATURE_READ_LEN);
+        report.get(..len).unwrap_or_default()
+    }
+}
+
+/// The rule for a NULL `reportBuffer` (KM-B16, SPI-X1 and the Bluetooth filter's), one for
+/// `GET_FEATURE` and `SET_FEATURE` on every transport: a request that writes or reads a byte of the
+/// report inside `reportBufferLen` fails with `STATUS_INVALID_DEVICE_REQUEST`, the status of a NULL
+/// `UserBuffer` (C wrote or read through NULL there). A request that touches no such byte is decided
+/// as if the report buffer were empty. No recorded C run has a NULL `reportBuffer`.
+const fn null_report_buffer(present: bool, touches_report: bool) -> Result<(), NtStatus> {
+    if !present && touches_report {
+        Err(STATUS_INVALID_DEVICE_REQUEST)
+    } else {
+        Ok(())
+    }
+}
+
+/// What a `GET_FEATURE` does to the caller's report buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetFeatureReply {
+    /// The completion status.
+    pub status: NtStatus,
+    /// The bytes to write to the start of `reportBuffer`, and the `Information` of the completion;
+    /// empty when nothing is written. Every other byte of the caller's buffer stays untouched.
+    pub write: &'static [u8],
+}
+
+/// `GET_FEATURE` (the shared rule of the three drivers): the report of `feature_report` (device caps
+/// 0x07, `07 05 00`; certification 0x08, the report ID and the 256-byte blob), in this order:
 ///
-/// Returns the number of bytes written, the report's length (3 for 0x07, 257 for 0x08): the drivers
-/// complete a request that succeeds with that `Information`, as the HID minidriver contract asks.
-/// The C drivers left it 0 (KM-B13, SPI-B4, HF-B21; until 2026-12-13 the port did too).
+/// 1. another ID: `STATUS_NOT_SUPPORTED`;
+/// 2. `reportBufferLen` shorter than the report: `STATUS_INVALID_BUFFER_SIZE`;
+/// 3. a NULL `reportBuffer`: `STATUS_INVALID_DEVICE_REQUEST` (`null_report_buffer`);
+/// 4. success: the report is written, and the request completes with `Information` = its length (3
+///    or 257), as the HID minidriver contract asks. The C drivers left it 0 (KM-B13, SPI-B4, HF-B21).
+#[must_use]
+pub fn get_feature(packet: GetFeaturePacket) -> GetFeatureReply {
+    let failed = |status| GetFeatureReply { status, write: &[] };
+    let Some(report) = feature_report(packet.report_id) else {
+        return failed(STATUS_NOT_SUPPORTED);
+    };
+    // `reportBufferLen < ReportSize` with ULONG vs size_t: compare in u64 (lossless widening).
+    if u64::from(packet.report_buffer_len) < report.len() as u64 {
+        return failed(STATUS_INVALID_BUFFER_SIZE);
+    }
+    if let Err(status) = null_report_buffer(packet.report_buffer_present, true) {
+        return failed(status);
+    }
+    GetFeatureReply {
+        status: STATUS_SUCCESS,
+        write: report,
+    }
+}
+
+/// `SET_FEATURE` (the shared rule of the three drivers): the change of [`decode_set_feature`] for the
+/// packet's report, in this order:
+///
+/// 1. another ID than 0x04 and 0x06: `STATUS_NOT_SUPPORTED`;
+/// 2. a NULL `reportBuffer` with byte 1 inside `reportBufferLen`: `STATUS_INVALID_DEVICE_REQUEST`
+///    (`null_report_buffer`);
+/// 3. [`decode_set_feature`] of the first `min(reportBufferLen, 2)` bytes: a report 0x04 without byte
+///    1 fails with `STATUS_INVALID_BUFFER_SIZE`, a report 0x06 without it changes nothing.
+///
+/// `reportBufferLen` is not otherwise checked, as in C.
 ///
 /// # Errors
-/// `STATUS_INVALID_BUFFER_SIZE` (nothing written) when the buffer is shorter than the report, or
-/// `STATUS_NOT_SUPPORTED` for another ID.
-pub fn get_feature_report(report_id: u8, report_buffer: &mut [u8]) -> Result<usize, NtStatus> {
-    let report = feature_report(report_id).ok_or(STATUS_NOT_SUPPORTED)?;
-    match write_prefix(report_buffer, report) {
-        Ok(()) => Ok(report.len()),
-        Err(BufferTooSmall) => Err(STATUS_INVALID_BUFFER_SIZE),
+/// The statuses above.
+pub fn decode_set_feature_packet(packet: &SetFeaturePacket) -> Result<FeatureChange, NtStatus> {
+    if packet.report_id != REPORTID_REPORTMODE && packet.report_id != REPORTID_FUNCSWITCH {
+        return Err(STATUS_NOT_SUPPORTED);
     }
+    let reads_byte_1 = u64::from(packet.report_buffer_len) > INPUT_MODE_OFFSET as u64;
+    null_report_buffer(packet.report.is_some(), reads_byte_1)?;
+    decode_set_feature(packet.report_id, packet.bytes())
 }
 
 /// Decodes `SET_FEATURE` for `report_id` with `report` (the `reportBufferLen` bytes at `reportBuffer`).
@@ -265,33 +386,101 @@ mod tests {
         assert_eq!(switches_from_report(&[0x06]), None);
     }
 
+    fn get(report_id: u8, report_buffer_len: u32, report_buffer_present: bool) -> GetFeatureReply {
+        get_feature(GetFeaturePacket {
+            report_id,
+            report_buffer_len,
+            report_buffer_present,
+        })
+    }
+
+    fn failed(status: NtStatus) -> GetFeatureReply {
+        GetFeatureReply { status, write: &[] }
+    }
+
     #[test]
-    fn get_feature_writes_the_report_prefix() {
-        let mut b = [0xAA_u8; 4];
-        assert_eq!(get_feature_report(7, &mut b), Ok(3));
-        assert_eq!(b, [7, 5, 0, 0xAA]);
-        let mut b = [0xAA_u8; 2];
-        assert_eq!(
-            get_feature_report(7, &mut b),
-            Err(STATUS_INVALID_BUFFER_SIZE)
-        );
-        assert_eq!(b, [0xAA; 2]);
-        let mut b = [0xAA_u8; HQA_REPORT_LEN + 1];
-        assert_eq!(get_feature_report(8, &mut b), Ok(HQA_REPORT_LEN));
-        assert_eq!(b[..HQA_REPORT_LEN], HQA_REPORT);
-        assert_eq!(b[HQA_REPORT_LEN], 0xAA);
-        let mut b = [0xAA_u8; HQA_REPORT_LEN - 1];
-        assert_eq!(
-            get_feature_report(8, &mut b),
-            Err(STATUS_INVALID_BUFFER_SIZE)
-        );
+    fn get_feature_replies_with_the_whole_report() {
+        let caps = GetFeatureReply {
+            status: STATUS_SUCCESS,
+            write: &DEVICE_CAPS_REPORT,
+        };
+        assert_eq!(get(7, 3, true), caps);
+        assert_eq!(get(7, 4, true), caps);
+        assert_eq!(get(7, 2, true), failed(STATUS_INVALID_BUFFER_SIZE));
+        assert_eq!(get(8, 257, true).write, HQA_REPORT);
+        assert_eq!(get(8, 256, true), failed(STATUS_INVALID_BUFFER_SIZE));
         for id in [4_u8, 6, 9] {
-            assert_eq!(
-                get_feature_report(id, &mut [0; 8]),
-                Err(STATUS_NOT_SUPPORTED)
-            );
+            assert_eq!(get(id, 8, true), failed(STATUS_NOT_SUPPORTED));
             assert_eq!(feature_report(id), None);
         }
+    }
+
+    #[test]
+    fn a_null_report_buffer_fails_only_where_a_byte_is_touched() {
+        // GET: the ID, then the length, then NULL.
+        assert_eq!(get(7, 3, false), failed(STATUS_INVALID_DEVICE_REQUEST));
+        assert_eq!(get(8, 257, false), failed(STATUS_INVALID_DEVICE_REQUEST));
+        assert_eq!(get(7, 2, false), failed(STATUS_INVALID_BUFFER_SIZE));
+        assert_eq!(get(9, 8, false), failed(STATUS_NOT_SUPPORTED));
+        // SET: the ID, then NULL when byte 1 is inside the report, then the decode.
+        let null = |report_id, report_buffer_len| SetFeaturePacket {
+            report_id,
+            report_buffer_len,
+            report: None,
+        };
+        for id in [4_u8, 6] {
+            assert_eq!(
+                decode_set_feature_packet(&null(id, 2)),
+                Err(STATUS_INVALID_DEVICE_REQUEST)
+            );
+        }
+        assert_eq!(
+            decode_set_feature_packet(&null(4, 1)),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
+        assert_eq!(
+            decode_set_feature_packet(&null(6, 1)),
+            Ok(FeatureChange::None)
+        );
+        assert_eq!(
+            decode_set_feature_packet(&null(9, 2)),
+            Err(STATUS_NOT_SUPPORTED)
+        );
+    }
+
+    #[test]
+    fn a_set_decodes_the_bytes_inside_the_report() {
+        let ptp = Ok(FeatureChange::InputMode { ptp_input_on: true });
+        assert_eq!(
+            decode_set_feature_packet(&SetFeaturePacket::from_report(4, &[4, 3])),
+            ptp
+        );
+        assert_eq!(
+            decode_set_feature_packet(&SetFeaturePacket::from_report(4, &[4, 3, 9, 9])),
+            ptp
+        );
+        // Byte 1 past `reportBufferLen` is not read, though the copy holds it.
+        let short = SetFeaturePacket {
+            report_id: 4,
+            report_buffer_len: 1,
+            report: Some([4, 3]),
+        };
+        assert_eq!(short.bytes(), [4]);
+        assert_eq!(
+            decode_set_feature_packet(&short),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
+        let switches = SetFeaturePacket::from_report(6, &[6, 1]);
+        assert_eq!(switches.bytes(), [6, 1]);
+        assert_eq!(
+            decode_set_feature_packet(&switches),
+            Ok(FeatureChange::SelectiveReporting(Reporting {
+                surface: true,
+                button: false
+            }))
+        );
+        let packet = SetFeaturePacket::from_report(6, &[6, 2, 7]);
+        assert_eq!((packet.report_buffer_len, packet.report), (3, Some([6, 2])));
     }
 
     #[test]

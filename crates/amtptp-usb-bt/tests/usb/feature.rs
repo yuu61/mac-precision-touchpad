@@ -10,9 +10,7 @@ use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_RE
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT, HQA_REPORT, HQA_REPORT_LEN, switches_from_byte,
 };
-use amtptp_core::hid::hidport::{
-    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
-};
+use amtptp_core::hid::feature::{GetFeaturePacket, SET_FEATURE_READ_LEN, SetFeaturePacket};
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
 use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
@@ -72,35 +70,51 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
     if let Some(m) = mode_override {
         buf[1] = m;
     }
-    // The glue builds the slice from (reportBuffer, reportBufferLen); never longer than the allocation.
-    let len = rblen.min(actual);
     let null_user_buffer = r.req("userbuffer") == "null";
     let mut irp_read = false;
 
     let code = num(r.req("ioctl")) as u32;
     let completion = match (r.req("kind"), route_internal_ioctl(code)) {
         ("get_feature", InternalIoctl::GetFeature) => {
-            assert!(rblen <= actual, "{id}: GET never needs a clamped slice");
             let outlen = num(r.req("outlen")) as usize;
-            get_feature(outlen, || {
-                irp_read = true;
-                (!null_user_buffer).then(|| GetFeaturePacket {
-                    report_id,
-                    report_buffer: &mut buf[..len],
-                })
-            })
+            let packet = GetFeaturePacket {
+                report_id,
+                report_buffer_len: u32::try_from(rblen).expect("rblen"),
+                report_buffer_present: true,
+            };
+            get_feature(
+                outlen,
+                || {
+                    irp_read = true;
+                    (!null_user_buffer).then_some(packet)
+                },
+                // The glue writes the reply to the start of reportBuffer, inside reportBufferLen; the
+                // allocation holds it.
+                |report| {
+                    assert!(report.len() <= rblen, "{id}: written past reportBufferLen");
+                    buf[..report.len()].copy_from_slice(report);
+                    true
+                },
+            )
         }
         ("set_feature", InternalIoctl::SetFeature) => {
             let inlen = num(r.req("inlen")) as usize;
-            let report = buf[..len].to_vec();
+            // The glue copies min(reportBufferLen, 2) bytes of reportBuffer; the allocation holds
+            // them (set-mode-rblen-64-*: 8 bytes for a declared 64).
+            let take = rblen.min(SET_FEATURE_READ_LEN);
+            assert!(take <= actual, "{id}: read past the allocation");
+            let mut prefix = [0; SET_FEATURE_READ_LEN];
+            prefix[..take].copy_from_slice(&buf[..take]);
+            let packet = SetFeaturePacket {
+                report_id,
+                report_buffer_len: u32::try_from(rblen).expect("rblen"),
+                report: Some(prefix),
+            };
             set_feature(
                 inlen,
                 || {
                     irp_read = true;
-                    (!null_user_buffer).then_some(SetFeaturePacket {
-                        report_id,
-                        report_buffer: &report,
-                    })
+                    (!null_user_buffer).then_some(packet)
                 },
                 &state,
                 &mut hw,
@@ -306,4 +320,33 @@ fn record_line(r: &Record) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// KM-B16: a SET whose `reportBuffer` is NULL follows the rule all three drivers share. The ID is
+/// checked first, then the NULL buffer fails where byte 1 is inside `reportBufferLen`; a shorter
+/// length is decided as with a buffer. Nothing is sent and no gate changes. No C record has one.
+#[test]
+fn a_null_set_report_buffer_follows_the_shared_rule() {
+    use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
+
+    for (report_id, report_buffer_len, expected) in [
+        (REPORTID_REPORTMODE, 2, STATUS_INVALID_DEVICE_REQUEST),
+        (REPORTID_FUNCSWITCH, 2, STATUS_INVALID_DEVICE_REQUEST),
+        (REPORTID_REPORTMODE, 1, STATUS_INVALID_BUFFER_SIZE),
+        (REPORTID_FUNCSWITCH, 1, STATUS_SUCCESS),
+        (0x09, 2, STATUS_NOT_SUPPORTED),
+    ] {
+        let (state, mut hw) = super::mode::started();
+        let (mode, gates) = (state.mode(), state.reporting());
+        let packet = SetFeaturePacket {
+            report_id,
+            report_buffer_len,
+            report: None,
+        };
+        let completion = set_feature(16, || Some(packet), &state, &mut hw, &mut Usb::default());
+        let case = format!("0x{report_id:02x} reportBufferLen {report_buffer_len}");
+        assert_eq!(completion, Completion::status(expected), "{case}");
+        assert_eq!(hw.take_logs().1, "-", "{case}: no transfer");
+        assert_eq!((state.mode(), state.reporting()), (mode, gates), "{case}");
+    }
 }

@@ -7,9 +7,7 @@ use amtptp_core::hid::ioctl::IOCTL_HID_GET_STRING;
 use super::fake::FakeHw;
 use super::model::framework::Upper;
 use super::model::{Usb, UsbFramework, completion, with_parked_reads};
-use amtptp_core::hid::hidport::{
-    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
-};
+use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket};
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::Completion;
 use amtptp_core::io::pipeline::park_upper_read;
@@ -84,13 +82,21 @@ fn replay_route(r: &Record) -> &'static str {
             let mut buf = [0_u8; 8];
             let mut irp_read = false;
             let completion = if route == InternalIoctl::GetFeature {
-                get_feature(outlen, || {
-                    irp_read = true;
-                    Some(GetFeaturePacket {
-                        report_id,
-                        report_buffer: &mut buf,
-                    })
-                })
+                get_feature(
+                    outlen,
+                    || {
+                        irp_read = true;
+                        Some(GetFeaturePacket {
+                            report_id,
+                            report_buffer_len: 8,
+                            report_buffer_present: true,
+                        })
+                    },
+                    |report| {
+                        buf[..report.len()].copy_from_slice(report);
+                        true
+                    },
+                )
             } else {
                 let state = DeviceState::new();
                 let mut hw = FakeHw::new(0x027a);
@@ -98,10 +104,7 @@ fn replay_route(r: &Record) -> &'static str {
                     inlen,
                     || {
                         irp_read = true;
-                        Some(SetFeaturePacket {
-                            report_id,
-                            report_buffer: &buf,
-                        })
+                        Some(SetFeaturePacket::from_report(report_id, &buf))
                     },
                     &state,
                     &mut hw,

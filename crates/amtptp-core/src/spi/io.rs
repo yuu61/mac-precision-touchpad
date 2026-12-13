@@ -163,11 +163,9 @@ pub(crate) fn note_read_failure<Io: SpiIo>(io: &mut Io, action: ReplenishAction)
 pub fn set_feature<Io: SpiIo>(
     io: &mut Io,
     runtime: &DeviceRuntime,
-    report_id: u8,
-    report_buffer_len: u32,
-    report: Option<&[u8]>,
+    packet: &feature::SetFeaturePacket,
 ) -> NtStatus {
-    let status = feature::set_feature(runtime.reporting(), report_id, report_buffer_len, report);
+    let status = feature::set_feature(runtime.reporting(), packet);
     if !runtime.reporting().effective().surface {
         io.with_pipeline(|_, pipeline| pipeline.delivery.contacts.reset());
     }

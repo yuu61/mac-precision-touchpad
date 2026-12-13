@@ -3,7 +3,8 @@
 //! GET: [`check_xfer_packet`] then [`get_feature`]; the reply's bytes are written to the start of the
 //! report buffer as allocated (`rbuf`) and diffed against it (`chg`). SET: the flags `pio/prb/prt` are
 //! first brought to `*_in` with SET requests, then the request runs through [`set_feature`]
-//! with the first `min(blen, 2)` bytes of `rbuf`. No record has a `wdf` failure: every status here comes
+//! with a packet holding the first `min(blen, 2)` bytes of `rbuf`, the bytes the glue copies
+//! (`wdf_support::hid::XferPacket`). No record has a `wdf` failure: every status here comes
 //! from driver code.
 //!
 //! SET 0x06 is fixed (P3, SPI-B2/B3): the switches come from byte 1 (C read byte 2), bit 0 is the Surface
@@ -13,11 +14,10 @@
 use super::common;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA};
+use amtptp_core::hid::feature::{GetFeaturePacket, SET_FEATURE_READ_LEN, SetFeaturePacket};
 use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
 use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
-use amtptp_core::spi::feature::{
-    SET_FEATURE_READ_LEN, check_xfer_packet, get_feature, set_feature,
-};
+use amtptp_core::spi::feature::{check_xfer_packet, get_feature, set_feature};
 use amtptp_core::spi::runtime::DeviceRuntime;
 use common::{Record, Tally, chg, load};
 
@@ -34,9 +34,15 @@ fn preset(rt: &DeviceRuntime, r: &Record) {
     let prt = r.get("prt_in") == "1";
     let mode = if pio { 3_u8 } else { 0 };
     let s = rt.reporting();
-    assert_eq!(set_feature(s, 4, 2, Some(&[4, mode])), STATUS_SUCCESS);
+    assert_eq!(
+        set_feature(s, &SetFeaturePacket::from_report(4, &[4, mode])),
+        STATUS_SUCCESS
+    );
     let bits = u8::from(prt) | (u8::from(prb) << 1);
-    assert_eq!(set_feature(s, 6, 2, Some(&[6, bits])), STATUS_SUCCESS);
+    assert_eq!(
+        set_feature(s, &SetFeaturePacket::from_report(6, &[6, bits])),
+        STATUS_SUCCESS
+    );
     assert_eq!(flags(rt), (pio, prb, prt));
 }
 
@@ -81,7 +87,11 @@ fn feature_reports() {
                 let status = if let Err(s) = check_xfer_packet(outlen, user_buffer) {
                     s
                 } else {
-                    let reply = get_feature(report_id, blen, rb_present);
+                    let reply = get_feature(GetFeaturePacket {
+                        report_id,
+                        report_buffer_len: blen,
+                        report_buffer_present: rb_present,
+                    });
                     // The glue copies `write` to the start of reportBuffer; never more. It is also
                     // the Information: the whole report on success (SPI-B4: C left it 0), nothing
                     // otherwise.
@@ -109,10 +119,20 @@ fn feature_reports() {
                 let status = if let Err(s) = check_xfer_packet(inlen, user_buffer) {
                     s
                 } else {
-                    // The glue passes min(reportBufferLen, 2) bytes (None for a NULL buffer).
-                    let take = (blen as usize).min(SET_FEATURE_READ_LEN).min(rbuf.len());
-                    let report = rb_present.then(|| &rbuf[..take]);
-                    set_feature(rt.reporting(), report_id, blen, report)
+                    // The glue copies min(reportBufferLen, 2) bytes (None for a NULL buffer), which
+                    // the allocation always holds.
+                    let take = (blen as usize).min(SET_FEATURE_READ_LEN);
+                    let report = rb_present.then(|| {
+                        let mut prefix = [0; SET_FEATURE_READ_LEN];
+                        prefix[..take].copy_from_slice(&rbuf[..take]);
+                        prefix
+                    });
+                    let packet = SetFeaturePacket {
+                        report_id,
+                        report_buffer_len: blen,
+                        report,
+                    };
+                    set_feature(rt.reporting(), &packet)
                 };
                 if report_id == REPORTID_FUNCSWITCH && check_xfer_packet(inlen, user_buffer).is_ok()
                 {

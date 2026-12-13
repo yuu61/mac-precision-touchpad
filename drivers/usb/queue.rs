@@ -13,11 +13,9 @@ use core::ptr;
 use core::slice;
 
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
+use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket};
 use amtptp_core::hid::feature::{INPUT_MODE_OFFSET, switches_from_report};
 use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
-use amtptp_core::hid::hidport::{
-    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
-};
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, NtStatus};
 use amtptp_core::io::pipeline::park_upper_read;
@@ -27,7 +25,7 @@ use amtptp_usb_bt::usb::lifecycle::IoStopAction;
 use amtptp_usb_bt::usb::output::OutputMemory;
 use tracelogging as tlg;
 use wdf_support::handle::WdfHandle;
-use wdf_support::hid as wdf_hid;
+use wdf_support::hid::{self as wdf_hid, XferPacket};
 use wdf_support::init::{io_queue_config_init, object_attributes_init};
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_NOT_SUPPORTED};
 use wdf_support::request::Request;
@@ -266,54 +264,54 @@ fn usb_string(request: &mut Request, context: &DeviceContext) -> Completion {
     hid::get_string_to(as_output(&mut retrieve_output_memory(request)), &reply)
 }
 
-/// `GET_FEATURE` packet: the caller's report buffer as `&mut [u8]`; a NULL `reportBuffer` becomes an empty
-/// slice (spec B16, P2: the C would write through NULL).
+/// `GET_FEATURE` packet ([`XferPacket::get_packet`]), traced. `None` for a NULL `UserBuffer`.
 ///
 /// # Safety
-/// As [`wdf_hid::read_xfer_packet`]; `reportBuffer` points at `reportBufferLen` writable bytes (hidclass's buffer).
-unsafe fn get_feature_packet(request: &mut Request) -> Option<GetFeaturePacket<'_>> {
-    // SAFETY: forwarded caller contract.
-    let packet = unsafe { wdf_hid::read_xfer_packet(request.as_raw()) }?;
-    let (length, report_id) = (packet.reportBufferLen as usize, packet.reportId);
-    // SAFETY: hidclass's report buffer of `length` bytes (caller contract), used only until the
-    // request completes (the result exclusively borrows `request`).
-    let report_buffer = unsafe { wdf_hid::report_buffer_mut(&packet) };
+/// As [`XferPacket::read`] for `request`, a `GET_FEATURE` from hidclass.
+unsafe fn get_feature_packet(request: WDFREQUEST) -> Option<GetFeaturePacket> {
+    // SAFETY: forwarded caller contract; the packet is used here only.
+    let packet = unsafe { XferPacket::read(request) }.ok()?.get_packet();
+    let length = packet.report_buffer_len as usize;
     tlg::write_event!(
         PROVIDER,
         "GetFeature",
         level(Verbose),
         keyword(KW_QUEUE),
-        u8_hex("ReportId", &report_id),
+        u8_hex("ReportId", &packet.report_id),
         usize("ReportBufferLen", &length)
     );
-    Some(GetFeaturePacket {
-        report_id,
-        report_buffer,
-    })
+    Some(packet)
 }
 
-/// `SET_FEATURE` packet: the report as `&[u8]` (NULL `reportBuffer` → empty, spec B16).
+/// Writes the reply of a `GET_FEATURE` to its report buffer ([`XferPacket::write_report`]).
 ///
 /// # Safety
-/// As [`wdf_hid::read_xfer_packet`]; `reportBuffer` points at `reportBufferLen` readable bytes.
-unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> {
-    // SAFETY: forwarded caller contract.
-    let packet = unsafe { wdf_hid::read_xfer_packet(request.as_raw()) }?;
-    let (length, report_id) = (packet.reportBufferLen as usize, packet.reportId);
-    // SAFETY: hidclass's report buffer of `length` bytes (caller contract), used only until the
-    // request completes (the result borrows `request`).
-    let report_buffer = unsafe { wdf_hid::report_buffer(&packet) };
+/// As [`XferPacket::read`] for `request`, a `GET_FEATURE` from hidclass.
+unsafe fn write_feature_report(request: WDFREQUEST, report: &[u8]) -> bool {
+    // SAFETY: forwarded caller contract; the packet is used here only.
+    unsafe { XferPacket::read(request) }.is_ok_and(|mut packet| packet.write_report(report))
+}
+
+/// `SET_FEATURE` packet ([`XferPacket::set_packet`]: the report's first bytes), traced. `None` for a
+/// NULL `UserBuffer`.
+///
+/// # Safety
+/// As [`XferPacket::read`] for `request`, a `SET_FEATURE` from hidclass.
+unsafe fn set_feature_packet(request: WDFREQUEST) -> Option<SetFeaturePacket> {
+    // SAFETY: forwarded caller contract; the packet is used here only.
+    let packet = unsafe { XferPacket::read(request) }.ok()?.set_packet();
+    let length = packet.report_buffer_len as usize;
     tlg::write_event!(
         PROVIDER,
         "SetFeature",
         level(Informational),
         keyword(KW_QUEUE),
-        u8_hex("ReportId", &report_id),
+        u8_hex("ReportId", &packet.report_id),
         usize("ReportBufferLen", &length)
     );
-    if report_id == REPORTID_REPORTMODE {
+    if packet.report_id == REPORTID_REPORTMODE {
         // The raw byte, 0 when the report is too short (the core then fails the request).
-        let mode = report_buffer.get(INPUT_MODE_OFFSET).copied().unwrap_or(0);
+        let mode = packet.bytes().get(INPUT_MODE_OFFSET).copied().unwrap_or(0);
         tlg::write_event!(
             PROVIDER,
             "SetInputMode",
@@ -322,8 +320,8 @@ unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> 
             u8("InputMode", &mode)
         );
     }
-    if report_id == REPORTID_FUNCSWITCH
-        && let Some(switches) = switches_from_report(report_buffer)
+    if packet.report_id == REPORTID_FUNCSWITCH
+        && let Some(switches) = switches_from_report(packet.bytes())
     {
         // The core applies these switches to the input gates.
         tlg::write_event!(
@@ -335,10 +333,7 @@ unsafe fn set_feature_packet(request: &Request) -> Option<SetFeaturePacket<'_>> 
             bool8("SurfaceReport", &switches.surface)
         );
     }
-    Some(SetFeaturePacket {
-        report_id,
-        report_buffer,
-    })
+    Some(packet)
 }
 
 /// `AmtPtpDeviceUsbKmEvtIoDeviceControl` (Queue.c:105-182), registered as the default queue's
@@ -402,10 +397,13 @@ unsafe extern "C" fn evt_io_internal_device_control(
             let parameters = request.parameters();
             // SAFETY: an internal device-control request, so `DeviceIoControl` is the active member.
             let output_length = unsafe { parameters.Parameters.DeviceIoControl.OutputBufferLength };
+            let raw = request.as_raw();
             let completion = feature::get_feature(
                 output_length,
-                // SAFETY: GET_FEATURE from hidclass; the core calls it only after the 16-byte check.
-                || unsafe { get_feature_packet(&mut request) },
+                // SAFETY: GET_FEATURE from hidclass, pending until `complete` below.
+                || unsafe { get_feature_packet(raw) },
+                // SAFETY: as above.
+                |report| unsafe { write_feature_report(raw, report) },
             );
             trace_failure("GetFeature", &completion);
             complete(request, completion);
@@ -477,8 +475,8 @@ unsafe extern "C" fn evt_io_passive_device_control(
             let mut reader = unsafe { ReaderCalls::new(context) };
             let completion = feature::set_feature(
                 input_length,
-                // SAFETY: SET_FEATURE from hidclass; the core calls it only after the 16-byte check.
-                || unsafe { set_feature_packet(&request) },
+                // SAFETY: SET_FEATURE from hidclass, pending until `complete` below.
+                || unsafe { set_feature_packet(request.as_raw()) },
                 &context.state,
                 &mut io,
                 &mut reader,

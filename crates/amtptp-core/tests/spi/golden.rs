@@ -8,6 +8,7 @@ use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::descriptor::SPI_CONTACT_ID_LOGICAL_MAX;
 use amtptp_core::hid::feature::HQA_REPORT;
+use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket};
 use amtptp_core::hid::status::*;
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, lookup_trackpad};
 use amtptp_core::spi::feature::{check_xfer_packet, get_feature, set_feature};
@@ -122,7 +123,10 @@ fn selective_reporting_shapes_the_input_report() {
         rt.restart_clock(10_000_000);
         let mut tracker = ContactTracker::new();
         assert_eq!(
-            set_feature(rt.reporting(), 6, 2, Some(&[6, bits])),
+            set_feature(
+                rt.reporting(),
+                &SetFeaturePacket::from_report(6, &[6, bits])
+            ),
             STATUS_SUCCESS
         );
         let r = rt
@@ -292,7 +296,7 @@ fn input_mode_feature_gates_spi_reporting() {
 
     // Mode 0 (mouse collection) gates both surface and button reporting.
     assert_eq!(
-        set_feature(rt.reporting(), 4, 2, Some(&[4, 0])),
+        set_feature(rt.reporting(), &SetFeaturePacket::from_report(4, &[4, 0])),
         STATUS_SUCCESS
     );
     contacts.reset();
@@ -385,12 +389,22 @@ fn feature_checks_spec_4_6() {
         Err(STATUS_INVALID_DEVICE_REQUEST)
     );
     assert_eq!(check_xfer_packet(16, true), Ok(()));
-    assert_eq!(get_feature(9, 4, true).status, STATUS_NOT_SUPPORTED);
-    assert_eq!(get_feature(8, 256, true).status, STATUS_INVALID_BUFFER_SIZE);
-    assert_eq!(get_feature(8, 257, true).write, HQA_REPORT);
+    let get = |report_id, report_buffer_len| {
+        get_feature(GetFeaturePacket {
+            report_id,
+            report_buffer_len,
+            report_buffer_present: true,
+        })
+    };
+    assert_eq!(get(9, 4).status, STATUS_NOT_SUPPORTED);
+    assert_eq!(get(8, 256).status, STATUS_INVALID_BUFFER_SIZE);
+    assert_eq!(get(8, 257).write, HQA_REPORT);
     let rt = DeviceRuntime::new();
     assert_eq!(
-        set_feature(rt.reporting(), 9, 4, Some(&[9, 1, 2])),
+        set_feature(
+            rt.reporting(),
+            &SetFeaturePacket::from_report(9, &[9, 1, 2, 0])
+        ),
         STATUS_NOT_SUPPORTED
     );
 }

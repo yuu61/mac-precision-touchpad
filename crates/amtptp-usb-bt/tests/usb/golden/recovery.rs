@@ -6,7 +6,7 @@ use crate::fake::FakeHw;
 use crate::model::Usb;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
-use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
+use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::Completion;
 use amtptp_usb_bt::usb::config::config_for_pid;
 use amtptp_usb_bt::usb::feature::set_feature;
@@ -82,10 +82,7 @@ fn legacy_recovery_obeys_input_mode_and_power() {
     assert_eq!(
         set_feature(
             16,
-            || Some(SetFeaturePacket {
-                report_id: 4,
-                report_buffer: &[4, 0]
-            }),
+            || Some(SetFeaturePacket::from_report(4, &[4, 0])),
             &state,
             &mut hw,
             &mut Usb::default()

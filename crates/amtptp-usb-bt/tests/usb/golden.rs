@@ -12,12 +12,10 @@ use super::fake::FakeHw;
 use super::model::Usb;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
-use amtptp_core::hid::hidport::{
-    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
-};
+use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE};
 use amtptp_usb_bt::usb::config::{FALLBACK_CONFIG, config_for_pid};
-use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
+use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::hid::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_T2_13,
     get_device_attributes, get_report_descriptor, get_report_descriptor_for,
@@ -28,7 +26,7 @@ use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 use amtptp_usb_bt::usb::wellspring::{
     ControlTransfer as _, set_wellspring_mode, wellspring_read_setup, wellspring_write_setup,
 };
-use common::{hex, to_legacy_c_u32};
+use common::{get_feature_into, hex, to_legacy_c_u32};
 
 /// Appendix A (legacy C, 493 bytes).
 const APPENDIX_A: &str = "\
@@ -230,31 +228,16 @@ fn wellspring_wire_bytes_6_3() {
 #[test]
 fn feature_reports_5_5_and_5_6() {
     let mut caps = [0xaa_u8; 3];
-    let c = get_feature(16, || {
-        Some(GetFeaturePacket {
-            report_id: 0x07,
-            report_buffer: &mut caps,
-        })
-    });
+    let c = get_feature_into(16, 0x07, &mut caps);
     assert_eq!(c, Completion::success(3));
     assert_eq!(caps, [0x07, 0x05, 0x00]);
 
     let mut hqa = [0xaa_u8; 257];
-    let c = get_feature(16, || {
-        Some(GetFeaturePacket {
-            report_id: 0x08,
-            report_buffer: &mut hqa,
-        })
-    });
+    let c = get_feature_into(16, 0x08, &mut hqa);
     assert_eq!(c, Completion::success(257));
     assert_eq!(hqa, HQA_REPORT);
     let mut short = [0_u8; 256];
-    let c = get_feature(16, || {
-        Some(GetFeaturePacket {
-            report_id: 0x08,
-            report_buffer: &mut short,
-        })
-    });
+    let c = get_feature_into(16, 0x08, &mut short);
     assert_eq!(c, Completion::status(STATUS_INVALID_BUFFER_SIZE));
 
     // SET 0x04: short report -> INVALID_BUFFER_SIZE; mode 0 while on -> switches Wellspring mode off;
@@ -269,10 +252,7 @@ fn feature_reports_5_5_and_5_6() {
     assert_eq!(
         set_feature(
             16,
-            || Some(SetFeaturePacket {
-                report_id: 0x04,
-                report_buffer: &[0x04]
-            }),
+            || Some(SetFeaturePacket::from_report(0x04, &[0x04])),
             &state,
             &mut hw,
             &mut Usb::default(),
@@ -285,10 +265,7 @@ fn feature_reports_5_5_and_5_6() {
     assert_eq!(
         set_feature(
             16,
-            || Some(SetFeaturePacket {
-                report_id: 0x04,
-                report_buffer: &mode0
-            }),
+            || Some(SetFeaturePacket::from_report(0x04, &mode0)),
             &state,
             &mut hw,
             &mut Usb::default(),
@@ -305,10 +282,7 @@ fn feature_reports_5_5_and_5_6() {
     assert_eq!(
         set_feature(
             16,
-            || Some(SetFeaturePacket {
-                report_id: 0x04,
-                report_buffer: &mode3
-            }),
+            || Some(SetFeaturePacket::from_report(0x04, &mode3)),
             &state,
             &mut hw,
             &mut Usb::default(),
@@ -325,12 +299,7 @@ fn feature_reports_5_5_and_5_6() {
         let report = [0x04, mode];
         let c = set_feature(
             16,
-            || {
-                Some(SetFeaturePacket {
-                    report_id: 0x04,
-                    report_buffer: &report,
-                })
-            },
+            || Some(SetFeaturePacket::from_report(0x04, &report)),
             &state,
             &mut hw,
             &mut Usb::default(),
@@ -343,12 +312,7 @@ fn feature_reports_5_5_and_5_6() {
         let report = [0x06, bits];
         let c = set_feature(
             16,
-            || {
-                Some(SetFeaturePacket {
-                    report_id: 0x06,
-                    report_buffer: &report,
-                })
-            },
+            || Some(SetFeaturePacket::from_report(0x06, &report)),
             &state,
             &mut hw,
             &mut Usb::default(),
@@ -365,12 +329,7 @@ fn feature_reports_5_5_and_5_6() {
     }
     let c = set_feature(
         16,
-        || {
-            Some(SetFeaturePacket {
-                report_id: 0x06,
-                report_buffer: &[0x06],
-            })
-        },
+        || Some(SetFeaturePacket::from_report(0x06, &[0x06])),
         &state,
         &mut hw,
         &mut Usb::default(),

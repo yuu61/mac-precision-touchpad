@@ -4,7 +4,7 @@
 
 use super::fake::FakeHw;
 use super::model::{Usb, UsbFramework, with_parked_reads};
-use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
+use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::{Completion, STATUS_SUCCESS};
 use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::lifecycle;
@@ -44,12 +44,7 @@ pub(super) fn set_input_mode(state: &DeviceState, hw: &mut FakeHw, mode: u8) -> 
     let report = [4, mode];
     set_feature(
         16,
-        || {
-            Some(SetFeaturePacket {
-                report_id: 4,
-                report_buffer: &report,
-            })
-        },
+        || Some(SetFeaturePacket::from_report(4, &report)),
         state,
         hw,
         &mut Usb::default(),

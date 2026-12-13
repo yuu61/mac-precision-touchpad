@@ -6,7 +6,7 @@ use super::two_finger_packet;
 use crate::fake::FakeHw;
 use crate::model::{Usb, UsbFramework};
 use amtptp_core::domain::Reporting;
-use amtptp_core::hid::hidport::XferPacket as SetFeaturePacket;
+use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::Completion;
 use amtptp_core::io::pipeline::park_upper_read;
 use amtptp_usb_bt::usb::feature::set_feature;
@@ -71,12 +71,7 @@ fn selective_reporting_shapes_the_input_report() {
         let switches = [0x06, bits];
         let c = set_feature(
             16,
-            || {
-                Some(SetFeaturePacket {
-                    report_id: 0x06,
-                    report_buffer: &switches,
-                })
-            },
+            || Some(SetFeaturePacket::from_report(0x06, &switches)),
             &state,
             &mut hw,
             &mut io,
@@ -110,12 +105,7 @@ fn d0_entry_switches_the_mode_after_selective_reporting_off() {
         let switches = [0x06, bits];
         set_feature(
             16,
-            || {
-                Some(SetFeaturePacket {
-                    report_id: 0x06,
-                    report_buffer: &switches,
-                })
-            },
+            || Some(SetFeaturePacket::from_report(0x06, &switches)),
             &state,
             hw,
             &mut Usb::default(),
@@ -236,10 +226,7 @@ fn multi_finger_tracking_liftoff_and_mode0_gate() {
     assert_eq!(
         set_feature(
             16,
-            || Some(SetFeaturePacket {
-                report_id: 0x04,
-                report_buffer: &mode0
-            }),
+            || Some(SetFeaturePacket::from_report(0x04, &mode0)),
             &state,
             &mut hw,
             &mut io,
