@@ -1,0 +1,91 @@
+name: CodeQL
+
+# Advanced setup: default setup offers only the default and security-extended suites, and this
+# workflow runs security-and-quality. Results go to the repository's code scanning alerts.
+
+on:
+  pull_request:
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/.cargo/config.toml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/**'
+      - '.github/scripts/rust-ci.ps1'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/.cargo/config.toml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/**'
+      - '.github/scripts/rust-ci.ps1'
+  schedule:
+    # Weekly, so that queries added in new CodeQL releases also run on an unchanged main.
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer run of a pull request cancels the older one. Every other run gets a group of its own:
+  # GitHub keeps one pending run per group, so a shared group would drop queued analyses of main.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            runner: ubuntu-latest
+            timeout: 10
+          # Windows with the WDK: the extractor runs the build scripts, and the driver crates'
+          # wdk-sys bindings are generated from the WDK headers. Without them the WDF calls in the
+          # drivers have no types.
+          - language: rust
+            runner: windows-2025
+            timeout: 45
+    env:
+      # The kit and libclang of rust-ci.yml's driver jobs. Keep the versions in step with it.
+      KIT_PACKAGE_VERSION: '10.0.28000.2526'
+      Version_Number: '10.0.28000.0'
+      LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
+      # The extractor's Cargo runs build scripts in a scratch target directory by default.
+      # wdk-build finds the driver workspace by walking up from OUT_DIR to the first Cargo.lock,
+      # so the target directory has to be inside drivers/. It is created after the extractor
+      # has listed the source files, so its generated code is not analysed as source.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ github.workspace }}\drivers\target\codeql
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # No Rust setup: the extractor runs the build scripts with its own toolchain, which rustup
+      # installs, not with rust-toolchain.toml's.
+      - name: Set up the Windows SDK and WDK (x64)
+        if: matrix.language == 'rust'
+        shell: pwsh
+        run: ./.github/scripts/rust-ci.ps1 -Arch x64
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-and-quality
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
