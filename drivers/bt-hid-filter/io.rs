@@ -282,7 +282,9 @@ impl FilterIo for Filter<'_> {
 
     /// The mode switch (Device.c:371-418, reworked for the data source): the class
     /// `IOCTL_HID_SET_FEATURE` with the report as input, sent synchronously, bounded by
-    /// `SYNC_IO_TIMEOUT` (HF-B27).
+    /// `SYNC_IO_TIMEOUT` (HF-B27). A shorter timeout would not end it sooner: the stack below
+    /// ignores the cancel and fails a switch the trackpad leaves unanswered 5.0 s after it was sent
+    /// (with a 1 s timeout on hardware, 2026-12-13).
     fn send_mode_switch(&mut self, target: WDFIOTARGET, report: ModeSwitch) -> NtStatus {
         let mut input = memory_descriptor_init_buffer(
             report.payload.as_ptr().cast_mut().cast(),

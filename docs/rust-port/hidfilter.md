@@ -61,7 +61,7 @@ The port reads the trackpad as an ordinary HID client instead:
 | HF-B9 | FIXED (P2) | Retrieve-output or copy failure: the upper request is **completed** with that failure status, and the device is not failed. C called `WdfDeviceSetFailed(AttemptRestart)` and leaked the request. The contacts the host last saw are kept, so the next read still gets the liftoff. |
 | HF-B10 | FIXED (P2, glue) | The completion routine (`wdf_support::pipeline`) reads `RequestMemory` from the request context before it calls the crate's `lower_read_completed`, which then deletes the request, then the memory. |
 | HF-B11 | CHANGED (data source) | C: a restart before the detour returned `STATUS_INVALID_STATE_TRANSITION`, but still stamped `LastReportTime` and set `DeviceConfigured` (preserved until the detour was removed). Now a restart before the source opened returns SUCCESS and does nothing; `open_source` configures the device. |
-| HF-B12 | PRESERVED (P3) for Init/Restart, FIXED (P3) for the timer | A failed mode switch in Init or Restart returns SUCCESS and arms the 2 s timer. The timer no longer issues a lower read after a failed switch; it retries while the device is in D0. |
+| HF-B12 | PRESERVED (P3) for Init/Restart, FIXED (P3) for the timer | A failed mode switch in Init or Restart returns SUCCESS and arms the 2 s timer (300 ms from a timeout on, HF-B27). The timer no longer issues a lower read after a failed switch; it retries while the device is in D0. |
 | HF-B13 | FIXED (P3) | The mode switch returns `WdfRequestGetStatus` after every synchronous send, so a lower failure behind a TRUE send is a failure. Seen on hardware (Bluetooth): the synchronous send returned TRUE for switches that completed with `STATUS_CANCELLED`, `STATUS_DEVICE_BUSY` and `STATUS_DEVICE_NOT_CONNECTED`. |
 | HF-B14 | FIXED (P3) | D0Exit leaves D0 and advances an epoch (`PowerState`, HF-X1), so a later timer or work item does nothing and a running mode switch cannot mark the device configured. It also stops the recovery timer (`Wait = FALSE`) and cancels the lower reads in flight: every lower read is registered in a `amtptp_core::io::read_tracker::ReadTracker` (behind a `WDFSPINLOCK` in the glue) before it is sent, D0Exit suspends the tracker (new epoch) and cancels what it hands out, and a read of an earlier epoch is dropped when it completes (`ReadCompletion::Stale`) instead of serving an upper read parked after the resume. A registration after D0Exit is refused. |
 | HF-B15 | FIXED (P2 leak, glue) | The lookaside list is parented to the device (`wdf_support::device::create_lookaside` with the device); C parents it to the driver. |
@@ -76,7 +76,7 @@ The port reads the trackpad as an ordinary HID client instead:
 | HF-B24 | PRESERVED (P3) for successful reads | A successful zero-length completion still enqueues the work item, which re-reads at once. Failed reads are limited separately (HF-B7), so the loop needs a lower driver that keeps completing reads successfully with no data. |
 | HF-B25 | FIXED (P2) | Without an open source `issue_lower_read` sends nothing, and GET_STRING completes with `STATUS_INVALID_DEVICE_STATE` until the source's strings are known. C used a NULL handle before the detour. |
 | HF-B26 | REMOVED (data source) | C patched HIDCLASS's `MajorFunction[0x0F]` globally and never reverted it (the port kept it until 2026-11-27). The detour is gone: no undocumented structure is read and no driver object is written. |
-| HF-B27 | FIXED (P3) | The synchronous mode switch is sent with a timeout (`wdf_support::init::SYNC_IO_TIMEOUT`, 5 s), and so are the string queries when the source opens. A timed-out mode switch fails like any other and the 2 s recovery timer retries it; on a timeout the framework cancels the request and waits for it to complete, so the stack transfer buffer stays valid. (The attribute query it also bounded is gone.) |
+| HF-B27 | FIXED (P3) | The synchronous mode switch is sent with a timeout (`wdf_support::init::SYNC_IO_TIMEOUT`, 5 s), and so are the string queries when the source opens. On a timeout the framework cancels the request and waits for it to complete, so the stack transfer buffer stays valid. (The attribute query it also bounded is gone.) A shorter timeout does not end a switch sooner: the stack below ignores the cancel, and with a 1 s timeout a switch the trackpad left unanswered still failed 5.0 s after it was sent (hardware, 2026-12-13). From a timed-out configuring switch on, the recovery timer retries after 300 ms instead of 2 s, for the timeout and the failures that follow it, 16 in all (`config::TIMED_OUT_RETRY_DUE_TIME`, `TIMED_OUT_RETRY_LIMIT`); the run ends with a configuration or a new epoch. A failure with no timeout before it (a refusal, `STATUS_DEVICE_BUSY`, a failed send) still waits 2 s. See "Sleep and resume on hardware". |
 | HF-B28 | REMOVED (PR #16) | C registered the device interface `{FF969022-3111-4441-8F88-875440172C2E}` with no handler. Nothing opened it, and the port registers none. |
 | HF-B29 | FIXED (P3) | `Information` is the packet length as is. A value above the 1024-byte buffer is `LowerReadClass::Oversize` and arms the 3 s timer like a malformed packet. C took the low 32 bits sign-extended, so some such values were small valid lengths and others huge ones. |
 | HF-B30 | FIXED (P3) | C's PrepareHardware zeroed VID, PID and version, which only SelfManagedIoInit set, so after a PnP stop the mode switch failed with `STATUS_NOT_SUPPORTED` forever and the descriptor queries failed too. The port's identity is a constant (PR #28), so the restart sends the mode switch again. Successful configurations issue the lower reads parked upper reads are missing. |
@@ -269,6 +269,27 @@ on the same day. After a resume with a finger moving, the timer's switch succeed
 at once; with the flush (`SourceQueueFlushed`, success, 0 ms), only the frames sent after the switch
 reached the reads. After the power switch, four markers arrived during the first switch both times;
 the build without the change sent a second switch, this one did not.
+
+On 2026-12-12 and 12-13 BTHPORT showed where the 7 s after a reconnect go (HF-B27). After a resume
+the restart's switch waits in the class driver until the link is up (1.2 to 1.9 s after `D0Entry` in
+the five traced resumes) and goes out the moment the control channel is configured, before the
+interrupt channel opens. The trackpad leaves it unanswered: its answer came 5.03 to 5.18 s after the
+switch went out, after the stack below had failed the request at 5.0 s. A switch sent in between was
+refused (`STATUS_DEVICE_NOT_READY`) in 16 to 64 ms, and the first one after the late answer
+succeeded. The same happened when the collection arrived with the link up: the switch went out 16 ms
+before the interrupt channel opened. Every switch that went out after the interrupt channel opened
+was answered within 0.5 s. The trackpad sends multitouch frames meanwhile, from about 0.1 s after
+the first switch went out: the reads wait only for the answer.
+
+With the 300 ms retry, three resumes on 2026-12-13 ended in success 0.05 to 0.28 s after the late
+answer, 6.7 to 7.0 s after `D0Entry`, after four or five refusals; the 2 s timer would have
+succeeded 7.05 s after `D0Entry`, 0 to 0.4 s later in these three. It is later when the late answer
+just misses the timer's switch. On 2026-12-12, with the 2 s timer, a resume whose first switch went
+out 1.93 s after `D0Entry` had the timer's switch refused 7.08 s after `D0Entry`, 22 ms before the
+late answer, and was configured 9.18 s after `D0Entry`; with the 300 ms retry that timing should end
+at about 7.4 s (not measured). A collection that arrived with the link up was configured 5.15 s
+after it opened, against 7.05 s with the 2 s timer (measured with a 100 ms retry). The rest of the 7
+s is the trackpad's silence, which no retry shortens.
 
 ### Not verified (no device test on this machine)
 

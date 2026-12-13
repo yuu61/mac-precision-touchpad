@@ -36,6 +36,9 @@ pub const STATUS_UNKNOWN_REVISION: NtStatus = status(0xC000_0058);
 pub const STATUS_DEVICE_DATA_ERROR: NtStatus = status(0xC000_009C);
 /// `STATUS_DEVICE_NOT_CONNECTED` (0xC000009D).
 pub const STATUS_DEVICE_NOT_CONNECTED: NtStatus = status(0xC000_009D);
+/// `STATUS_IO_TIMEOUT` (0xC00000B5): the timeout of a synchronous send expired, and the framework
+/// cancelled the request.
+pub const STATUS_IO_TIMEOUT: NtStatus = status(0xC000_00B5);
 /// `STATUS_NOT_SUPPORTED` (0xC00000BB).
 pub const STATUS_NOT_SUPPORTED: NtStatus = status(0xC000_00BB);
 /// `STATUS_CANCELLED` (0xC0000120).
@@ -120,6 +123,7 @@ mod tests {
         assert_eq!(STATUS_DATA_ERROR as u32, 0xC000_003E);
         assert_eq!(STATUS_UNKNOWN_REVISION as u32, 0xC000_0058);
         assert_eq!(STATUS_DEVICE_DATA_ERROR as u32, 0xC000_009C);
+        assert_eq!(STATUS_IO_TIMEOUT as u32, 0xC000_00B5);
         assert_eq!(STATUS_NOT_SUPPORTED as u32, 0xC000_00BB);
         assert_eq!(STATUS_CANCELLED as u32, 0xC000_0120);
         assert_eq!(STATUS_INVALID_DEVICE_STATE as u32, 0xC000_0184);

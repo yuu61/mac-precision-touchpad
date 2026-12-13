@@ -1,12 +1,16 @@
 //! PnP and power callbacks, the data source's opening and closing, the mode switch and the recovery
 //! timer (Device.c:104-443).
 
-use amtptp_core::hid::status::{NtStatus, STATUS_CANCELLED, STATUS_SUCCESS, nt_success};
+use amtptp_core::hid::status::{
+    NtStatus, STATUS_CANCELLED, STATUS_IO_TIMEOUT, STATUS_SUCCESS, nt_success,
+};
 use amtptp_core::io::pipeline;
 
 use super::source::{SourceIo, SourceLinks};
 use super::{FilterIo, issue_backlog_reads};
-use crate::bluetooth::config::CONFIGURE_RETRY_DUE_TIME;
+use crate::bluetooth::config::{
+    CONFIGURE_RETRY_DUE_TIME, TIMED_OUT_RETRY_DUE_TIME, TIMED_OUT_RETRY_LIMIT,
+};
 use crate::bluetooth::magic_trackpad::MODE_SWITCH;
 use crate::bluetooth::state::{DeviceState, SwitchCaller, SwitchStart, SwitchTicket};
 
@@ -95,8 +99,8 @@ pub fn self_managed_io_init<Io: FilterIo>(io: &mut Io, state: &DeviceState) -> N
 }
 
 /// `PtpFilterSelfManagedIoRestart` (Device.c:247-284), run on every return to D0 after the first:
-/// - source open: the mode switch ([`recovery_timer`]); on failure the 2 s timer is started and
-///   **SUCCESS** returned (HF-B12); on success the reporting clock restarts, the device is
+/// - source open: the mode switch ([`recovery_timer`]); on failure the timer is started (2 s, or
+///   300 ms from a timeout on) and **SUCCESS** returned (HF-B12); on success the reporting clock restarts, the device is
 ///   configured and every upper read parked while it was not gets its lower read
 ///   (`issue_backlog_reads`, not in C). If a mode switch that began before the last `D0Exit` is
 ///   still running, its sender has the recovery work item configure the device when it is done;
@@ -181,8 +185,9 @@ pub fn close_source<Io: FilterIo + SourceIo>(io: &mut Io, state: &DeviceState) -
     true
 }
 
-/// `PtpFilterRecoveryTimerCallback` (Device.c:424-443), started after a failed mode switch (2 s) or a
-/// failed lower-read create or send, or a malformed packet (3 s). `PASSIVE_LEVEL`.
+/// `PtpFilterRecoveryTimerCallback` (Device.c:424-443), started after a failed mode switch (2 s, or
+/// 300 ms from a timeout on: `retry_due_time`) or a failed lower-read create or send, or a malformed
+/// packet (3 s). `PASSIVE_LEVEL`.
 ///
 /// It only works on a device in D0 whose source is open (P3 fix: the C callback ran in D3 too, and
 /// issued a lower read even when its mode switch had failed, HF-B12):
@@ -213,7 +218,8 @@ pub(super) fn switch_mode<Io: FilterIo>(
 
 /// The mode switch of the caller that holds the claim, and what its result asks for: the reporting
 /// clock restarts after a configuring switch that succeeded, a failure the device is still waiting
-/// on starts the 2 s timer, and a request another caller left meanwhile queues the work item.
+/// on starts the timer ([`retry_due_time`]), and a request another caller left meanwhile queues the
+/// work item.
 ///
 /// A configuring switch that succeeded flushes the source's queue before the word says configured
 /// (not in C, which did not read the source). No lower read is pending while the device is not
@@ -237,7 +243,10 @@ fn send_claimed_switch<Io: FilterIo>(
     }
     let finished = state.power().finish_mode_switch(ticket, succeeded);
     if finished.retry {
-        io.start_recovery_timer(CONFIGURE_RETRY_DUE_TIME);
+        let run = state
+            .power()
+            .note_switch_failure(status == STATUS_IO_TIMEOUT);
+        io.start_recovery_timer(retry_due_time(run));
     }
     if finished.rerun {
         io.enqueue_recovery_work_item();
@@ -255,4 +264,22 @@ fn send_claimed_switch<Io: FilterIo>(
 pub fn configure_multitouch<Io: FilterIo>(io: &mut Io) -> NtStatus {
     let target = io.source_target();
     io.send_mode_switch(target, MODE_SWITCH)
+}
+
+/// Due time of the recovery timer after a configuring mode switch that failed while nothing
+/// changed, `run` being the length of the run of failures since one timed out, if one is running
+/// (not in C, which always waited 2 s).
+///
+/// From a timeout on, the first [`TIMED_OUT_RETRY_LIMIT`] failures get
+/// [`TIMED_OUT_RETRY_DUE_TIME`]. The trackpad left the switch unanswered, and refuses the ones that
+/// follow at once (`STATUS_DEVICE_NOT_READY`) until it answers it late; the first switch after
+/// that succeeds. A failure without a timeout before it, and the failures past the limit, get
+/// [`CONFIGURE_RETRY_DUE_TIME`]: the class driver had another request with the trackpad
+/// (`STATUS_DEVICE_BUSY`), the send failed, or the trackpad is switched off.
+#[must_use]
+pub(crate) const fn retry_due_time(run: Option<u32>) -> i64 {
+    match run {
+        Some(failures) if failures <= TIMED_OUT_RETRY_LIMIT => TIMED_OUT_RETRY_DUE_TIME,
+        Some(_) | None => CONFIGURE_RETRY_DUE_TIME,
+    }
 }
