@@ -2,18 +2,14 @@
 
 use amtptp_core::domain::FeatureChange;
 use amtptp_core::hid::feature::decode_set_feature;
-use amtptp_core::hid::hidport::{
-    HID_STRING_ID_IMANUFACTURER, HID_STRING_ID_IPRODUCT, HID_STRING_ID_ISERIALNUMBER,
-};
 use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
-use amtptp_core::hid::status::{
-    NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
-};
+use amtptp_core::hid::status::{NtStatus, STATUS_INVALID_DEVICE_REQUEST};
 use amtptp_usb_bt::bluetooth::io::UpperRequests;
+use amtptp_usb_bt::hid_string::HidStrings;
 use tracelogging as tlg;
 use wdf_support::hid as wdf_hid;
 use wdf_support::init::request_parameters_init;
-use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_PARAMETER};
+use wdf_support::ntstatus::NT_SUCCESS;
 use wdf_support::pipeline::RequestHandle;
 use wdk_sys::{ULONG_PTR, WDFMEMORY, call_unsafe_wdf_function_binding};
 
@@ -120,7 +116,7 @@ impl UpperRequests for Filter<'_> {
         })
     }
 
-    fn copy_string(&mut self, request: RequestHandle) -> Result<usize, NtStatus> {
+    fn string_request(&mut self, request: RequestHandle) -> usize {
         let mut params = request_parameters_init();
         // SAFETY: live owned request; initialized parameters structure.
         unsafe {
@@ -131,42 +127,13 @@ impl UpperRequests for Filter<'_> {
             );
         }
         // SAFETY: an internal device-control request: KMDF fills `DeviceIoControl`, whose
-        // Type3InputBuffer carries the string ID (low 16 bits) and language ID (high 16 bits).
-        let id_and_language =
-            unsafe { params.Parameters.DeviceIoControl.Type3InputBuffer } as usize;
-        let id = (id_and_language & 0xFFFF) as u16;
-        let mut units = [0_u16; crate::context::MAX_STRING_UNITS];
-        // SAFETY: the spin lock was created in AddDevice; the closure does not call back into WDF.
-        let found = unsafe {
-            self.ctx.strings.with(|strings| {
-                if !strings.known {
-                    return Err(STATUS_INVALID_DEVICE_STATE);
-                }
-                let text = match id {
-                    HID_STRING_ID_IMANUFACTURER => &strings.manufacturer,
-                    HID_STRING_ID_IPRODUCT => &strings.product,
-                    HID_STRING_ID_ISERIALNUMBER => &strings.serial_number,
-                    _ => return Err(STATUS_INVALID_PARAMETER),
-                };
-                let text = text.as_slice();
-                if let Some(dst) = units.get_mut(..text.len()) {
-                    dst.copy_from_slice(text);
-                }
-                Ok(text.len())
-            })
-        }?;
-        // The string and its NUL, little-endian UTF-16.
-        let bytes = (found + 1) * 2;
-        let output = self.retrieve_output_buffer(request, bytes)?;
-        let output = output.get_mut(..bytes).ok_or(STATUS_INVALID_PARAMETER)?;
-        let (pairs, _) = output.as_chunks_mut::<2>();
-        for (pair, unit) in pairs
-            .iter_mut()
-            .zip(units.iter().take(found).chain(core::iter::once(&0)))
-        {
-            *pair = unit.to_le_bytes();
-        }
-        Ok(bytes)
+        // Type3InputBuffer carries the string ID and the language ID.
+        unsafe { params.Parameters.DeviceIoControl.Type3InputBuffer }.addr()
+    }
+
+    fn with_source_strings<R>(&mut self, f: impl FnOnce(Option<&HidStrings>) -> R) -> R {
+        // SAFETY: the spin lock was created in AddDevice; `f` makes no framework call.
+        unsafe { self.ctx.strings.with(|strings| f(strings.as_ref())) }
     }
 }
 

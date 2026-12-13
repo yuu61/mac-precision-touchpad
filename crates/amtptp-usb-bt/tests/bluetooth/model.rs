@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
-use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_STATE};
+use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL};
 use amtptp_core::io::pipeline::{CompletedRead, LockedIo as _};
 use amtptp_usb_bt::bluetooth::io::source::{Link, OpenOutcome, SourceIo, SourceLinks};
 use amtptp_usb_bt::bluetooth::io::{
     DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed, open_source,
 };
 use amtptp_usb_bt::bluetooth::{DeviceState, LowerReadClass, ModeSwitch, REPORT_BUFFER_SIZE};
+use amtptp_usb_bt::hid_string::{HidStrings, MAX_STRING_UNITS, Utf16};
 use framework::{LowerState, Model, Read, Upper, st};
 
 use super::common::{INFO_IN, to_hex};
@@ -59,8 +60,10 @@ pub struct BtFramework {
     pub failed: usize,
     /// The feature packets of the upper requests that carry one (none: a NULL `UserBuffer`).
     pub features: BTreeMap<Upper, Feature>,
-    /// What `copy_string` answers (default: the source has not been opened).
-    pub string: Option<Result<usize, NtStatus>>,
+    /// The strings read from the data source (default: the source has not been opened).
+    pub strings: Option<HidStrings>,
+    /// The `Type3InputBuffer` of every `IOCTL_HID_GET_STRING`.
+    pub string_request: usize,
     /// `AddDevice`: the create call that fails, and its status.
     pub add_fault: Option<(&'static str, NtStatus)>,
     /// `AddDevice`: the device has no WDM device object.
@@ -261,9 +264,16 @@ impl UpperRequests for Bt {
         })
     }
 
-    fn copy_string(&mut self, request: Upper) -> Result<usize, NtStatus> {
-        self.call(format!("CopyString(u{request})"));
-        self.ext.string.unwrap_or(Err(STATUS_INVALID_DEVICE_STATE))
+    fn string_request(&mut self, request: Upper) -> usize {
+        self.call(format!("WdfRequestGetParameters(u{request})"));
+        self.ext.string_request
+    }
+
+    fn with_source_strings<R>(&mut self, f: impl FnOnce(Option<&HidStrings>) -> R) -> R {
+        self.call("WdfSpinLockAcquire(strings)".to_owned());
+        let result = f(self.ext.strings.as_ref());
+        self.call("WdfSpinLockRelease(strings)".to_owned());
+        result
     }
 }
 
@@ -417,4 +427,20 @@ pub fn count(calls: &[String], name: &str) -> usize {
         .iter()
         .filter(|call| call.split(['(', '=']).next() == Some(name))
         .count()
+}
+
+/// The strings of a data source (test values, not a real device's).
+pub fn hid_strings(manufacturer: &str, product: &str, serial_number: &str) -> HidStrings {
+    let utf16 = |text: &str| {
+        let mut units = [0; MAX_STRING_UNITS];
+        for (unit, code) in units.iter_mut().zip(text.encode_utf16()) {
+            *unit = code;
+        }
+        Utf16::from_buffer(&units)
+    };
+    HidStrings {
+        manufacturer: utf16(manufacturer),
+        product: utf16(product),
+        serial_number: utf16(serial_number),
+    }
 }

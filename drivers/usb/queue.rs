@@ -203,11 +203,10 @@ fn retrieve_attributes_buffer(request: &mut Request) -> Result<&mut [u8], NtStat
     Ok(unsafe { slice::from_raw_parts_mut(buffer, length) })
 }
 
-/// Returns a USB string in the NUL-terminated UTF-16 form required by HIDCLASS.
+/// `IOCTL_HID_GET_STRING` (KM-X13): the USB string the request's ID names, in its language, with
+/// one NUL in UTF-16LE ([`hid::usb_string_descriptor`], [`hid::usb_string_reply`],
+/// [`hid::get_string_to`]).
 fn usb_string(request: &mut Request, context: &DeviceContext) -> Completion {
-    use amtptp_core::hid::hidport::{
-        HID_STRING_ID_IMANUFACTURER, HID_STRING_ID_IPRODUCT, HID_STRING_ID_ISERIALNUMBER,
-    };
     let device = context.usb_device();
     if device.is_null() {
         return Completion::status(STATUS_INVALID_DEVICE_STATE);
@@ -231,15 +230,15 @@ fn usb_string(request: &mut Request, context: &DeviceContext) -> Completion {
             &raw mut descriptor
         );
     }
-    let index = match value as u16 {
-        HID_STRING_ID_IMANUFACTURER => descriptor.iManufacturer,
-        HID_STRING_ID_IPRODUCT => descriptor.iProduct,
-        HID_STRING_ID_ISERIALNUMBER => descriptor.iSerialNumber,
-        _ => return Completion::status(STATUS_NOT_SUPPORTED),
+    let indexes = hid::UsbStringIndexes {
+        manufacturer: descriptor.iManufacturer,
+        product: descriptor.iProduct,
+        serial_number: descriptor.iSerialNumber,
     };
-    if index == 0 {
-        return Completion::status(STATUS_NOT_SUPPORTED);
-    }
+    let (index, language) = match hid::usb_string_descriptor(value, indexes) {
+        Ok(query) => query,
+        Err(status) => return Completion::status(status),
+    };
     // A USB string descriptor has an 8-bit byte length including its two-byte header.
     let mut units = [0_u16; 128];
     let mut length = 127_u16;
@@ -254,29 +253,17 @@ fn usb_string(request: &mut Request, context: &DeviceContext) -> Completion {
             units.as_mut_ptr(),
             &raw mut length,
             index,
-            (value >> 16) as u16
+            language
         )
     };
     if !NT_SUCCESS(status) {
         return Completion::status(status);
     }
-    let Some(text) = hid::terminated_usb_string(&units, length) else {
-        return Completion::status(STATUS_INVALID_DEVICE_STATE);
+    let reply = match hid::usb_string_reply(&units, length) {
+        Ok(reply) => reply,
+        Err(status) => return Completion::status(status),
     };
-    let size = size_of_val(text);
-    // SAFETY: text contains initialized UTF-16 code units on little-endian Windows and stays live during the copy.
-    let bytes = unsafe { slice::from_raw_parts(text.as_ptr().cast::<u8>(), size) };
-    match retrieve_output_memory(request) {
-        Ok(mut memory) => {
-            let status = memory.copy_from_buffer(bytes);
-            if NT_SUCCESS(status) {
-                Completion::success(size)
-            } else {
-                Completion::status(status)
-            }
-        }
-        Err(status) => Completion::status(status),
-    }
+    hid::get_string_to(as_output(&mut retrieve_output_memory(request)), &reply)
 }
 
 /// `GET_FEATURE` packet: the caller's report buffer as `&mut [u8]`; a NULL `reportBuffer` becomes an empty

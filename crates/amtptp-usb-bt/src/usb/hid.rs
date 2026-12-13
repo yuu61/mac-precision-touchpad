@@ -20,11 +20,13 @@ use amtptp_core::hid::hidport::{
 };
 use amtptp_core::hid::ioctl::InternalIoctl;
 
+use crate::hid_string::{StringReply, StringRequest};
 use crate::usb::config::UsbModel;
 use crate::usb::output::OutputMemory;
 use crate::usb::state::UsbDeviceIds;
 use amtptp_core::hid::status::{
-    Completion, NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_NOT_SUPPORTED, nt_success,
+    Completion, NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_STATE,
+    STATUS_NOT_SUPPORTED, nt_success,
 };
 
 /// Length of every `UsbKm` report descriptor: 511 bytes.
@@ -48,6 +50,60 @@ pub fn terminated_usb_string(units: &[u16], length: u16) -> Option<&[u16]> {
     let text = units.get(..=usize::from(length))?;
     let end = text.iter().position(|&unit| unit == 0)?;
     text.get(..=end)
+}
+
+/// The string descriptor indexes of the device descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsbStringIndexes {
+    /// `iManufacturer`.
+    pub manufacturer: u8,
+    /// `iProduct`.
+    pub product: u8,
+    /// `iSerialNumber`.
+    pub serial_number: u8,
+}
+
+/// `IOCTL_HID_GET_STRING` (not in C, KM-X13), first step: the string descriptor to query for the
+/// request's `Type3InputBuffer`, as its index in `indexes` and the language the request asks for.
+///
+/// # Errors
+/// `STATUS_NOT_SUPPORTED` for another string ID ([`StringRequest::from_type3`]) or a string the
+/// device does not have (index 0).
+pub fn usb_string_descriptor(
+    type3_input_buffer: usize,
+    indexes: UsbStringIndexes,
+) -> Result<(u8, u16), NtStatus> {
+    let asked = StringRequest::from_type3(type3_input_buffer)?;
+    match asked
+        .string
+        .pick(indexes.manufacturer, indexes.product, indexes.serial_number)
+    {
+        0 => Err(STATUS_NOT_SUPPORTED),
+        index => Ok((index, asked.language)),
+    }
+}
+
+/// Second step: the reply for what `WdfUsbTargetDeviceQueryString` wrote, `units` and its
+/// `NumCharacters` `length`: the units before the first NUL in `units[..=length]`
+/// ([`terminated_usb_string`]).
+///
+/// # Errors
+/// `STATUS_INVALID_DEVICE_STATE` when there is no NUL there.
+pub fn usb_string_reply(units: &[u16], length: u16) -> Result<StringReply, NtStatus> {
+    let text = terminated_usb_string(units, length).ok_or(STATUS_INVALID_DEVICE_STATE)?;
+    Ok(StringReply::new(
+        text.split_last().map_or(text, |(_, rest)| rest),
+    ))
+}
+
+/// Last step: copies `reply` to `output` (the `WdfRequestRetrieveOutputMemory` result) and
+/// completes with `Information` = its length; `STATUS_BUFFER_TOO_SMALL` if the output is shorter.
+#[must_use]
+pub fn get_string_to<M: OutputMemory + ?Sized>(
+    output: Result<&mut M, NtStatus>,
+    reply: &StringReply,
+) -> Completion {
+    copy_completion(output, reply.as_bytes())
 }
 
 /// Classifies an internal HID request.
@@ -210,6 +266,78 @@ mod tests {
         );
         assert_eq!(terminated_usb_string(&[0], 0), Some(&[0][..]));
         assert_eq!(terminated_usb_string(&[65], 1), None);
+    }
+
+    const INDEXES: UsbStringIndexes = UsbStringIndexes {
+        manufacturer: 1,
+        product: 2,
+        serial_number: 3,
+    };
+
+    /// The string ID picks the descriptor's index, in the request's language; another ID, or a
+    /// string the device does not have, is not supported.
+    #[test]
+    fn get_string_queries_the_index_of_the_id() {
+        let english = 0x0409 << 16;
+        assert_eq!(
+            usb_string_descriptor(english | 0x0E, INDEXES),
+            Ok((1, 0x0409))
+        );
+        assert_eq!(
+            usb_string_descriptor(english | 0x0F, INDEXES),
+            Ok((2, 0x0409))
+        );
+        assert_eq!(usb_string_descriptor(0x0411_0010, INDEXES), Ok((3, 0x0411)));
+        assert_eq!(
+            usb_string_descriptor(english | 0x11, INDEXES),
+            Err(STATUS_NOT_SUPPORTED)
+        );
+        let no_serial = UsbStringIndexes {
+            serial_number: 0,
+            ..INDEXES
+        };
+        assert_eq!(
+            usb_string_descriptor(english | 0x10, no_serial),
+            Err(STATUS_NOT_SUPPORTED)
+        );
+    }
+
+    /// The reply is what the device returned up to its first NUL, with one NUL, in UTF-16LE.
+    #[test]
+    fn get_string_replies_with_one_nul() {
+        let reply = |units: &[u16], length| usb_string_reply(units, length);
+        assert_eq!(
+            reply(&[65, 66, 0, 0], 2).unwrap().as_bytes(),
+            [65, 0, 66, 0, 0, 0]
+        );
+        assert_eq!(reply(&[65, 0, 66, 0], 3).unwrap().as_bytes(), [65, 0, 0, 0]);
+        assert_eq!(reply(&[0], 0).unwrap().as_bytes(), [0, 0]);
+        assert_eq!(reply(&[65, 66], 1), Err(STATUS_INVALID_DEVICE_STATE));
+    }
+
+    /// The reply is copied whole, or the copy's status completes the request.
+    #[test]
+    fn get_string_copies_the_reply() {
+        let reply = usb_string_reply(&[65, 66, 0], 2).unwrap();
+        let mut out = [0xEE_u8; 8];
+        assert_eq!(
+            get_string_to(Ok(&mut out[..]), &reply),
+            Completion {
+                status: 0,
+                information: 6
+            }
+        );
+        assert_eq!(out, [65, 0, 66, 0, 0, 0, 0xEE, 0xEE]);
+        let mut short = [0xEE_u8; 5];
+        assert_eq!(
+            get_string_to(Ok(&mut short[..]), &reply),
+            Completion::status(STATUS_BUFFER_TOO_SMALL)
+        );
+        assert_eq!(short, [0xEE; 5]);
+        assert_eq!(
+            get_string_to::<[u8]>(Err(STATUS_INVALID_DEVICE_STATE), &reply),
+            Completion::status(STATUS_INVALID_DEVICE_STATE)
+        );
     }
 
     #[test]

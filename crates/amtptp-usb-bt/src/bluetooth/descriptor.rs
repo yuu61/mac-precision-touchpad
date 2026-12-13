@@ -6,7 +6,7 @@
 //! `STATUS_NOT_SUPPORTED` for any other ID, or before it had read one (Hid.c:28-36, 113-120).
 //!
 //! The filter has no string table: `IOCTL_HID_GET_STRING` is answered from the data source's
-//! strings.
+//! strings (`dispatch_internal_ioctl`, [`crate::hid_string`]).
 
 use crate::ptp::descriptor::{
     HID_DESCRIPTOR_U32_ID, REPORT_DESCRIPTOR_U32_ID_LEN, report_descriptor_u32_id,

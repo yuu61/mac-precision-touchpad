@@ -315,7 +315,9 @@ fn replay_lifecycle() {
                 assert_eq!(
                     m.fw.calls,
                     [
-                        "CopyString(u1)",
+                        "WdfRequestGetParameters(u1)",
+                        "WdfSpinLockAcquire(strings)",
+                        "WdfSpinLockRelease(strings)",
                         // Information untouched (the model's preset 0x5A5A).
                         "WdfRequestComplete(u1,c0000184,info=23130)",
                     ],

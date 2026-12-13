@@ -6,14 +6,15 @@ use amtptp_core::hid::hidport::{
 };
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{
-    NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
-    STATUS_SUCCESS, nt_success,
+    NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
+    STATUS_NOT_SUPPORTED, STATUS_SUCCESS, nt_success,
 };
 use amtptp_core::io::pipeline::UpperReads;
 
 use super::{FilterIo, read_report};
 use crate::bluetooth::state::DeviceState;
 use crate::bluetooth::{DEVICE_ATTRIBUTES, HID_DESCRIPTOR, REPORT_DESCRIPTOR};
+use crate::hid_string::{HidStrings, StringReply, StringRequest};
 
 /// The framework calls on a request from HIDCLASS that the dispatcher answers itself. The request is
 /// the dispatcher's until it completes it ([`UpperReads::complete_upper`]).
@@ -53,14 +54,13 @@ pub trait UpperRequests: UpperReads {
     /// The same for a `SET_FEATURE`.
     fn set_feature_packet(&mut self, request: Self::Upper) -> Option<XferPacket<'_>>;
 
-    /// Copies the string that `request` (an `IOCTL_HID_GET_STRING`) asks for into its output buffer,
-    /// from the strings the driver read from the data source when it opened it. Returns the bytes
-    /// written.
-    ///
-    /// # Errors
-    /// `STATUS_INVALID_DEVICE_STATE` until the source has been opened, `STATUS_INVALID_PARAMETER`
-    /// for an unknown string ID, or the status of retrieving the output buffer.
-    fn copy_string(&mut self, request: Self::Upper) -> Result<usize, NtStatus>;
+    /// The `Type3InputBuffer` of an `IOCTL_HID_GET_STRING` (`WdfRequestGetParameters`): the
+    /// string ID and the language ID ([`StringRequest`]).
+    fn string_request(&mut self, request: Self::Upper) -> usize;
+
+    /// Runs `f` on the strings the driver read from the data source when it opened it (`None`
+    /// until then), under their lock. `f` makes no framework call.
+    fn with_source_strings<R>(&mut self, f: impl FnOnce(Option<&HidStrings>) -> R) -> R;
 }
 
 /// `FilterEvtIoIntDeviceControl`: handles one internal IOCTL from the default (parallel) queue.
@@ -138,15 +138,33 @@ fn get_device_attributes<Io: UpperRequests>(io: &mut Io, request: Io::Upper) -> 
 
 /// `PtpFilterGetStrings` (Hid.c:142-174) forwarded the request to the PDO, where the detour delivered
 /// it to `HidBth`. Without the detour the strings come from the data source
-/// ([`UpperRequests::copy_string`]); `Information` is the bytes written.
+/// ([`UpperRequests::with_source_strings`]): the string and its NUL in UTF-16LE, and `Information`
+/// is their length ([`crate::hid_string`]). The language ID is ignored.
+///
+/// `STATUS_INVALID_DEVICE_STATE` until the source has been opened, then `STATUS_NOT_SUPPORTED` for
+/// another string ID (`STATUS_INVALID_PARAMETER` before 2026-12-13, as the USB driver answers), or
+/// the status of retrieving the output buffer.
 fn get_string<Io: UpperRequests>(io: &mut Io, request: Io::Upper) -> NtStatus {
-    match io.copy_string(request) {
-        Ok(length) => {
-            io.set_information(request, length);
-            STATUS_SUCCESS
-        }
-        Err(status) => status,
+    let asked = StringRequest::from_type3(io.string_request(request));
+    let text = io.with_source_strings(|strings| {
+        let strings = strings.ok_or(STATUS_INVALID_DEVICE_STATE)?;
+        asked.map(|asked| *strings.get(asked.string))
+    });
+    let reply = match text {
+        Ok(text) => StringReply::new(text.as_slice()),
+        Err(status) => return status,
+    };
+    let bytes = reply.as_bytes();
+    match io.retrieve_output_buffer(request, bytes.len()) {
+        Ok(buffer) => match buffer.get_mut(..bytes.len()) {
+            Some(output) => output.copy_from_slice(bytes),
+            // Unreachable: the framework guarantees the minimum length.
+            None => return STATUS_BUFFER_TOO_SMALL,
+        },
+        Err(status) => return status,
     }
+    io.set_information(request, bytes.len());
+    STATUS_SUCCESS
 }
 
 /// `PtpFilterGetHidFeatures` (Hid.c:176-262). `Information` is never set (HF-B21).

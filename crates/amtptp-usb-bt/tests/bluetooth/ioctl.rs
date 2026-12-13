@@ -2,11 +2,11 @@
 //! IOCTL code on a started Bluetooth device.
 //!
 //! `IOCTL_HID_GET_STRING` changed with the data source: C forwarded it to the PDO (through the detour),
-//! the port answers it from the strings it read from the vendor collection (`copy_string`).
+//! the port answers it from the strings it read from the vendor collection (`string.rs`).
 
 use super::common;
 
-use super::model::{Feature, completed, device, upper};
+use super::model::{Feature, completed, device, hid_strings, upper};
 use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use amtptp_usb_bt::bluetooth::{DeviceState, REPORT_DESCRIPTOR};
 use common::*;
@@ -49,13 +49,17 @@ fn replay_ioctl_routing() {
         }
         if code == IOCTL_HID_GET_STRING {
             // The source's product string, "Magic Trackpad" and its NUL in UTF-16: 30 bytes.
-            m.ext.string = Some(Ok(30));
+            m.ext.strings = Some(hid_strings("Maker", "Magic Trackpad", "SERIAL"));
+            m.ext.string_request = 0x0409_000F;
             dispatch_internal_ioctl(&mut m, &state, req, outlen, inlen, code);
             assert_eq!(r.get("disp"), "forwarded", "{}", r.case());
             assert_eq!(
                 m.fw.calls,
                 [
-                    "CopyString(u1)",
+                    "WdfRequestGetParameters(u1)",
+                    "WdfSpinLockAcquire(strings)",
+                    "WdfSpinLockRelease(strings)",
+                    "WdfRequestRetrieveOutputBuffer(u1,min=30)=00000000",
                     "WdfRequestSetInformation(u1,30)",
                     "WdfRequestComplete(u1,00000000,info=30)",
                 ],
