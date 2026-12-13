@@ -75,7 +75,8 @@ pub trait UpperRequests: UpperReads {
 ///   `SelfManagedIoInit` had read the product ID);
 /// - `GET_STRING`: answered from the data source's strings (C forwarded it to the PDO);
 /// - `READ_REPORT`: `read_report`;
-/// - `GET_FEATURE`, `SET_FEATURE`: handled in software, `Information` untouched (HF-B21);
+/// - `GET_FEATURE`, `SET_FEATURE`: handled in software; a `GET_FEATURE` that succeeds sets
+///   `Information` to the report's length, every other completion leaves it untouched (HF-B21);
 /// - every other code: `STATUS_NOT_SUPPORTED`, never passed down.
 pub fn dispatch_internal_ioctl<Io: FilterIo + UpperRequests>(
     io: &mut Io,
@@ -167,7 +168,8 @@ fn get_string<Io: UpperRequests>(io: &mut Io, request: Io::Upper) -> NtStatus {
     STATUS_SUCCESS
 }
 
-/// `PtpFilterGetHidFeatures` (Hid.c:176-262). `Information` is never set (HF-B21).
+/// `PtpFilterGetHidFeatures` (Hid.c:176-262). Success sets `Information` to the report's length (3 or
+/// 257); C never set it (HF-B21, and the port did not either before 2026-12-13).
 fn get_feature<Io: UpperRequests>(
     io: &mut Io,
     request: Io::Upper,
@@ -177,7 +179,13 @@ fn get_feature<Io: UpperRequests>(
         return status;
     }
     match io.get_feature_packet(request) {
-        Some(packet) => get_feature_report(packet.report_id, packet.report_buffer),
+        Some(packet) => match get_feature_report(packet.report_id, packet.report_buffer) {
+            Ok(written) => {
+                io.set_information(request, written);
+                STATUS_SUCCESS
+            }
+            Err(status) => status,
+        },
         None => STATUS_INVALID_DEVICE_REQUEST,
     }
 }

@@ -55,7 +55,7 @@ fn feature_reports() {
         let ctx = format!("feature.txt:{} {}", r.line, r.case());
         assert_eq!(r.get("wdf"), "-", "{ctx}");
         assert_eq!(r.get("completed"), "1", "{ctx}");
-        assert_eq!(r.get("info"), "0", "{ctx}: Information is never set");
+        assert_eq!(r.get("info"), "0", "{ctx}: C never set Information");
         assert_eq!(r.get("infoset"), "0", "{ctx}");
 
         let rt = DeviceRuntime::new();
@@ -82,8 +82,17 @@ fn feature_reports() {
                     s
                 } else {
                     let reply = get_feature(report_id, blen, rb_present);
-                    // The glue copies `write` to the start of reportBuffer; never more.
+                    // The glue copies `write` to the start of reportBuffer; never more. It is also
+                    // the Information: the whole report on success (SPI-B4: C left it 0), nothing
+                    // otherwise.
                     after[..reply.write.len()].copy_from_slice(reply.write);
+                    let information = match (reply.status, report_id) {
+                        (STATUS_SUCCESS, 0x07) => 3,
+                        (STATUS_SUCCESS, 0x08) => 257,
+                        (STATUS_SUCCESS, _) => panic!("{ctx}: another GET succeeded"),
+                        _ => 0,
+                    };
+                    assert_eq!(reply.write.len(), information, "{ctx}: Information");
                     reply.status
                 };
                 tally.add(if status == STATUS_SUCCESS {

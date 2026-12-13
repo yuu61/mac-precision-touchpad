@@ -170,7 +170,8 @@ fn read_xfer_packet(request: &Request, get: bool) -> Result<HID_XFER_PACKET, NTS
 ///
 /// Report 7 (device caps) writes `07 05 00`. Report 8 (HQA) writes its ID and 256-byte blob. The
 /// respective minimum buffer lengths are 3 and 257, with `STATUS_INVALID_BUFFER_SIZE` for short buffers.
-/// Any other report ID: `STATUS_NOT_SUPPORTED`. Information is never set (stays 0, SPI-B4).
+/// Any other report ID: `STATUS_NOT_SUPPORTED`. Information is the bytes written (3 or 257) on
+/// success and stays 0 otherwise (SPI-B4: C never set it).
 pub(crate) fn report_features(request: &Request) -> NTSTATUS {
     let packet = match read_xfer_packet(request, true) {
         Ok(packet) => packet,
@@ -193,6 +194,7 @@ pub(crate) fn report_features(request: &Request) -> NTSTATUS {
         unsafe {
             copy_nonoverlapping(reply.write.as_ptr(), packet.reportBuffer, reply.write.len());
         };
+        request.set_information(reply.write.len() as ULONG_PTR);
     }
     if !NT_SUCCESS(reply.status) {
         tlg::write_event!(

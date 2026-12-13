@@ -7,7 +7,9 @@ use super::fake::{FakeHw, normalize_ops};
 use super::model::Usb;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_REPORTMODE};
-use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
+use amtptp_core::hid::feature::{
+    DEVICE_CAPS_REPORT, HQA_REPORT, HQA_REPORT_LEN, switches_from_byte,
+};
 use amtptp_core::hid::hidport::{
     XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
 };
@@ -150,6 +152,26 @@ fn expected_gates(r: &Record, st_out: &std::collections::BTreeMap<String, String
     switches_from_byte(hex(r.req("buf_in"))[1])
 }
 
+/// The `Information` of a request the port completes like C: the report's length for a GET that
+/// succeeds (KM-B13: C left it 0), 0 otherwise.
+fn information(r: &Record) -> usize {
+    let id = r.id();
+    assert_eq!(
+        num(r.req("info")),
+        0,
+        "{id}: C never set Information (KM-B13)"
+    );
+    if r.req("kind") != "get_feature" || status(r.req("status")) != 0 {
+        return 0;
+    }
+    match u8::try_from(num(r.req("report_id"))) {
+        // The device capabilities report, 0x07.
+        Ok(0x07) => DEVICE_CAPS_REPORT.len(),
+        Ok(REPORTID_PTPHQA) => HQA_REPORT_LEN,
+        _ => panic!("{id}: another GET succeeded"),
+    }
+}
+
 fn check(r: &Record, o: &Outcome) {
     let id = r.id();
     assert_eq!(r.req("completed"), "1", "{id}");
@@ -157,11 +179,10 @@ fn check(r: &Record, o: &Outcome) {
         o.completion,
         Completion {
             status: status(r.req("status")),
-            information: num(r.req("info")) as usize,
+            information: information(r),
         },
         "{id}"
     );
-    assert_eq!(o.completion.information, 0, "{id}: B13");
     let mut expected = hex(r.req("buf_out"));
     if r.req("kind") == "get_feature"
         && num(r.req("report_id")) == u64::from(REPORTID_PTPHQA)

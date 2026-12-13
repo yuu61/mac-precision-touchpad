@@ -4,6 +4,8 @@
 //! SET 0x06 is fixed (P3): bit 0 of byte 1 is the Surface Switch (`PtpReportTouch`) and bit 1 the Button
 //! Switch (`PtpReportButton`); C applied them the other way round. A report without byte 1 changes
 //! nothing (C, and the P2 port, turned both off).
+//!
+//! A GET that succeeds sets `Information` to the report's length (HF-B21): C left it untouched.
 
 use super::common;
 
@@ -13,7 +15,7 @@ use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use common::*;
 
 use amtptp_core::hid::common::REPORTID_PTPHQA;
-use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN};
+use amtptp_core::hid::feature::{DEVICE_CAPS_REPORT, HQA_REPORT, HQA_REPORT_LEN};
 use amtptp_core::hid::status::STATUS_INVALID_BUFFER_SIZE;
 
 const TOTAL: usize = 1588;
@@ -23,12 +25,15 @@ const SHORT_04: &str =
     "HF-B23: SET 0x04 without byte 1 fails with STATUS_INVALID_BUFFER_SIZE (oob)";
 /// Successful SET 0x06 records that carry byte 1.
 const SWAPPED_06: usize = 516;
+/// Successful GET records (0x07: 10, 0x08: 5).
+const GETS: usize = 15;
 
 #[test]
 fn replay_feature_reports() {
     let recs = load("feature.txt");
     assert_eq!(recs.len(), TOTAL);
     let mut tally = Tally::default();
+    let mut gets = 0;
     for r in &recs {
         let mut snap = started();
         snap.ptp_input_on = r.get("inp_on_in") == "1";
@@ -73,9 +78,20 @@ fn replay_feature_reports() {
             r.num("ioctl") as u32,
         );
 
-        // The only framework call is the completion; Information is never set (HF-B21).
+        // The framework calls are the completion and, for a GET that succeeds, the Information
+        // (HF-B21: C never set it).
         let (s, info) = completed(&m, req).expect("completed");
-        assert_eq!(m.fw.calls.len(), 1, "{}", r.case());
+        let got = (r.get("op") == "get" && s == 0).then(|| match r.num("rid") {
+            0x07 => DEVICE_CAPS_REPORT.len(),
+            0x08 => HQA_REPORT_LEN,
+            rid => panic!("{}: GET 0x{rid:02x} succeeded", r.case()),
+        });
+        assert_eq!(
+            m.fw.calls.len(),
+            1 + usize::from(got.is_some()),
+            "{}",
+            r.case()
+        );
         // HF-B23: a SET 0x04 without byte 1 fails, where C read past the report.
         let short_04 = oob && r.get("op") == "set" && r.num("rid") == 0x04;
         if short_04 {
@@ -84,8 +100,19 @@ fn replay_feature_reports() {
         } else {
             assert_eq!(st(s), r.get("status"), "{}", r.case());
         }
-        assert_eq!(info as i128, r.num("info"), "{}", r.case());
-        assert_eq!(info, INFO_IN);
+        assert_eq!(r.num("info"), i128::from(INFO_IN as u32), "{}: C", r.case());
+        if let Some(len) = got {
+            assert_eq!(
+                m.fw.calls[0],
+                format!("WdfRequestSetInformation(u1,{len})"),
+                "{}",
+                r.case()
+            );
+            assert_eq!(info, len, "{}", r.case());
+            gets += 1;
+        } else {
+            assert_eq!(info, INFO_IN, "{}", r.case());
+        }
         let mut buf_out = r.bytes("buf_out");
         if r.get("op") == "get" && r.num("rid") == i128::from(REPORTID_PTPHQA) && s == 0 {
             buf_out[..HQA_REPORT_LEN].copy_from_slice(&HQA_REPORT);
@@ -164,4 +191,5 @@ fn replay_feature_reports() {
         (P3_NO_BYTE, 2),
     ]);
     assert_eq!(total, TOTAL);
+    assert_eq!(gets, GETS);
 }

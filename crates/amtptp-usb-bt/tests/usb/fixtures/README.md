@@ -265,7 +265,8 @@ UserBuffer is NULL.
 | `wire` | control transfers caused by the request (format below) |
 | `ops` | the WDF call log |
 
-`info` is always 0: GET_FEATURE and SET_FEATURE never set Information (spec B13).
+`info` is always 0: GET_FEATURE and SET_FEATURE never set Information (spec B13). The port's GET that
+succeeds completes with the report's length instead (KM-B13), which the replay checks.
 
 ### wire.txt
 

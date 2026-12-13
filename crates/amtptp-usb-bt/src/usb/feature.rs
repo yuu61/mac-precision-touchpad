@@ -17,8 +17,9 @@
 //! `STATUS_INVALID_BUFFER_SIZE` for GET and "mode 0" for SET 0x04, the result C produces whenever it does
 //! not crash).
 //!
-//! Neither handler ever sets `Information`: every completion has `Information = 0`, even on success
-//! (spec B13, preserved).
+//! A `GET_FEATURE` that succeeds completes with `Information` = the report's length (3 or 257).
+//! `SET_FEATURE` and every failure complete with `Information = 0`, as in C (KM-B13; C also left the
+//! GET at 0, and so did the port until 2026-12-13).
 
 use amtptp_core::domain::FeatureChange;
 use amtptp_core::hid::feature::{decode_set_feature, get_feature_report};
@@ -35,9 +36,9 @@ use crate::usb::wellspring::{ControlTransfer, set_wellspring_mode};
 /// `AmtPtpReportFeatures`: [`get_feature_report`], the rule the three drivers share.
 ///
 /// - 0x07 (device caps): `reportBufferLen < 3` → `STATUS_INVALID_BUFFER_SIZE`; else writes `07 05 00`
-///   to bytes 0..3 → success.
+///   to bytes 0..3 → success, `Information` 3.
 /// - 0x08 (HQA): `reportBufferLen < 257` → `STATUS_INVALID_BUFFER_SIZE`; otherwise writes the report ID
-///   and 256-byte certification blob.
+///   and 256-byte certification blob → success, `Information` 257.
 /// - any other ID → `STATUS_NOT_SUPPORTED`.
 ///
 /// `output_buffer_length` is `Parameters.DeviceIoControl.OutputBufferLength`; `packet` is called only when
@@ -52,7 +53,10 @@ pub fn get_feature<'a, F: FnOnce() -> Option<GetFeaturePacket<'a>>>(
     let Some(packet) = packet() else {
         return Completion::status(STATUS_INVALID_DEVICE_REQUEST);
     };
-    Completion::status(get_feature_report(packet.report_id, packet.report_buffer))
+    match get_feature_report(packet.report_id, packet.report_buffer) {
+        Ok(written) => Completion::success(written),
+        Err(status) => Completion::status(status),
+    }
 }
 
 /// `AmtPtpSetFeatures`.
@@ -180,7 +184,7 @@ mod tests {
                 report_buffer: &mut buf,
             })
         });
-        assert_eq!(c, Completion::status(STATUS_SUCCESS));
+        assert_eq!(c, Completion::success(3));
         assert_eq!(buf, [0x07, 0x05, 0x00, 0xa5]);
 
         let mut hqa = [0xa5_u8; 257];
@@ -190,7 +194,7 @@ mod tests {
                 report_buffer: &mut hqa,
             })
         });
-        assert_eq!(c, Completion::status(STATUS_SUCCESS));
+        assert_eq!(c, Completion::success(257));
         assert_eq!(hqa, HQA_REPORT);
 
         // NULL reportBuffer (B16): treated as zero-length.

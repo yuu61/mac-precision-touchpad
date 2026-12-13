@@ -230,20 +230,26 @@ fn d3_length_classification() {
 fn d5_feature_requests() {
     assert_eq!(check_xfer_length(8), Err(STATUS_BUFFER_TOO_SMALL));
     let mut b = [0_u8; 3];
-    assert_eq!(get_feature_report(0x07, &mut b), STATUS_SUCCESS);
+    assert_eq!(get_feature_report(0x07, &mut b), Ok(3));
     assert_eq!(b, [0x07, 0x05, 0x00]);
     let mut b = [0xAA_u8; 2];
-    assert_eq!(get_feature_report(0x07, &mut b), STATUS_INVALID_BUFFER_SIZE);
+    assert_eq!(
+        get_feature_report(0x07, &mut b),
+        Err(STATUS_INVALID_BUFFER_SIZE)
+    );
     assert_eq!(b, [0xAA; 2]);
     let mut b = [0xAA_u8; 257];
-    assert_eq!(get_feature_report(0x08, &mut b), STATUS_SUCCESS);
+    assert_eq!(get_feature_report(0x08, &mut b), Ok(257));
     assert_eq!(b, HQA_REPORT);
     assert_eq!(
         get_feature_report(0x08, &mut [0_u8; 256]),
-        STATUS_INVALID_BUFFER_SIZE
+        Err(STATUS_INVALID_BUFFER_SIZE)
     );
     for id in [0x04, 0x06, 0x09] {
-        assert_eq!(get_feature_report(id, &mut [0_u8; 8]), STATUS_NOT_SUPPORTED);
+        assert_eq!(
+            get_feature_report(id, &mut [0_u8; 8]),
+            Err(STATUS_NOT_SUPPORTED)
+        );
     }
     let state = DeviceState::new();
     for (bytes, on) in [([0x04_u8, 0x03], true), ([0x04, 0x00], false)] {

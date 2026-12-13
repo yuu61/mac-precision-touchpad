@@ -236,7 +236,7 @@ fn feature_reports_5_5_and_5_6() {
             report_buffer: &mut caps,
         })
     });
-    assert_eq!(c, Completion::status(0));
+    assert_eq!(c, Completion::success(3));
     assert_eq!(caps, [0x07, 0x05, 0x00]);
 
     let mut hqa = [0xaa_u8; 257];
@@ -246,7 +246,7 @@ fn feature_reports_5_5_and_5_6() {
             report_buffer: &mut hqa,
         })
     });
-    assert_eq!(c, Completion::status(0));
+    assert_eq!(c, Completion::success(257));
     assert_eq!(hqa, HQA_REPORT);
     let mut short = [0_u8; 256];
     let c = get_feature(16, || {

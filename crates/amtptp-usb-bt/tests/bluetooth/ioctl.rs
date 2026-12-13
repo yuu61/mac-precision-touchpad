@@ -84,6 +84,9 @@ fn replay_ioctl_routing() {
             assert_eq!(st(s), r.get("status"), "{}", r.case());
             let want_info = if code == IOCTL_HID_GET_REPORT_DESCRIPTOR && s == 0 {
                 REPORT_DESCRIPTOR.len() as i128
+            } else if code == IOCTL_HID_GET_FEATURE && s == 0 {
+                // HF-B21: the 3 bytes of report 0x07 (C left Information untouched).
+                3
             } else {
                 r.num("info")
             };
@@ -99,12 +102,21 @@ fn replay_ioctl_routing() {
         if r.opt("ev").is_some() {
             let want_ev: Vec<String> = events(r)
                 .into_iter()
-                .map(|ev| {
+                .flat_map(|ev| {
                     if code == IOCTL_HID_GET_REPORT_DESCRIPTOR {
-                        ev.replace("len=493", "len=511")
-                            .replace("info=493", "info=511")
+                        vec![
+                            ev.replace("len=493", "len=511")
+                                .replace("info=493", "info=511"),
+                        ]
+                    } else if code == IOCTL_HID_GET_FEATURE
+                        && ev == "WdfRequestComplete(req=upper1,status=0x00000000,info=23130)"
+                    {
+                        vec![
+                            "WdfRequestSetInformation(req=upper1,info=3)".to_owned(),
+                            ev.replace("info=23130", "info=3"),
+                        ]
                     } else {
-                        ev
+                        vec![ev]
                     }
                 })
                 .collect();

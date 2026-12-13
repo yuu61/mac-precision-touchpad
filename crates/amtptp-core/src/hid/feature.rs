@@ -23,9 +23,7 @@ use crate::hid::common::{
     PTP_MAX_CONTACT_POINTS, REPORTID_DEVICE_CAPS, REPORTID_FUNCSWITCH, REPORTID_PTPHQA,
     REPORTID_REPORTMODE,
 };
-use crate::hid::status::{
-    NtStatus, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
-};
+use crate::hid::status::{NtStatus, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
 
 // ---------------------------------------------------------------------------------------------------
 // 0x07 device capabilities
@@ -170,15 +168,18 @@ pub(crate) const fn feature_report(report_id: u8) -> Option<&'static [u8]> {
 /// the report of `feature_report` is written to the start of the buffer, every later byte is left
 /// untouched.
 ///
-/// Returns `STATUS_SUCCESS`, `STATUS_INVALID_BUFFER_SIZE` (nothing written) when the buffer is shorter
-/// than the report, or `STATUS_NOT_SUPPORTED` for another ID.
-pub fn get_feature_report(report_id: u8, report_buffer: &mut [u8]) -> NtStatus {
-    let Some(report) = feature_report(report_id) else {
-        return STATUS_NOT_SUPPORTED;
-    };
+/// Returns the number of bytes written, the report's length (3 for 0x07, 257 for 0x08): the drivers
+/// complete a request that succeeds with that `Information`, as the HID minidriver contract asks.
+/// The C drivers left it 0 (KM-B13, SPI-B4, HF-B21; until 2026-12-13 the port did too).
+///
+/// # Errors
+/// `STATUS_INVALID_BUFFER_SIZE` (nothing written) when the buffer is shorter than the report, or
+/// `STATUS_NOT_SUPPORTED` for another ID.
+pub fn get_feature_report(report_id: u8, report_buffer: &mut [u8]) -> Result<usize, NtStatus> {
+    let report = feature_report(report_id).ok_or(STATUS_NOT_SUPPORTED)?;
     match write_prefix(report_buffer, report) {
-        Ok(()) => STATUS_SUCCESS,
-        Err(BufferTooSmall) => STATUS_INVALID_BUFFER_SIZE,
+        Ok(()) => Ok(report.len()),
+        Err(BufferTooSmall) => Err(STATUS_INVALID_BUFFER_SIZE),
     }
 }
 
@@ -267,18 +268,28 @@ mod tests {
     #[test]
     fn get_feature_writes_the_report_prefix() {
         let mut b = [0xAA_u8; 4];
-        assert_eq!(get_feature_report(7, &mut b), STATUS_SUCCESS);
+        assert_eq!(get_feature_report(7, &mut b), Ok(3));
         assert_eq!(b, [7, 5, 0, 0xAA]);
         let mut b = [0xAA_u8; 2];
-        assert_eq!(get_feature_report(7, &mut b), STATUS_INVALID_BUFFER_SIZE);
+        assert_eq!(
+            get_feature_report(7, &mut b),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
         assert_eq!(b, [0xAA; 2]);
-        let mut b = [0xAA_u8; HQA_REPORT_LEN];
-        assert_eq!(get_feature_report(8, &mut b), STATUS_SUCCESS);
-        assert_eq!(b, HQA_REPORT);
+        let mut b = [0xAA_u8; HQA_REPORT_LEN + 1];
+        assert_eq!(get_feature_report(8, &mut b), Ok(HQA_REPORT_LEN));
+        assert_eq!(b[..HQA_REPORT_LEN], HQA_REPORT);
+        assert_eq!(b[HQA_REPORT_LEN], 0xAA);
         let mut b = [0xAA_u8; HQA_REPORT_LEN - 1];
-        assert_eq!(get_feature_report(8, &mut b), STATUS_INVALID_BUFFER_SIZE);
+        assert_eq!(
+            get_feature_report(8, &mut b),
+            Err(STATUS_INVALID_BUFFER_SIZE)
+        );
         for id in [4_u8, 6, 9] {
-            assert_eq!(get_feature_report(id, &mut [0; 8]), STATUS_NOT_SUPPORTED);
+            assert_eq!(
+                get_feature_report(id, &mut [0; 8]),
+                Err(STATUS_NOT_SUPPORTED)
+            );
             assert_eq!(feature_report(id), None);
         }
     }

@@ -23,7 +23,8 @@ use crate::{KW_QUEUE, PROVIDER};
 ///   only for PID 0x0265, attributes with VID 0x8910);
 /// - `GET_STRING`: answered from the data source's strings;
 /// - `READ_REPORT`: forwarded to `HidReadQueue`, plus one lower read when configured;
-/// - `GET_FEATURE` / `SET_FEATURE`: handled in software, `Information` untouched (HF-B21);
+/// - `GET_FEATURE` / `SET_FEATURE`: handled in software; a `GET_FEATURE` that succeeds sets
+///   `Information` to the report's length (HF-B21);
 /// - every other code, including the listed `WRITE_REPORT`, ACTIVATE/DEACTIVATE, idle notification
 ///   and UMDF codes: completed with `STATUS_NOT_SUPPORTED`, never passed down.
 pub(crate) unsafe extern "C" fn evt_io_internal_device_control(

@@ -6,12 +6,13 @@
 //! 1. calls [`check_xfer_packet`] with `OutputBufferLength` (GET) or `InputBufferLength` (SET) and
 //!    whether `UserBuffer` is non-NULL, and completes with the error if there is one;
 //! 2. reads `reportId`, `reportBufferLen` and `reportBuffer` from the packet;
-//! 3. GET: calls [`get_feature`] and copies [`GetFeatureReply::write`] to the start of `reportBuffer`.
-//!    It never builds a slice of `reportBufferLen` bytes;
+//! 3. GET: calls [`get_feature`], copies [`GetFeatureReply::write`] to the start of `reportBuffer` and
+//!    sets Information to its length. It never builds a slice of `reportBufferLen` bytes;
 //!    SET: builds a slice of `min(reportBufferLen, SET_FEATURE_READ_LEN)` bytes (or `None` for a NULL
 //!    `reportBuffer`) and calls [`crate::spi::io::set_feature`] ([`set_feature`]);
-//! 4. completes with the returned status **without** calling `WdfRequestSetInformation`: Information stays
-//!    0 on every path (preserved, SPI-B4).
+//! 4. completes with the returned status. Information is the report's length (3 or 257) for a GET that
+//!    succeeds and 0 on every other path (SPI-B4: C left the GET at 0 too, and so did the port until
+//!    2026-12-13).
 
 use crate::domain::ReportingState;
 use crate::hid::common::{REPORTID_FUNCSWITCH, REPORTID_REPORTMODE};
@@ -53,8 +54,8 @@ pub const fn check_xfer_packet(
 pub struct GetFeatureReply {
     /// The completion status.
     pub status: NtStatus,
-    /// Bytes to copy to the start of `reportBuffer`; empty when nothing is written. Every other byte of
-    /// the caller's buffer stays untouched.
+    /// Bytes to copy to the start of `reportBuffer`, and the `Information` of the completion; empty
+    /// when nothing is written. Every other byte of the caller's buffer stays untouched.
     pub write: &'static [u8],
 }
 
