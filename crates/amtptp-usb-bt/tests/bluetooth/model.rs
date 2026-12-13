@@ -50,6 +50,11 @@ pub struct BtFramework {
     pub mode_switch_status: NtStatus,
     /// Every mode switch sent.
     pub mode_switches: Vec<ModeSwitch>,
+    /// The status the lower driver completes the next flush of the source's queue with.
+    pub flush_status: NtStatus,
+    /// For each flush of the source's queue, whether the device was configured when it was sent
+    /// (recorded when the test set [`Self::state`]).
+    pub flushed_configured: Vec<bool>,
     /// How many `WdfDeviceSetFailed` calls were made.
     pub failed: usize,
     /// The feature packets of the upper requests that carry one (none: a NULL `UserBuffer`).
@@ -106,6 +111,19 @@ impl FilterIo for Bt {
         self.call(format!(
             "WdfIoTargetSendIoctlSynchronously(SET_FEATURE,{})={}",
             to_hex(report.payload),
+            st(status)
+        ));
+        status
+    }
+
+    fn flush_source_queue(&mut self, (): ()) -> NtStatus {
+        assert!(!self.fw.locked, "the flush is sent outside the lock");
+        if let Some(state) = &self.ext.state {
+            self.ext.flushed_configured.push(state.device_configured());
+        }
+        let status = self.ext.flush_status;
+        self.call(format!(
+            "WdfIoTargetSendIoctlSynchronously(FLUSH_QUEUE)={}",
             st(status)
         ));
         status

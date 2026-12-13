@@ -71,6 +71,10 @@ pub trait FilterIo: LowerReads {
     /// synchronously. Only called at `PASSIVE_LEVEL`.
     fn send_mode_switch(&mut self, target: Self::Target, report: ModeSwitch) -> NtStatus;
 
+    /// `IOCTL_HID_FLUSH_QUEUE`, sent synchronously: HIDCLASS drops the reports it queued for the
+    /// source's handle while no lower read was pending. Only called at `PASSIVE_LEVEL`.
+    fn flush_source_queue(&mut self, target: Self::Target) -> NtStatus;
+
     /// `WdfDeviceSetFailed(WdfDeviceFailedAttemptRestart)`: a lower read could not be built.
     fn fail_device(&mut self);
 }

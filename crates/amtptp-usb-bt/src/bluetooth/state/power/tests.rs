@@ -95,6 +95,56 @@ fn a_failed_switch_asks_for_the_timer_only_while_nothing_changed() {
     assert!(!state.finish_mode_switch(claimed, false).retry);
 }
 
+/// A timeout and two refusals, as the mode switch's caller notes them: a run of three.
+fn a_run_of_three(state: &PowerState) {
+    assert_eq!(state.note_switch_failure(true), Some(1));
+    assert_eq!(state.note_switch_failure(false), Some(2));
+    assert_eq!(state.note_switch_failure(false), Some(3));
+}
+
+/// A run of failures starts only with a timeout; any failure goes on with it, a timeout too.
+#[test]
+fn a_run_of_failures_starts_with_a_timeout() {
+    let state = ready();
+    assert_eq!(state.note_switch_failure(false), None);
+    assert_eq!(state.note_switch_failure(false), None);
+    a_run_of_three(&state);
+    assert_eq!(state.note_switch_failure(true), Some(4));
+}
+
+/// The run belongs to its epoch and to the unconfigured device: it ends when the device leaves D0,
+/// when the source closes or is query-removed, and when a configuring switch succeeds. A switch
+/// that fails leaves it to its caller.
+#[test]
+fn the_run_ends_with_its_epoch_or_a_configuration() {
+    let state = ready();
+    a_run_of_three(&state);
+    state.leave_d0();
+    assert_eq!(state.note_switch_failure(false), None, "leaving D0");
+
+    let state = ready();
+    a_run_of_three(&state);
+    assert!(state.close_open_source());
+    assert_eq!(state.note_switch_failure(false), None, "closing the source");
+
+    let state = ready();
+    a_run_of_three(&state);
+    state.query_remove_source();
+    assert_eq!(state.note_switch_failure(false), None, "a query-remove");
+
+    let state = ready();
+    a_run_of_three(&state);
+    let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+    assert!(state.finish_mode_switch(claimed, true).configured);
+    assert_eq!(state.note_switch_failure(false), None, "a configuration");
+
+    let state = ready();
+    a_run_of_three(&state);
+    let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+    assert!(state.finish_mode_switch(claimed, false).retry);
+    assert_eq!(state.note_switch_failure(false), Some(4), "a failed switch");
+}
+
 /// A caller that finds the claim taken leaves its request; the holder's release asks for the work
 /// item, which then configures the device.
 #[test]
@@ -158,6 +208,78 @@ fn another_report_asks_the_work_item_for_the_switch_again() {
         state.begin_mode_switch(SwitchCaller::WorkItem),
         SwitchStart::Idle
     );
+}
+
+/// Whether a report's request for the switch is in the word.
+fn switch_wanted(state: &PowerState) -> bool {
+    state.word.load(Ordering::SeqCst) & SWITCH_WANTED != 0
+}
+
+/// A switch of either kind that succeeds while nothing changed answers the reports that asked
+/// for a switch while it was sent; one that fails leaves the request for the work item. A `D0Exit`
+/// or the source's closing drops the requests made before it, and leaves one made after it while
+/// the overtaken switch is sent. Before, every such request ran the work item once more.
+#[test]
+fn a_switch_that_succeeds_answers_the_requests_made_while_it_was_sent() {
+    // A configuring switch.
+    let state = ready();
+    let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+    state.request_mode_switch();
+    let finished = state.finish_mode_switch(claimed, true);
+    assert!(finished.configured && !finished.rerun);
+    assert!(!switch_wanted(&state));
+    assert_eq!(
+        state.begin_mode_switch(SwitchCaller::WorkItem),
+        SwitchStart::Configured
+    );
+
+    // The same switch, failed.
+    let state = ready();
+    let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+    state.request_mode_switch();
+    let finished = state.finish_mode_switch(claimed, false);
+    assert!(finished.retry && finished.rerun);
+    assert!(switch_wanted(&state));
+
+    // The same switch, overtaken by a power cycle.
+    let state = ready();
+    let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+    state.leave_d0();
+    state.enter_d0();
+    state.request_mode_switch();
+    let finished = state.finish_mode_switch(claimed, true);
+    assert!(!finished.configured && finished.rerun);
+    assert!(switch_wanted(&state));
+
+    // A switch sent again to a configured device.
+    let state = ready();
+    let claimed = ticket(state.begin_mode_switch(SwitchCaller::Configure));
+    assert!(state.finish_mode_switch(claimed, true).configured);
+    state.request_mode_switch();
+    let again = ticket(state.begin_mode_switch(SwitchCaller::WorkItem));
+    state.request_mode_switch();
+    assert!(!state.finish_mode_switch(again, true).rerun);
+    assert!(!switch_wanted(&state));
+    assert_eq!(
+        state.begin_mode_switch(SwitchCaller::WorkItem),
+        SwitchStart::Configured
+    );
+
+    // The same switch, failed.
+    state.request_mode_switch();
+    let again = ticket(state.begin_mode_switch(SwitchCaller::WorkItem));
+    state.request_mode_switch();
+    assert!(state.finish_mode_switch(again, false).rerun);
+    assert!(switch_wanted(&state));
+    assert!(state.load().configured());
+
+    // The same switch, overtaken by the closing of the source and its return.
+    let again = ticket(state.begin_mode_switch(SwitchCaller::WorkItem));
+    assert!(state.close_open_source());
+    open_source(&state);
+    state.request_mode_switch();
+    assert!(state.finish_mode_switch(again, true).rerun);
+    assert!(switch_wanted(&state));
 }
 
 #[test]

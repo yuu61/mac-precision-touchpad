@@ -228,6 +228,7 @@ impl World {
         let power = PowerState {
             word: AtomicU32::new(world.word),
             read_failures: FailureRun::new(),
+            timed_out_run: FailureRun::new(),
         };
         let mut outcomes = vec![true];
         match op {
@@ -312,6 +313,7 @@ impl World {
             let power = PowerState {
                 word: AtomicU32::new(power.word.load(Ordering::SeqCst)),
                 read_failures: FailureRun::new(),
+                timed_out_run: FailureRun::new(),
             };
             if op == Op::Finish {
                 let held = resumed.held.take().unwrap();

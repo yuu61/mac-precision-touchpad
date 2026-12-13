@@ -73,7 +73,9 @@ bytes) cannot be declared as it is. The filter pads it (`interrupt.rs`, [`pad_in
 
 `AmtPtpHidFilter` reverses it ([`unpad_report`]): a multitouch report gets its real length back; a
 marker becomes a one-byte report of the original ID, which makes it send the mode switch again (the
-recovery after the trackpad's power switch, PR #10). The battery report still reaches `Col02`.
+recovery after the trackpad's power switch, PR #10), unless a switch that succeeds was being sent; it
+flushes the markers HIDCLASS queued before the device was configured (HF-B8 in the
+[HidFilter record](hidfilter.md#decisions-per-spec-bug)). The battery report still reaches `Col02`.
 
 A transfer is padded only when all of these hold:
 

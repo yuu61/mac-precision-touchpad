@@ -31,7 +31,8 @@ pub(super) const CONFIGURED: u32 = 1 << 3;
 /// A caller holds the mode-switch claim.
 const SENDING: u32 = 1 << 4;
 /// A report other than the multitouch report arrived while the device is configured: the recovery
-/// work item sends the mode switch again.
+/// work item sends the mode switch again. A switch that succeeds answers the reports that arrived
+/// while it was sent.
 const SWITCH_WANTED: u32 = 1 << 5;
 /// A caller that would have configured the device found the claim taken, or the source reopened
 /// after a cancelled removal: the recovery work item configures it.
@@ -175,7 +176,8 @@ impl SwitchTicket {
 pub struct SwitchFinished {
     /// The device is now configured: issue the backlog of reads.
     pub(crate) configured: bool,
-    /// The switch failed while nothing changed: start the recovery timer (2 s).
+    /// The switch failed while nothing changed: start the recovery timer (2 s, or 300 ms from a
+    /// timeout on: `PowerState::note_switch_failure`).
     pub(crate) retry: bool,
     /// Another caller asked for a switch meanwhile: queue the recovery work item.
     pub(crate) rerun: bool,
@@ -188,6 +190,9 @@ pub struct PowerState {
     /// Lower reads of the current epoch that failed in a row: any other completion, a new epoch and
     /// a successful configuration reset it.
     read_failures: FailureRun,
+    /// Configuring mode switches of the current epoch that failed since one timed out (not in C):
+    /// a new epoch and a successful configuration end the run.
+    timed_out_run: FailureRun,
 }
 
 impl PowerState {
@@ -204,6 +209,7 @@ impl PowerState {
         Self {
             word: AtomicU32::new(configured | phase.bits()),
             read_failures: FailureRun::new(),
+            timed_out_run: FailureRun::new(),
         }
     }
 
@@ -228,6 +234,26 @@ impl PowerState {
         self.read_failures.reset();
     }
 
+    /// A configuring mode switch failed and asked for the timer. A switch that `timed_out` starts a
+    /// run of failures, or goes on with the one running, and so does any failure while one runs:
+    /// returns the length of the run with this failure (saturating), or `None` when no run is
+    /// running and the switch failed otherwise.
+    ///
+    /// The caller has just released the mode-switch claim (`finish_mode_switch`), so this races
+    /// with the next epoch and the next switch. A timeout counted after a `leave` starts a run of
+    /// one in the new epoch, whose failures then get the short retry up to the limit; another
+    /// switch that fails meanwhile can be counted first. Either only changes the due time of a
+    /// retry.
+    pub(crate) fn note_switch_failure(&self, timed_out: bool) -> Option<u32> {
+        (timed_out || self.timed_out_run.count() > 0).then(|| self.timed_out_run.note_failure())
+    }
+
+    /// The runs of failed reads and failed switches end: a new epoch, or the device configured.
+    fn end_runs(&self) {
+        self.note_read_completion();
+        self.timed_out_run.reset();
+    }
+
     /// Applies `f` to the word until it holds; returns the word it replaced.
     fn update(&self, mut f: impl FnMut(u32) -> u32) -> u32 {
         let mut current = self.word.load(Ordering::SeqCst);
@@ -244,8 +270,8 @@ impl PowerState {
         }
     }
 
-    /// `w` with the device no longer configured, in a new epoch: the requests and the count of
-    /// failed reads belong to the old one (the caller resets the count).
+    /// `w` with the device no longer configured, in a new epoch: the requests and the runs of
+    /// failed reads and failed switches belong to the old one (the caller ends them).
     const fn left(w: u32) -> u32 {
         (w & !(CONFIGURED | SWITCH_WANTED | CONFIGURE_WANTED)).wrapping_add(EPOCH_STEP)
     }
@@ -253,7 +279,7 @@ impl PowerState {
     /// [`Self::left`], with `change` applied, in one step.
     fn leave(&self, change: impl Fn(u32) -> u32) {
         let _previous = self.update(|w| Self::left(change(w)));
-        self.note_read_completion();
+        self.end_runs();
     }
 
     /// `D0Entry`: the device is in D0.
@@ -342,7 +368,7 @@ impl PowerState {
         });
         let closed = matches!(SourcePhase::of(previous), SourcePhase::Open);
         if closed {
-            self.note_read_completion();
+            self.end_runs();
         }
         closed
     }
@@ -414,7 +440,10 @@ impl PowerState {
     /// A configuring switch that succeeded marks the device configured, if nothing changed since the
     /// claim (no `D0Exit`, the source not closed). One that failed while nothing changed asks for
     /// the recovery timer, which answers a request of a caller that found the claim taken as well.
-    /// A request left in the word asks for the recovery work item.
+    /// A switch of either kind that succeeded while nothing changed also answers the reports that
+    /// asked for a switch while it was sent: they were mostly sent before the trackpad took the
+    /// switch, and one that is still in mouse mode asks again with its next report. A request left
+    /// in the word asks for the recovery work item.
     pub(crate) fn finish_mode_switch(
         &self,
         ticket: SwitchTicket,
@@ -431,11 +460,14 @@ impl PowerState {
             if configured(w) || retry(w) {
                 next &= !CONFIGURE_WANTED;
             }
+            if succeeded && current(w) {
+                next &= !SWITCH_WANTED;
+            }
             next
         };
         let previous = self.update(next);
         if configured(previous) {
-            self.note_read_completion();
+            self.end_runs();
         }
         SwitchFinished {
             configured: configured(previous),
