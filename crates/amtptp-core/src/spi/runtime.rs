@@ -53,7 +53,7 @@ impl DeviceRuntime {
     }
 
     /// The PTP flags (`PtpInputOn`, `PtpReportButton`, `PtpReportTouch`) that `SET_FEATURE` writes
-    /// ([`crate::spi::feature::set_feature`]).
+    /// ([`crate::spi::io::dispatch_internal_ioctl`]).
     pub const fn reporting(&self) -> &ReportingState {
         &self.reporting
     }

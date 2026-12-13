@@ -3,13 +3,12 @@
 //! of `D0Entry`, the reporting clock, contact tracking and the mode-0 gate.
 
 use super::two_finger_packet;
+use crate::dispatch::set_report;
 use crate::fake::FakeHw;
 use crate::model::{Usb, UsbFramework};
 use amtptp_core::domain::Reporting;
-use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::Completion;
 use amtptp_core::io::pipeline::park_upper_read;
-use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::reader::{Packet, interrupt_packet};
 use amtptp_usb_bt::usb::state::DeviceState;
@@ -69,13 +68,7 @@ fn selective_reporting_shapes_the_input_report() {
     packet[31] = 0x01;
     for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
         let switches = [0x06, bits];
-        let c = set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x06, &switches)),
-            &state,
-            &mut hw,
-            &mut io,
-        );
+        let c = set_report(&mut io, &state, &mut hw, 0x06, &switches);
         assert_eq!(c, Completion::status(0));
         // With surface reports off, the contacts the host saw last are forgotten.
         if contacts == 0 {
@@ -103,13 +96,7 @@ fn d0_entry_switches_the_mode_after_selective_reporting_off() {
     assert_eq!(lifecycle::prepare_hardware(&state, &mut hw), 0);
     let set_switches = |hw: &mut FakeHw, bits: u8| {
         let switches = [0x06, bits];
-        set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x06, &switches)),
-            &state,
-            hw,
-            &mut Usb::default(),
-        )
+        set_report(&mut Usb::default(), &state, hw, 0x06, &switches)
     };
     assert_eq!(set_switches(&mut hw, 0x00), Completion::status(0));
     assert_eq!(
@@ -224,13 +211,7 @@ fn multi_finger_tracking_liftoff_and_mode0_gate() {
     // and leaves the read parked.
     let mode0 = [0x04_u8, 0x00];
     assert_eq!(
-        set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x04, &mode0)),
-            &state,
-            &mut hw,
-            &mut io,
-        ),
+        set_report(&mut io, &state, &mut hw, 0x04, &mode0),
         Completion::status(0)
     );
     assert!(!state.wellspring_mode_on());

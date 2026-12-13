@@ -7,9 +7,10 @@
 //!
 //! - [`config`]: `Bcm5974ConfigTable` and the PID lookup (unknown PIDs get the 0xFFFF fallback row).
 //! - [`state`]: the shared per-device state (the non-handle part of `DEVICE_CONTEXT`), all atomics.
-//! - [`hid`]: report/HID descriptors, device attributes, the internal-IOCTL routing and the synchronous
-//!   descriptor/attribute handlers.
-//! - [`feature`]: `GET_FEATURE` / `SET_FEATURE` (`HID_XFER_PACKET`) handling.
+//! - [`dispatch`]: the internal-IOCTL dispatchers of the default and passive-level queues, over
+//!   [`dispatch::UsbRequests`] and the shared handlers of `amtptp_core::io::requests`.
+//! - [`hid`]: the HID descriptor, the report descriptors, the device attributes and the USB strings.
+//! - [`feature`]: what a `SET_FEATURE` changes (the input mode switch, the selective reporting).
 //! - [`wellspring`]: the wellspring mode switch (two HID class control transfers) over
 //!   [`wellspring::ControlTransfer`].
 //! - [`input`]: reader packet → 50-byte PTP input report and `ScanTime`.
@@ -19,7 +20,6 @@
 //!   readers-failed and `EvtIoStop` decisions, and the reader configuration.
 //! - [`mode`]: the report mode the host asked for, the one the trackpad is in, and whether the device
 //!   is in D0.
-//! - [`output`]: the request output buffer as written by `WdfMemoryCopyFromBuffer` ([`output::OutputMemory`]).
 //!
 //! The Rust port originally preserved observable C behaviors such as wLength 4, `DATA_ERROR` for 6+
 //! fingers, and Information 0 for `GET/SET_FEATURE`. The reporting code now uses the PTP Scan Time
@@ -41,24 +41,16 @@
 //!   [`lifecycle::UsbHardware`] (+ [`wellspring::ControlTransfer`]) on a small per-call struct that wraps
 //!   the device's WDF handles, then return [`lifecycle::prepare_hardware`], [`lifecycle::d0_entry`] or
 //!   [`lifecycle::d0_exit`]. `D0Entry` and `D0Exit` also take the reader's calls ([`reader::ReaderIo`]).
-//! - **`EvtIoInternalDeviceControl`** (default queue): `match` [`hid::route_internal_ioctl`]:
-//!   - descriptor / report descriptor: `WdfRequestRetrieveOutputMemory` → `WDFMEMORY` wrapper implementing
-//!     [`output::OutputMemory`] with `WdfMemoryCopyFromBuffer` (or `Err(status)`) →
-//!     [`hid::get_hid_descriptor_to`] / `hid::get_report_descriptor_to`;
-//!   - attributes: `WdfRequestRetrieveOutputBuffer(.., 32, ..)` → [`hid::get_device_attributes`] with
-//!     [`state::DeviceState::usb_device_ids`];
-//!   - strings: query the USB descriptor in the requested language and include the NUL terminator;
-//!   - `READ_REPORT`: `amtptp_core::io::pipeline::park_upper_read`
-//!     (`WdfRequestForwardToIoQueue(InputQueue)`; a read the queue refuses is completed with that status);
-//!   - `GET/SET_FEATURE`: [`feature::get_feature`] / [`feature::set_feature`] with the request's
-//!     Output/InputBufferLength and a closure that reads `Irp->UserBuffer` as `HID_XFER_PACKET`
-//!     (`SET_FEATURE` also takes the reader's calls, to forget the contacts);
-//!   - otherwise [`hid::not_supported`].
-//!
-//!   Complete every non-pending request like the C: `WdfRequestSetInformation(information)` only when
-//!   `information` is non-zero (the C calls it exactly on those paths), then `WdfRequestComplete(status)`.
-//!   (`WdfRequestCompleteWithInformation(status, 0)` would overwrite an incoming non-zero Information
-//!   that the C leaves in place.)
+//! - **`EvtIoInternalDeviceControl`** (default queue): [`dispatch::dispatch_internal_ioctl`] with
+//!   the request's `OutputBufferLength`; the passive-level queue's:
+//!   [`dispatch::dispatch_passive_ioctl`] with its `InputBufferLength` and the USB device's
+//!   [`wellspring::ControlTransfer`]. Both run on the reader's calls ([`reader::ReaderIo`],
+//!   `READ_REPORT` parks on the `InputQueue`) plus [`dispatch::UsbRequests`] and
+//!   `amtptp_core::io::requests::HidRequests`, and complete or hand on the request exactly once;
+//!   the glue traces what they return. `WdfRequestSetInformation` is called only on the paths
+//!   that set a non-zero `Information` (descriptors, attributes, a `GET_FEATURE` reply, a
+//!   string), as in C: `WdfRequestCompleteWithInformation(status, 0)` would overwrite an incoming
+//!   non-zero Information that the C leaves in place.
 //! - **Continuous reader completion** (≤ `DISPATCH_LEVEL`): [`reader::interrupt_packet`]. The mode-recovery
 //!   work item is [`reader::mode_recovery_work_item`], and the mode-retry timer
 //!   [`reader::mode_retry_timer`].
@@ -70,12 +62,12 @@
 //! Scan Time uses the counter sampled in the reader callback and the frequency cached at D0 entry.
 
 pub mod config;
+pub mod dispatch;
 pub mod feature;
 pub mod hid;
 pub mod input;
 pub mod lifecycle;
 pub mod mode;
-pub mod output;
 pub mod reader;
 pub mod state;
 pub mod wellspring;

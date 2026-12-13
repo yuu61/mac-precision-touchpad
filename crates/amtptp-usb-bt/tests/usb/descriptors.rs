@@ -14,9 +14,7 @@ use amtptp_core::hid::hidport::HID_XFER_PACKET_LEN;
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_usb_bt::ptp::report::{PTP_CONTACT_LEN, PTP_REPORT_LEN};
 use amtptp_usb_bt::usb::config::{CONFIG_TABLE, UsbModel, config_for_pid, reader_transfer_length};
-use amtptp_usb_bt::usb::hid::{
-    HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl,
-};
+use amtptp_usb_bt::usb::hid::{HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN};
 use amtptp_usb_bt::wellspring::input::TRACKPAD_FINGER_LEN;
 use common::{
     C_REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_DELTA, Record, Tally, hex, in_c_table, load, num,
@@ -164,7 +162,11 @@ fn descriptors_fixture() {
                 if let Some(c) = ioctl_code(name) {
                     assert_eq!(c, code, "{name}");
                 }
-                assert_eq!(route_internal_ioctl(code), expected_route(name), "{name}");
+                assert_eq!(
+                    InternalIoctl::from_code(code),
+                    expected_route(name),
+                    "{name}"
+                );
                 tally.add("ioctl_code");
             }
             "config_row" => {

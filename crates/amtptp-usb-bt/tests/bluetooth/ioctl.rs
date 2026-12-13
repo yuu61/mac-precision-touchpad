@@ -6,7 +6,8 @@
 
 use super::common;
 
-use super::model::{Feature, completed, device, hid_strings, upper};
+use super::model::framework::requests::XferPacket;
+use super::model::{completed, device, hid_strings, upper};
 use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use amtptp_usb_bt::bluetooth::{DeviceState, REPORT_DESCRIPTOR};
 use common::*;
@@ -32,12 +33,12 @@ fn replay_ioctl_routing() {
         // The output buffer is `outlen` bytes prefilled with 0xCC.
         let req = upper(&mut m, outlen, 0xCC);
         let feature = match code {
-            IOCTL_HID_GET_FEATURE => Some(Feature::new(0x07, vec![0; 3], 3)),
-            IOCTL_HID_SET_FEATURE => Some(Feature::new(0x04, vec![0x04, 0x03], 2)),
+            IOCTL_HID_GET_FEATURE => Some(XferPacket::new(0x07, 3, vec![0; 3])),
+            IOCTL_HID_SET_FEATURE => Some(XferPacket::new(0x04, 2, vec![0x04, 0x03])),
             _ => None,
         };
         if let Some(feature) = feature {
-            m.ext.features.insert(req, feature);
+            m.fw.packets.insert(req, feature);
         }
         if code == IOCTL_HID_GET_STRING {
             // The source's product string, "Magic Trackpad" and its NUL in UTF-16: 30 bytes.

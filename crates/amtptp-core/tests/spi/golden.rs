@@ -4,17 +4,25 @@
 
 mod descriptors;
 
-use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
+use amtptp_core::domain::{Contact, ContactMatching, ContactTracker, report_input};
 use amtptp_core::hid::descriptor::SPI_CONTACT_ID_LOGICAL_MAX;
 use amtptp_core::hid::feature::HQA_REPORT;
-use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket};
+use amtptp_core::hid::ioctl::{IOCTL_HID_GET_FEATURE, IOCTL_HID_SET_FEATURE};
 use amtptp_core::hid::status::*;
 use amtptp_core::spi::device::{APPLE_VENDOR_ID, lookup_trackpad};
-use amtptp_core::spi::feature::{check_xfer_packet, get_feature, set_feature};
 use amtptp_core::spi::input::{SpiPacket, build_report, lower_read_length};
 use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::wire::{POOL_TAG, with_set_state_packet};
+
+use crate::model::Device;
+use crate::model::framework::requests::XferPacket;
+
+/// `IOCTL_HID_SET_FEATURE` with `report` through the driver's dispatcher: its status.
+fn set_feature(dev: &mut Device, report: &[u8]) -> NtStatus {
+    let packet = XferPacket::new(report[0], report.len(), report.to_vec());
+    dev.feature(IOCTL_HID_SET_FEATURE, 16, Some(packet)).1
+}
 
 fn packet_with_fingers(n: u8, click: u8, fingers: &[(i16, i16, i16, i16, i16)]) -> Vec<u8> {
     let mut b = vec![0_u8; 1024];
@@ -119,17 +127,12 @@ fn selective_reporting_shapes_the_input_report() {
     let info = lookup_trackpad(APPLE_VENDOR_ID, 0x0272).unwrap();
     let pkt = packet_with_fingers(1, 1, &[(100, 2000, 800, 600, 30)]);
     for (bits, contacts, button) in [(0_u8, 0_u8, 0_u8), (1, 1, 0), (2, 0, 1), (3, 1, 1)] {
-        let rt = DeviceRuntime::new();
-        rt.restart_clock(10_000_000);
+        let mut dev = Device::unprepared();
+        dev.rt.restart_clock(10_000_000);
         let mut tracker = ContactTracker::new();
-        assert_eq!(
-            set_feature(
-                rt.reporting(),
-                &SetFeaturePacket::from_report(6, &[6, bits])
-            ),
-            STATUS_SUCCESS
-        );
-        let r = rt
+        assert_eq!(set_feature(&mut dev, &[6, bits]), STATUS_SUCCESS);
+        let r = dev
+            .rt
             .complete_lower_read(info, &mut tracker, 76, &pkt, || 0)
             .unwrap();
         assert_eq!(
@@ -143,8 +146,9 @@ fn selective_reporting_shapes_the_input_report() {
             assert_eq!(r[1..6], [0x03, 0xF2, 0x12, 0x7A, 0x12]);
         }
         // A restart (PrepareHardware) restores both switches.
-        rt.reporting().reset();
-        let r = rt
+        dev.rt.reporting().reset();
+        let r = dev
+            .rt
             .complete_lower_read(info, &mut tracker, 76, &pkt, || 0)
             .unwrap();
         assert_eq!((r[28], r[29]), (1, 1));
@@ -284,30 +288,30 @@ fn multi_finger_tracking_and_liftoff_frame() {
 fn input_mode_feature_gates_spi_reporting() {
     let info = lookup_trackpad(APPLE_VENDOR_ID, 0x0272).unwrap();
     let pkt = packet_with_fingers(1, 1, &[(100, 2000, 800, 600, 30)]);
-    let rt = DeviceRuntime::new();
-    rt.restart_clock(10_000_000);
+    let mut dev = Device::unprepared();
+    dev.rt.restart_clock(10_000_000);
     let mut contacts = ContactTracker::new();
 
     // Fresh runtime starts in PTP mode (input_on = true).
-    let r = rt
+    let r = dev
+        .rt
         .complete_lower_read(info, &mut contacts, 76, &pkt, || 0)
         .unwrap();
     assert_eq!((r[28], r[29]), (1, 1));
 
     // Mode 0 (mouse collection) gates both surface and button reporting.
-    assert_eq!(
-        set_feature(rt.reporting(), &SetFeaturePacket::from_report(4, &[4, 0])),
-        STATUS_SUCCESS
-    );
+    assert_eq!(set_feature(&mut dev, &[4, 0]), STATUS_SUCCESS);
     contacts.reset();
-    let r_off = rt
+    let r_off = dev
+        .rt
         .complete_lower_read(info, &mut contacts, 76, &pkt, || 0)
         .unwrap();
     assert_eq!((r_off[28], r_off[29]), (0, 0));
 
     // PrepareHardware reset restores input_on = true alongside selective reporting.
-    rt.reporting().reset();
-    let r_on = rt
+    dev.rt.reporting().reset();
+    let r_on = dev
+        .rt
         .complete_lower_read(info, &mut contacts, 76, &pkt, || 0)
         .unwrap();
     assert_eq!((r_on[28], r_on[29]), (1, 1));
@@ -383,30 +387,75 @@ fn set_state_buffer_spec_6_2() {
 
 #[test]
 fn feature_checks_spec_4_6() {
-    assert_eq!(check_xfer_packet(15, false), Err(STATUS_BUFFER_TOO_SMALL));
+    let mut dev = Device::unprepared();
+    let mut get = |length, packet| dev.feature(IOCTL_HID_GET_FEATURE, length, packet).1;
+    assert_eq!(get(15, None), STATUS_BUFFER_TOO_SMALL);
+    assert_eq!(get(16, None), STATUS_INVALID_DEVICE_REQUEST);
     assert_eq!(
-        check_xfer_packet(16, false),
-        Err(STATUS_INVALID_DEVICE_REQUEST)
-    );
-    assert_eq!(check_xfer_packet(16, true), Ok(()));
-    let get = |report_id, report_buffer_len| {
-        get_feature(GetFeaturePacket {
-            report_id,
-            report_buffer_len,
-            report_buffer_present: true,
-        })
-    };
-    assert_eq!(get(9, 4).status, STATUS_NOT_SUPPORTED);
-    assert_eq!(get(8, 256).status, STATUS_INVALID_BUFFER_SIZE);
-    assert_eq!(get(8, 257).write, HQA_REPORT);
-    let rt = DeviceRuntime::new();
-    assert_eq!(
-        set_feature(
-            rt.reporting(),
-            &SetFeaturePacket::from_report(9, &[9, 1, 2, 0])
-        ),
+        get(16, Some(XferPacket::new(9, 4, vec![0; 4]))),
         STATUS_NOT_SUPPORTED
     );
+    assert_eq!(
+        get(16, Some(XferPacket::new(8, 256, vec![0; 256]))),
+        STATUS_INVALID_BUFFER_SIZE
+    );
+    let hqa = Some(XferPacket::new(8, 257, vec![0; 257]));
+    let (request, status) = dev.feature(IOCTL_HID_GET_FEATURE, 16, hqa);
+    assert_eq!(status, STATUS_SUCCESS);
+    assert_eq!(dev.io.report_buffer(request), Some(&HQA_REPORT[..]));
+    assert_eq!(set_feature(&mut dev, &[9, 1, 2, 0]), STATUS_NOT_SUPPORTED);
+}
+
+/// One touching contact in the tracker of `dev`, as a delivered report leaves it.
+fn touch(dev: &mut Device) {
+    let _frame = report_input(
+        &mut dev.io.pipeline.delivery.contacts,
+        ContactMatching::Position,
+        &[Contact {
+            tip_switch: true,
+            confidence: true,
+            ..Contact::EMPTY
+        }],
+        false,
+        Reporting::POWER_ON,
+    );
+    assert!(dev.io.pipeline.delivery.contacts.has_active_contacts());
+}
+
+/// A `SET_FEATURE` whose packet was read forgets the contacts the host last saw while surface
+/// reports are off (mouse mode, or the Surface Switch off), as the host is sent none then; one
+/// that leaves them on keeps them.
+#[test]
+fn surface_reports_off_forget_the_contacts() {
+    for (report, forgotten) in [
+        (&[6_u8, 0][..], true),
+        (&[6, 2], true),
+        (&[6, 1], false),
+        (&[6, 3], false),
+        (&[4, 0], true),
+        (&[4, 3], false),
+    ] {
+        let mut dev = Device::unprepared();
+        touch(&mut dev);
+        assert_eq!(set_feature(&mut dev, report), STATUS_SUCCESS, "{report:?}");
+        assert_eq!(
+            dev.io.pipeline.delivery.contacts.has_active_contacts(),
+            !forgotten,
+            "{report:?}"
+        );
+    }
+    // With surface reports off: a packet that is read but does not decode forgets them too, as
+    // before C01; one that is not read keeps them.
+    let mut dev = Device::unprepared();
+    assert_eq!(set_feature(&mut dev, &[6, 0]), STATUS_SUCCESS);
+    touch(&mut dev);
+    assert_eq!(set_feature(&mut dev, &[9, 0]), STATUS_NOT_SUPPORTED);
+    assert!(!dev.io.pipeline.delivery.contacts.has_active_contacts());
+    touch(&mut dev);
+    let packet = XferPacket::new(6, 2, vec![6, 0]);
+    let (_, status) = dev.feature(IOCTL_HID_SET_FEATURE, 15, Some(packet));
+    assert_eq!(status, STATUS_BUFFER_TOO_SMALL);
+    assert!(dev.io.pipeline.delivery.contacts.has_active_contacts());
 }
 
 #[test]

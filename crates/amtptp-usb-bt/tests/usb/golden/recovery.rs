@@ -2,14 +2,13 @@
 
 use super::report;
 use crate::common::hex;
+use crate::dispatch::set_report;
 use crate::fake::FakeHw;
 use crate::model::Usb;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
-use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::Completion;
 use amtptp_usb_bt::usb::config::config_for_pid;
-use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::input::{PacketAction, parse_packet};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
@@ -80,13 +79,7 @@ fn legacy_recovery_obeys_input_mode_and_power() {
     assert!(register.contains("out:2109020301000400:02000000"));
     assert!(register.ends_with("out:2109020301000400:02010000:00000000"));
     assert_eq!(
-        set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(4, &[4, 0])),
-            &state,
-            &mut hw,
-            &mut Usb::default()
-        ),
+        set_report(&mut Usb::default(), &state, &mut hw, 4, &[4, 0]),
         Completion::success(0)
     );
     let _mouse = hw.take_logs();

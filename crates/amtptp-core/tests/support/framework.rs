@@ -19,6 +19,12 @@ use amtptp_core::io::pipeline::{
     Clock, Delivery, LockedIo, LockedReads, LowerReads, ReadPipeline, UpperReads,
 };
 use amtptp_core::io::read_tracker::ReadTicket;
+use amtptp_core::io::requests::RequestOutput;
+
+#[path = "requests.rs"]
+pub mod requests;
+
+use requests::XferPacket;
 
 /// A lower read: `l<n>` in the call log.
 pub type Read = u32;
@@ -82,6 +88,10 @@ pub struct Framework {
     pub frequency: i64,
     /// `WdfRequestRetrieveOutputMemory` fails with this status.
     pub output_memory_fault: Option<NtStatus>,
+    /// The packets of the feature requests; a request without one has a NULL `UserBuffer`.
+    pub packets: BTreeMap<Upper, XferPacket>,
+    /// How many times the driver read a packet (`WdfRequestWdmGetIrp`, then `Irp->UserBuffer`).
+    pub packet_reads: usize,
     /// The pipeline lock is held.
     pub locked: bool,
 }
@@ -96,6 +106,8 @@ impl Framework {
             counter: 10_000_000,
             frequency: 10_000_000,
             output_memory_fault: None,
+            packets: BTreeMap::new(),
+            packet_reads: 0,
             locked: false,
         }
     }
@@ -175,9 +187,6 @@ impl Clock for Framework {
 }
 
 impl LockedIo for Framework {
-    type Upper = Upper;
-    type Output = Upper;
-
     fn retrieve_parked_read(&mut self) -> Result<Upper, NtStatus> {
         self.require_lock("the manual queue is only read under the lock");
         if let Some(upper) = self.parked.pop_front() {
@@ -191,38 +200,45 @@ impl LockedIo for Framework {
             Err(STATUS_NO_MORE_ENTRIES)
         }
     }
+}
 
-    fn retrieve_output_memory(&mut self, upper: Upper) -> Result<Upper, NtStatus> {
+impl RequestOutput for Framework {
+    type Request = Upper;
+    type Memory = Upper;
+
+    fn retrieve_output_memory(&mut self, request: Upper) -> Result<Upper, NtStatus> {
         let fault = self.output_memory_fault;
-        let read = self.open_upper(upper);
+        let read = self.open_upper(request);
         let status = fault.or_else(|| read.output.is_empty().then_some(STATUS_BUFFER_TOO_SMALL));
         self.call(format!(
-            "WdfRequestRetrieveOutputMemory(u{upper})={}",
+            "WdfRequestRetrieveOutputMemory(u{request})={}",
             st(status.unwrap_or(0))
         ));
-        status.map_or(Ok(upper), Err)
+        status.map_or(Ok(request), Err)
     }
 
-    fn copy_to_memory(&mut self, memory: Upper, report: &[u8]) -> NtStatus {
+    fn copy_to_memory(&mut self, memory: Upper, bytes: &[u8]) -> NtStatus {
         let read = self.open_upper(memory);
-        let status = match read.output.get_mut(..report.len()) {
+        let status = match read.output.get_mut(..bytes.len()) {
             Some(destination) => {
-                destination.copy_from_slice(report);
+                destination.copy_from_slice(bytes);
                 0
             }
             None => STATUS_BUFFER_TOO_SMALL,
         };
         self.call(format!(
             "WdfMemoryCopyFromBuffer(u{memory},len={})={}",
-            report.len(),
+            bytes.len(),
             st(status)
         ));
         status
     }
 
-    fn set_information(&mut self, upper: Upper, information: usize) {
-        self.open_upper(upper).information = information;
-        self.call(format!("WdfRequestSetInformation(u{upper},{information})"));
+    fn set_information(&mut self, request: Upper, information: usize) {
+        self.open_upper(request).information = information;
+        self.call(format!(
+            "WdfRequestSetInformation(u{request},{information})"
+        ));
     }
 }
 
@@ -328,6 +344,27 @@ impl<X, S> Model<X, S> {
             },
         );
         upper
+    }
+
+    /// A new feature request: `packet` behind its `UserBuffer` (`None`: NULL).
+    pub fn new_feature_request(&mut self, packet: Option<XferPacket>) -> Upper {
+        let request = self.new_upper(Vec::new());
+        if let Some(packet) = packet {
+            self.fw.packets.insert(request, packet);
+        }
+        request
+    }
+
+    /// `reportBuffer` of the packet of `request` as it is now.
+    pub fn report_buffer(&self, request: Upper) -> Option<&[u8]> {
+        self.fw.packets.get(&request)?.report_buffer.as_deref()
+    }
+
+    /// The packet of `request`, read through `Irp->UserBuffer` (a getter: counted in
+    /// [`Framework::packet_reads`], not logged).
+    fn read_packet(&mut self, request: Upper) -> Option<&XferPacket> {
+        self.fw.packet_reads += 1;
+        self.fw.packets.get(&request)
     }
 
     /// The lower driver completes pending read `read`: returns what its completion routine gets.

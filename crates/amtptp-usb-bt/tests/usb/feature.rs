@@ -2,19 +2,18 @@
 //! including the wire bytes and WDF call order of the wellspring mode switch.
 
 use super::common;
+use super::dispatch;
 
 use super::fake::{FakeHw, normalize_ops};
 use super::model::Usb;
+use super::model::framework::requests::XferPacket;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_REPORTMODE};
 use amtptp_core::hid::feature::{
     DEVICE_CAPS_REPORT, HQA_REPORT, HQA_REPORT_LEN, switches_from_byte,
 };
-use amtptp_core::hid::feature::{GetFeaturePacket, SET_FEATURE_READ_LEN, SetFeaturePacket};
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
-use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
-use amtptp_usb_bt::usb::hid::route_internal_ioctl;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
 use common::{Record, Tally, hex, kv, load, num, status, status_str, to_hex};
@@ -71,62 +70,31 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
         buf[1] = m;
     }
     let null_user_buffer = r.req("userbuffer") == "null";
-    let mut irp_read = false;
+    // The glue writes a reply to the start of reportBuffer, inside reportBufferLen, and copies
+    // min(reportBufferLen, 2) bytes of a SET; the allocation holds them (set-mode-rblen-64-*: 8
+    // bytes for a declared 64). The model fails a write past either and panics on such a read.
+    let packet = (!null_user_buffer).then(|| XferPacket::new(report_id, rblen, buf.clone()));
 
     let code = num(r.req("ioctl")) as u32;
-    let completion = match (r.req("kind"), route_internal_ioctl(code)) {
+    let mut io = Usb::default();
+    let (request, completion) = match (r.req("kind"), InternalIoctl::from_code(code)) {
         ("get_feature", InternalIoctl::GetFeature) => {
             let outlen = num(r.req("outlen")) as usize;
-            let packet = GetFeaturePacket {
-                report_id,
-                report_buffer_len: u32::try_from(rblen).expect("rblen"),
-                report_buffer_present: true,
-            };
-            get_feature(
-                outlen,
-                || {
-                    irp_read = true;
-                    (!null_user_buffer).then_some(packet)
-                },
-                // The glue writes the reply to the start of reportBuffer, inside reportBufferLen; the
-                // allocation holds it.
-                |report| {
-                    assert!(report.len() <= rblen, "{id}: written past reportBufferLen");
-                    buf[..report.len()].copy_from_slice(report);
-                    true
-                },
-            )
+            dispatch::get_feature(&mut io, &state, outlen, packet)
         }
         ("set_feature", InternalIoctl::SetFeature) => {
             let inlen = num(r.req("inlen")) as usize;
-            // The glue copies min(reportBufferLen, 2) bytes of reportBuffer; the allocation holds
-            // them (set-mode-rblen-64-*: 8 bytes for a declared 64).
-            let take = rblen.min(SET_FEATURE_READ_LEN);
-            assert!(take <= actual, "{id}: read past the allocation");
-            let mut prefix = [0; SET_FEATURE_READ_LEN];
-            prefix[..take].copy_from_slice(&buf[..take]);
-            let packet = SetFeaturePacket {
-                report_id,
-                report_buffer_len: u32::try_from(rblen).expect("rblen"),
-                report: Some(prefix),
-            };
-            set_feature(
-                inlen,
-                || {
-                    irp_read = true;
-                    (!null_user_buffer).then_some(packet)
-                },
-                &state,
-                &mut hw,
-                &mut Usb::default(),
-            )
+            dispatch::set_feature(&mut io, &state, &mut hw, inlen, packet)
         }
         (kind, route) => panic!("{id}: {kind} routed to {route:?}"),
     };
+    if let Some(written) = io.report_buffer(request) {
+        buf = written.to_vec();
+    }
 
     let (hw_ops, wire) = hw.take_logs();
-    let mut ops = vec!["get_params".to_owned()];
-    if irp_read {
+    let mut ops = Vec::new();
+    if io.fw.packet_reads > 0 {
         ops.push("wdm_get_irp".to_owned());
     }
     ops.extend(hw_ops);
@@ -209,7 +177,10 @@ fn check(r: &Record, o: &Outcome) {
     assert_eq!(o.wsm_out, st_out["wsm"] == "1", "{id}: wsm");
     assert_eq!(o.gates_out, expected_gates(r, &st_out), "{id}: gates");
     assert_eq!(o.wire, r.req("wire"), "{id}: wire");
-    assert_eq!(o.ops, normalize_ops(r.req("ops")), "{id}: ops");
+    // C read the lengths with WdfRequestGetParameters; the port has them from the callback.
+    let mut c_ops = normalize_ops(r.req("ops"));
+    assert_eq!(c_ops.remove(0), "get_params", "{id}");
+    assert_eq!(o.ops, c_ops, "{id}: ops");
 }
 
 #[test]
@@ -338,12 +309,9 @@ fn a_null_set_report_buffer_follows_the_shared_rule() {
     ] {
         let (state, mut hw) = super::mode::started();
         let (mode, gates) = (state.mode(), state.reporting());
-        let packet = SetFeaturePacket {
-            report_id,
-            report_buffer_len,
-            report: None,
-        };
-        let completion = set_feature(16, || Some(packet), &state, &mut hw, &mut Usb::default());
+        let packet = XferPacket::null_report_buffer(report_id, report_buffer_len);
+        let (_, completion) =
+            dispatch::set_feature(&mut Usb::default(), &state, &mut hw, 16, Some(packet));
         let case = format!("0x{report_id:02x} reportBufferLen {report_buffer_len}");
         assert_eq!(completion, Completion::status(expected), "{case}");
         assert_eq!(hw.take_logs().1, "-", "{case}: no transfer");

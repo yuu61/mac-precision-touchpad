@@ -2,25 +2,25 @@
 
 use amtptp_core::domain::FeatureChange;
 use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket, decode_set_feature_packet};
-use amtptp_core::hid::status::{NtStatus, STATUS_INVALID_DEVICE_REQUEST};
+use amtptp_core::hid::status::NtStatus;
+use amtptp_core::io::requests::{HidRequests, RequestOutput};
 use amtptp_usb_bt::bluetooth::io::UpperRequests;
 use amtptp_usb_bt::hid_string::HidStrings;
 use tracelogging as tlg;
-use wdf_support::hid::{self as wdf_hid, XferPacket};
 use wdf_support::init::request_parameters_init;
 use wdf_support::ntstatus::NT_SUCCESS;
-use wdf_support::pipeline::RequestHandle;
-use wdk_sys::{ULONG_PTR, WDFMEMORY, call_unsafe_wdf_function_binding};
+use wdf_support::pipeline::{MemoryHandle, RequestHandle};
+use wdk_sys::call_unsafe_wdf_function_binding;
 
 use super::Filter;
 use crate::{KW_HID, KW_INPUT, PROVIDER};
 
-impl UpperRequests for Filter<'_> {
-    type OutputMemory = WDFMEMORY;
+impl RequestOutput for Filter<'_> {
+    type Request = RequestHandle;
+    type Memory = MemoryHandle;
 
-    fn retrieve_output_memory(&mut self, request: RequestHandle) -> Result<WDFMEMORY, NtStatus> {
-        // SAFETY: the dispatcher owns the live request; its output memory is used before completion.
-        let output = unsafe { wdf_hid::retrieve_output_memory(request.get()) };
+    fn retrieve_output_memory(&mut self, request: RequestHandle) -> Result<MemoryHandle, NtStatus> {
+        let output = self.requests.retrieve_output_memory(request);
         if let Err(status) = output {
             tlg::write_event!(
                 PROVIDER,
@@ -33,10 +33,8 @@ impl UpperRequests for Filter<'_> {
         output
     }
 
-    fn copy_to_memory(&mut self, memory: WDFMEMORY, bytes: &[u8]) -> NtStatus {
-        // SAFETY: the memory belongs to the pending request and is writable. The source is a
-        // static descriptor that cannot overlap it.
-        let status = unsafe { wdf_hid::copy_to_output_memory(memory, bytes) };
+    fn copy_to_memory(&mut self, memory: MemoryHandle, bytes: &[u8]) -> NtStatus {
+        let status = self.requests.copy_to_memory(memory, bytes);
         if !NT_SUCCESS(status) {
             tlg::write_event!(
                 PROVIDER,
@@ -50,38 +48,22 @@ impl UpperRequests for Filter<'_> {
     }
 
     fn set_information(&mut self, request: RequestHandle, information: usize) {
-        // ULONG_PTR is u64 on x64/ARM64 (the only targets): lossless.
-        let information = information as ULONG_PTR;
-        // SAFETY: `request` is a live request owned by the core (not yet completed).
-        unsafe {
-            call_unsafe_wdf_function_binding!(WdfRequestSetInformation, request.get(), information);
-        };
+        self.requests.set_information(request, information);
     }
+}
 
+impl HidRequests for Filter<'_> {
     fn retrieve_output_buffer(
         &mut self,
         request: RequestHandle,
         minimum_length: usize,
     ) -> Result<&mut [u8], NtStatus> {
-        // SAFETY: the dispatcher owns this live request and keeps it pending while the output is used.
-        let (buffer, _) =
-            unsafe { wdf_hid::retrieve_output_buffer(request.get(), minimum_length) }?;
-        if buffer.is_null() {
-            // Defensive (P2): KMDF does not return success with a NULL buffer for a non-zero
-            // minimum length; C would write through it.
-            return Err(STATUS_INVALID_DEVICE_REQUEST);
-        }
-        // SAFETY: on success WDF guarantees an output buffer of at least `minimum_length` bytes
-        // that belongs to the request until it is completed; the slice is used before completion
-        // (it borrows `self`) and nothing else references that memory meanwhile.
-        Ok(unsafe { core::slice::from_raw_parts_mut(buffer, minimum_length) })
+        self.requests
+            .retrieve_output_buffer(request, minimum_length)
     }
 
     fn get_feature_packet(&mut self, request: RequestHandle) -> Option<GetFeaturePacket> {
-        // SAFETY: the dispatcher owns the live HIDCLASS request; the packet is used here only.
-        let packet = unsafe { XferPacket::read(request.get()) }
-            .ok()?
-            .get_packet();
+        let packet = self.requests.get_feature_packet(request)?;
         // Hid.c:217, 240, 253: with the status of `RequestCompleted` this tells "buffer too small"
         // from "unsupported ID".
         let report_buffer_len = packet.report_buffer_len as usize;
@@ -97,20 +79,17 @@ impl UpperRequests for Filter<'_> {
     }
 
     fn write_feature_report(&mut self, request: RequestHandle, report: &[u8]) -> bool {
-        // SAFETY: as in `get_feature_packet`; the request is still pending.
-        unsafe { XferPacket::read(request.get()) }
-            .is_ok_and(|mut packet| packet.write_report(report))
+        self.requests.write_feature_report(request, report)
     }
 
     fn set_feature_packet(&mut self, request: RequestHandle) -> Option<SetFeaturePacket> {
-        // SAFETY: as in `get_feature_packet`.
-        let packet = unsafe { XferPacket::read(request.get()) }
-            .ok()?
-            .set_packet();
+        let packet = self.requests.set_feature_packet(request)?;
         trace_set_feature(packet);
         Some(packet)
     }
+}
 
+impl UpperRequests for Filter<'_> {
     fn string_request(&mut self, request: RequestHandle) -> usize {
         let mut params = request_parameters_init();
         // SAFETY: live owned request; initialized parameters structure.

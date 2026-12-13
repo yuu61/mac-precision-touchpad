@@ -15,15 +15,13 @@
 //! - [`device`]: `SpiTrackpadConfigTable`, the PID-to-family switch, `REPORT_TYPE` and the
 //!   `PrepareHardware` logic ([`device::DeviceConfig`]).
 //! - [`descriptors`]: HID descriptor, the 8 report descriptors and `HID_DEVICE_ATTRIBUTES`.
-//! - [`ioctl`]: internal-IOCTL routing.
-//! - [`feature`]: the `GET/SET_FEATURE` handlers.
 //! - [`input`]: packet parsing, `ScanTime` arithmetic and report construction.
 //! - [`runtime`]: the state every callback reads without the pipeline lock: the reporting clock and the
 //!   PTP flags (atomics).
 //! - [`session`]: the state under the pipeline lock: the power phase (`DeviceStatus`) with the budgets
 //!   of the mode-recovery and read-retry timers.
-//! - [`io`]: the callbacks of the read path and of power management, over the framework calls of
-//!   [`io::SpiIo`].
+//! - [`io`]: the internal-IOCTL dispatcher and the callbacks of the read path and of power
+//!   management, over the framework calls of [`io::SpiIo`] and [`crate::io::requests`].
 //! - [`wire`]: the bytes and parameters of the requests sent to the lower device, and `AddDevice` constants.
 //!
 //! Behavior follows the C driver at commit 2edb0f2 (policy P1) except where `docs/rust-port/spikm.md`
@@ -51,29 +49,17 @@
 //! [`wire::NO_IO_TARGET_STATUS`]; the context starts as [`runtime::DeviceRuntime::new`],
 //! [`session::SpiSession::new`] and [`device::SharedDeviceConfig::new`].
 //!
-//! **`EvtIoInternalDeviceControl`** dispatches according to [`ioctl::classify_internal_ioctl`].
-//! - `GetDeviceDescriptor` / `GetReportDescriptor`: `WdfRequestRetrieveOutputMemory` (fail: complete with
-//!   it), then call [`descriptors::hid_descriptor_for`] or [`descriptors::report_descriptor_for`]
-//!   with `&config`.
-//!   `Ok(bytes)`: `WdfMemoryCopyFromBuffer(mem, 0, bytes)` (fail: complete with it), Information =
-//!   `bytes.len()`; `Err(s)`: complete with `s`.
-//! - `GetDeviceAttributes`: `WdfRequestRetrieveOutputBuffer(32)`, then
-//!   get [`descriptors::device_attributes`] for `&config` and write them to `buf`
-//!   (32 bytes including zeroed reserved fields).
-//!   Information = [`descriptors::DEVICE_ATTRIBUTES_INFORMATION`].
-//! - `GetFeature` / `SetFeature`: see the [`feature`] module docs (Information always 0); `SetFeature`
-//!   goes through [`io::set_feature`].
-//! - `GetString`: format with the current type and send-and-forget to the lower target; on send failure
-//!   complete with `WdfRequestGetStatus`.
-//! - `ReadReport`: [`io::read_report`].
-//! - `NotSupported`: complete with [`ioctl::NOT_SUPPORTED_STATUS`].
+//! **`EvtIoInternalDeviceControl`** is [`io::dispatch_internal_ioctl`]: the descriptor, attribute
+//! and feature requests are answered by the shared handlers of [`crate::io::requests`] (the driver
+//! implements [`crate::io::requests::HidRequests`]), `GetString` goes to the lower target
+//! ([`io::SpiIo::forward_to_lower`]: format with the current type and send-and-forget; on a send
+//! failure complete with `WdfRequestGetStatus`), and `ReadReport` to [`io::read_report`]. The
+//! driver traces what it returns ([`io::Dispatched`]).
 
 pub mod descriptors;
 pub mod device;
-pub mod feature;
 pub mod input;
 pub mod io;
-pub mod ioctl;
 pub mod runtime;
 pub mod session;
 pub mod wire;

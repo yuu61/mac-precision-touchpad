@@ -13,6 +13,7 @@ use core::slice;
 
 use amtptp_core::io::pipeline::{Clock, LockedIo, LockedReads};
 use amtptp_core::io::read_tracker::ReadTicket;
+use amtptp_core::io::requests::RequestOutput;
 use wdk_sys::{
     NTSTATUS, PWDF_REQUEST_COMPLETION_PARAMS, ULONG, ULONG_PTR, WDFCONTEXT, WDFDEVICE, WDFIOTARGET,
     WDFLOOKASIDE, WDFMEMORY, WDFMEMORY__, WDFQUEUE, WDFQUEUE__, WDFREQUEST, WDFREQUEST__,
@@ -21,10 +22,10 @@ use wdk_sys::{
 
 use crate::context::ContextTypeInfo;
 use crate::handle::{ContextPtr, WdfHandle};
-use crate::hid;
 use crate::init::object_attributes_init_context_type;
 use crate::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE, STATUS_UNSUCCESSFUL};
 use crate::request::Request;
+use crate::requests::Requests;
 use crate::sync::SpinLocked;
 use crate::time;
 
@@ -69,9 +70,6 @@ impl Clock for LockedQueue {
 }
 
 impl LockedIo for LockedQueue {
-    type Upper = RequestHandle;
-    type Output = MemoryHandle;
-
     fn retrieve_parked_read(&mut self) -> Result<RequestHandle, NTSTATUS> {
         let mut request: WDFREQUEST = null_mut();
         // SAFETY: a live manual queue at IRQL <= DISPATCH_LEVEL (`new`); `request` is writable. A
@@ -92,34 +90,28 @@ impl LockedIo for LockedQueue {
             Ok(WdfHandle::new(request))
         }
     }
+}
 
-    fn retrieve_output_memory(&mut self, upper: RequestHandle) -> Result<MemoryHandle, NTSTATUS> {
-        // SAFETY: `upper` came from `retrieve_parked_read`, so the driver owns it, and it is not
-        // completed while the lock is held.
-        let memory = unsafe { hid::retrieve_output_memory(upper.get()) }?;
-        if memory.is_null() {
-            // Unreachable: success always returns a memory object.
-            return Err(STATUS_INVALID_DEVICE_STATE);
-        }
-        Ok(WdfHandle::new(memory))
+impl RequestOutput for LockedQueue {
+    type Request = RequestHandle;
+    type Memory = MemoryHandle;
+
+    // SAFETY (all three): `request` came from `retrieve_parked_read`, so the driver owns it, and
+    // it is not completed while the lock is held.
+
+    fn retrieve_output_memory(&mut self, request: RequestHandle) -> Result<MemoryHandle, NTSTATUS> {
+        // SAFETY: see above.
+        unsafe { Requests::new() }.retrieve_output_memory(request)
     }
 
-    fn copy_to_memory(&mut self, memory: MemoryHandle, report: &[u8]) -> NTSTATUS {
-        // SAFETY: the output memory of a request that is still pending (see above): HIDCLASS's
-        // non-paged buffer, which a report built by the driver cannot overlap.
-        unsafe { hid::copy_to_output_memory(memory.get(), report) }
+    fn copy_to_memory(&mut self, memory: MemoryHandle, bytes: &[u8]) -> NTSTATUS {
+        // SAFETY: see above.
+        unsafe { Requests::new() }.copy_to_memory(memory, bytes)
     }
 
-    fn set_information(&mut self, upper: RequestHandle, information: usize) {
-        // SAFETY: a request the driver owns and has not completed.
-        unsafe {
-            call_unsafe_wdf_function_binding!(
-                WdfRequestSetInformation,
-                upper.get(),
-                // Lossless: both are 64 bits wide (checked above).
-                information as ULONG_PTR
-            );
-        }
+    fn set_information(&mut self, request: RequestHandle, information: usize) {
+        // SAFETY: see above.
+        unsafe { Requests::new() }.set_information(request, information);
     }
 }
 

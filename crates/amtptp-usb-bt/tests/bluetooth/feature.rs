@@ -9,7 +9,8 @@
 
 use super::common;
 
-use super::model::{Feature, completed, device, upper};
+use super::model::framework::requests::XferPacket;
+use super::model::{completed, device, upper};
 use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use common::*;
@@ -57,9 +58,8 @@ fn replay_feature_reports() {
         let mut m = device();
         let req = upper(&mut m, 0, 0);
         if r.get("ub") == "1" {
-            m.ext
-                .features
-                .insert(req, Feature::new(r.num("rid") as u8, buf, rblen));
+            m.fw.packets
+                .insert(req, XferPacket::new(r.num("rid") as u8, rblen, buf));
         }
         dispatch_internal_ioctl(
             &mut m,
@@ -109,8 +109,8 @@ fn replay_feature_reports() {
         if r.get("op") == "get" && r.num("rid") == i128::from(REPORTID_PTPHQA) && s == 0 {
             buf_out[..HQA_REPORT_LEN].copy_from_slice(&HQA_REPORT);
         }
-        if let Some(f) = m.ext.features.get(&req) {
-            assert_eq!(f.buf[..buf_out.len()], buf_out[..], "{}", r.case());
+        if let Some(buffer) = m.report_buffer(req) {
+            assert_eq!(buffer[..buf_out.len()], buf_out[..], "{}", r.case());
         } else {
             assert_eq!(buf_out, buf_in);
         }
@@ -228,9 +228,8 @@ fn a_null_report_buffer_follows_the_shared_rule() {
         let state = DeviceState::with(&snap);
         let mut m = device();
         let req = upper(&mut m, 0, 0);
-        let mut feature = Feature::new(rid, Vec::new(), rblen);
-        feature.null_report_buffer = true;
-        m.ext.features.insert(req, feature);
+        m.fw.packets
+            .insert(req, XferPacket::null_report_buffer(rid, rblen));
         dispatch_internal_ioctl(&mut m, &state, req, 16, 16, ioctl);
         let case = format!("0x{ioctl:08x} 0x{rid:02x} rblen {rblen}");
         assert_eq!(completed(&m, req), Some((status, INFO_IN)), "{case}");
@@ -250,14 +249,70 @@ fn a_reply_that_could_not_be_written_fails() {
     let state = DeviceState::with(&started());
     let mut m = device();
     let req = upper(&mut m, 0, 0);
-    m.ext
-        .features
-        .insert(req, Feature::new(0x07, vec![0xAA; 2], 3));
+    m.fw.packets
+        .insert(req, XferPacket::new(0x07, 3, vec![0xAA; 2]));
     dispatch_internal_ioctl(&mut m, &state, req, 16, 16, IOCTL_HID_GET_FEATURE);
     assert_eq!(
         completed(&m, req),
         Some((STATUS_INVALID_DEVICE_REQUEST, INFO_IN))
     );
     assert_eq!(m.fw.calls.len(), 1, "only the completion");
-    assert_eq!(m.ext.features[&req].buf, [0xAA; 2]);
+    assert_eq!(m.report_buffer(req), Some(&[0xAA; 2][..]));
+}
+
+/// A `SET_FEATURE` that turns surface reports off (mouse mode, or the Surface Switch off) forgets
+/// the contacts the host last saw, as the host is sent none then; one that leaves them on keeps
+/// them, and so does one that does not decode, even with surface reports off (as before C01).
+#[test]
+fn surface_reports_off_forget_the_contacts() {
+    use amtptp_core::domain::{Contact, ContactMatching, Reporting, report_input};
+    use amtptp_core::hid::ioctl::IOCTL_HID_SET_FEATURE;
+    use amtptp_core::hid::status::{STATUS_NOT_SUPPORTED, STATUS_SUCCESS};
+
+    for (surface_on, report, status, forgotten) in [
+        (true, &[6_u8, 0][..], STATUS_SUCCESS, true),
+        (true, &[6, 2], STATUS_SUCCESS, true),
+        (true, &[6, 1], STATUS_SUCCESS, false),
+        (true, &[6, 3], STATUS_SUCCESS, false),
+        (true, &[4, 0], STATUS_SUCCESS, true),
+        (true, &[4, 3], STATUS_SUCCESS, false),
+        (false, &[9, 0], STATUS_NOT_SUPPORTED, false),
+    ] {
+        let state = DeviceState::with(&started());
+        if !surface_on {
+            state
+                .reporting()
+                .apply(amtptp_core::domain::FeatureChange::SelectiveReporting(
+                    Reporting {
+                        surface: false,
+                        button: false,
+                    },
+                ));
+        }
+        let mut m = device();
+        let _frame = report_input(
+            &mut m.pipeline.delivery.contacts,
+            ContactMatching::Position,
+            &[Contact {
+                tip_switch: true,
+                confidence: true,
+                ..Contact::EMPTY
+            }],
+            false,
+            Reporting::POWER_ON,
+        );
+        assert!(m.pipeline.delivery.contacts.has_active_contacts());
+        let req = upper(&mut m, 0, 0);
+        m.fw.packets.insert(
+            req,
+            XferPacket::new(report[0], report.len(), report.to_vec()),
+        );
+        dispatch_internal_ioctl(&mut m, &state, req, 16, 16, IOCTL_HID_SET_FEATURE);
+        assert_eq!(completed(&m, req), Some((status, INFO_IN)), "{report:?}");
+        assert_eq!(
+            m.pipeline.delivery.contacts.has_active_contacts(),
+            !forgotten,
+            "{report:?}"
+        );
+    }
 }

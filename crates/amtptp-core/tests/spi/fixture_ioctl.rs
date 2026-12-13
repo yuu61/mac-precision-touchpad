@@ -1,18 +1,17 @@
 //! Replays `ioctl.txt`: internal-IOCTL routing, unsupported codes, `IOCTL_HID_GET_STRING` forwarding and
 //! `IOCTL_HID_READ_REPORT` dispatch per `DeviceStatus`.
 //!
-//! The routing and `GET_STRING` are the driver crate's dispatch, checked against
-//! [`classify_internal_ioctl`]. `READ_REPORT` runs [`amtptp_core::spi::io::read_report`] on the model
-//! ([`Device`]), on a device brought to the record's `DeviceStatus` by its own callbacks, and its
-//! framework calls are compared with C's.
+//! Every record runs the driver's dispatcher ([`amtptp_core::spi::io::dispatch_internal_ioctl`]) on
+//! the recording model ([`Device`]), on a device brought to the record's `DeviceStatus` by its own
+//! callbacks, and its framework calls are compared with C's.
 
 use super::common;
 use crate::fixture_power::{c_calls, port_calls};
 use crate::model::Device;
 
-use amtptp_core::hid::ioctl::InternalIoctl;
-use amtptp_core::spi::ioctl::{NOT_SUPPORTED_STATUS, classify_internal_ioctl};
-use common::{Record, Tally, load, wdf_failures};
+use amtptp_core::hid::status::STATUS_NOT_SUPPORTED;
+use amtptp_core::spi::io::{Dispatched, ReadReport};
+use common::{Record, Tally, load, prefill, wdf_failures};
 
 const UNSUPPORTED: &str = "driver: NotSupported -> c00000bb";
 const STRING_FWD: &str = "GET_STRING forwarded (send-and-forget accepted)";
@@ -54,57 +53,65 @@ fn internal_ioctl_routing() {
         let ctx = format!("ioctl.txt:{} {}", r.line, r.case());
         let q_in: usize = r.dec("q_in");
         let wdf = wdf_failures(r);
-        let (completed, status, q_out, lower_reads): (&str, Option<i32>, usize, u32) =
-            match classify_internal_ioctl(r.hex32("code")) {
-                InternalIoctl::NotSupported => {
-                    assert!(wdf.is_empty(), "{ctx}");
-                    tally.add(UNSUPPORTED);
-                    ("1", Some(NOT_SUPPORTED_STATUS), q_in, 0)
-                }
-                InternalIoctl::GetString => {
-                    if wdf.is_empty() {
-                        tally.add(STRING_FWD);
-                        ("fwd", None, q_in, 0)
-                    } else {
-                        assert_eq!(wdf[0].0, "WdfRequestSend", "{ctx}");
-                        tally.add(STRING_FAIL);
-                        ("1", Some(get_status_from_ops(r)), q_in, 0)
-                    }
-                }
-                InternalIoctl::ReadReport => {
-                    assert_eq!(q_in, 0, "{ctx}");
-                    let mut dev = device_in(r.dec("ds_in"));
-                    let outlen: usize = r.dec("outlen");
-                    let _ret = dev.step(&format!("READ_REPORT(u1,outlen={outlen})"), &wdf);
-                    assert_eq!(
-                        port_calls(&dev),
-                        c_calls(r.get("ops"), None),
-                        "{ctx}: calls {:?}",
-                        dev.calls
-                    );
-                    let parked = usize::from(dev.hidq() == "u1");
-                    let sent = u32::from(dev.inflight() == "l1");
-                    if let Some(status) = dev.io.fw.uppers[&1].completed {
-                        assert_eq!(wdf[0].0, "WdfRequestForwardToIoQueue", "{ctx}");
-                        tally.add(READ_FWD_FAIL);
-                        ("1", Some(status), parked, sent)
-                    } else {
-                        assert!(wdf.is_empty(), "{ctx}");
-                        tally.add(READ_QUEUED);
-                        ("queued", None, parked, sent)
-                    }
-                }
-                other @ (InternalIoctl::GetDeviceDescriptor
-                | InternalIoctl::GetReportDescriptor
-                | InternalIoctl::GetDeviceAttributes
-                | InternalIoctl::GetFeature
-                | InternalIoctl::SetFeature) => panic!("{ctx}: unexpected {other:?}"),
-            };
+        let mut dev = device_in(r.dec("ds_in"));
+        let outlen: usize = r.dec("outlen");
+        let upper = dev.io.new_upper(prefill(outlen));
+        assert_eq!(upper, 1, "{ctx}: u1");
+        dev.inject(&wdf);
+        if wdf.iter().any(|(function, _)| function == "WdfRequestSend") {
+            dev.io.ext.forward_status = get_status_from_ops(r);
+        }
+        let dispatched = dev.ioctl(upper, r.hex32("code"), outlen, r.dec("inlen"));
+        assert_eq!(
+            port_calls(&dev),
+            c_calls(r.get("ops"), None),
+            "{ctx}: calls {:?}",
+            dev.calls
+        );
+        let status = dev.io.fw.uppers[&upper].completed;
+        let parked = usize::from(dev.hidq() == "u1");
+        let sent = u32::from(dev.inflight() == "l1");
+        let (completed, q_out, lower_reads) = match dispatched {
+            Dispatched::NotSupported => {
+                assert!(wdf.is_empty(), "{ctx}");
+                assert_eq!(status, Some(STATUS_NOT_SUPPORTED), "{ctx}");
+                tally.add(UNSUPPORTED);
+                ("1", q_in, 0)
+            }
+            Dispatched::Forwarded if status.is_none() => {
+                assert!(wdf.is_empty(), "{ctx}");
+                assert_eq!(dev.io.ext.forwarded, [upper], "{ctx}");
+                tally.add(STRING_FWD);
+                ("fwd", q_in, 0)
+            }
+            Dispatched::Forwarded => {
+                assert_eq!(wdf[0].0, "WdfRequestSend", "{ctx}");
+                tally.add(STRING_FAIL);
+                ("1", q_in, 0)
+            }
+            Dispatched::Read(ReadReport::NotParked) => {
+                assert_eq!(wdf[0].0, "WdfRequestForwardToIoQueue", "{ctx}");
+                tally.add(READ_FWD_FAIL);
+                ("1", parked, sent)
+            }
+            Dispatched::Read(_) => {
+                assert!(wdf.is_empty(), "{ctx}");
+                assert_eq!(status, None, "{ctx}");
+                tally.add(READ_QUEUED);
+                ("queued", parked, sent)
+            }
+            Dispatched::Answered(answer) => panic!("{ctx}: unexpected {answer:?}"),
+        };
         assert_eq!(r.get("completed"), completed, "{ctx}: completed");
         match status {
             Some(s) => assert_eq!(r.status("status"), s, "{ctx}: status"),
             None => assert_eq!(r.get("status"), "-", "{ctx}"),
         }
+        assert_eq!(
+            dev.io.fw.uppers[&upper].output,
+            prefill(outlen),
+            "{ctx}: untouched"
+        );
         assert_eq!(r.get("info"), "0", "{ctx}");
         assert_eq!(r.get("infoset"), "0", "{ctx}");
         assert_eq!(r.get("chg"), "-", "{ctx}");

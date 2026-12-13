@@ -18,6 +18,7 @@ use tracelogging as tlg;
 use wdf_support::device::fail_and_restart;
 use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::pipeline::{self, LockedQueue, RequestHandle};
+use wdf_support::requests::Requests;
 use wdf_support::time;
 use wdk_sys::{
     BOOLEAN, NTSTATUS, USBD_STATUS, WDFCONTEXT, WDFMEMORY, WDFTIMER, WDFUSBPIPE,
@@ -28,9 +29,12 @@ use crate::PROVIDER;
 use crate::context::DeviceContext;
 use crate::trace::{KW_INPUT, KW_QUEUE};
 
-/// The framework calls of the reader path, for one callback.
+/// The framework calls of the reader path and of the internal-IOCTL dispatchers
+/// ([`crate::requests`]), for one callback.
 pub(crate) struct ReaderCalls<'a> {
-    context: &'a DeviceContext,
+    pub(crate) context: &'a DeviceContext,
+    /// The calls on a request from HIDCLASS that a dispatcher answers.
+    pub(crate) requests: Requests,
 }
 
 impl<'a> ReaderCalls<'a> {
@@ -38,9 +42,15 @@ impl<'a> ReaderCalls<'a> {
     ///
     /// # Safety
     /// `context` is the context of a live device set up by `create_device`, and the value is used
-    /// inside one callback of that device, at IRQL <= `DISPATCH_LEVEL`.
+    /// inside one callback of that device, at IRQL <= `DISPATCH_LEVEL`. A request passed to its
+    /// calls is the request of that callback, from HIDCLASS, which the driver owns until the core
+    /// completes it or hands it on.
     pub(crate) const unsafe fn new(context: &'a DeviceContext) -> Self {
-        Self { context }
+        Self {
+            context,
+            // SAFETY: caller contract.
+            requests: unsafe { Requests::new() },
+        }
     }
 }
 
@@ -80,8 +90,9 @@ impl UpperReads for ReaderCalls<'_> {
     }
 
     fn complete_upper(&mut self, upper: RequestHandle, status: NTSTATUS) {
-        // SAFETY: the core completes a `READ_REPORT` it owns (refused by the queue, or taken from
-        // it) exactly once, and never while it holds the pipeline lock.
+        // SAFETY: the core completes a request it owns (a `READ_REPORT` refused by the queue or
+        // taken from it, or a request its dispatcher answered) exactly once, and never while it
+        // holds the pipeline lock.
         unsafe { pipeline::complete_upper(upper, status) };
     }
 

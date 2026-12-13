@@ -2,8 +2,8 @@
 //! framework calls.
 //!
 //! The driver crate implements [`FilterIo`], [`UpperRequests`] and [`DeviceAdd`] (and the traits of
-//! [`amtptp_core::io::pipeline`]) with one framework call per method and calls these functions from
-//! its callbacks. The host tests implement the same traits with a recording model, so they run what
+//! [`amtptp_core::io::pipeline`] and [`amtptp_core::io::requests`]) with one framework call per
+//! method and calls these functions from its callbacks. The host tests implement the same traits with a recording model, so they run what
 //! the driver runs.
 //!
 //! The read path (`Input.c`) is here; the dispatcher (`Queue.c`, `Hid.c`) is in `dispatch`, PnP,

@@ -2,11 +2,10 @@
 //! KM-B11): `D0Entry` that does not fail on a failed switch, `SET_FEATURE` 0x04 outside D0, the unknown
 //! mode after a failed switch, the mode-retry timer and the recovery budget.
 
+use super::dispatch::set_report;
 use super::fake::FakeHw;
 use super::model::{Usb, UsbFramework, with_parked_reads};
-use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::{Completion, STATUS_SUCCESS};
-use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::mode::{AppliedMode, MAX_MODE_RECOVERIES, ModeState, RecoveryClaim};
 use amtptp_usb_bt::usb::reader::{
@@ -42,13 +41,7 @@ pub(super) fn started() -> (DeviceState, FakeHw) {
 /// `SET_FEATURE` 0x04 with input mode `mode`.
 pub(super) fn set_input_mode(state: &DeviceState, hw: &mut FakeHw, mode: u8) -> Completion {
     let report = [4, mode];
-    set_feature(
-        16,
-        || Some(SetFeaturePacket::from_report(4, &report)),
-        state,
-        hw,
-        &mut Usb::default(),
-    )
+    set_report(&mut Usb::default(), state, hw, 4, &report)
 }
 
 pub(super) const fn mode(in_d0: bool, raw_requested: bool, applied: AppliedMode) -> ModeState {

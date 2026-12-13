@@ -1,16 +1,15 @@
 //! The Bluetooth filter on the recording framework model: [`FilterIo`], [`SourceIo`],
-//! [`UpperRequests`] and [`DeviceAdd`] for the model, so the tests run the driver's own callbacks
+//! [`UpperRequests`] and [`DeviceAdd`] for the model (the shared model makes the calls of
+//! `amtptp_core::io::requests`), so the tests run the driver's own callbacks
 //! (`amtptp_usb_bt::bluetooth::io`).
 
 #[path = "../../../amtptp-core/tests/support/framework.rs"]
 pub mod framework;
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use amtptp_core::hid::feature::{GetFeaturePacket, SET_FEATURE_READ_LEN, SetFeaturePacket};
-use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL};
-use amtptp_core::io::pipeline::{CompletedRead, LockedIo as _};
+use amtptp_core::hid::status::NtStatus;
+use amtptp_core::io::pipeline::CompletedRead;
 use amtptp_usb_bt::bluetooth::io::source::{Link, OpenOutcome, SourceIo, SourceLinks};
 use amtptp_usb_bt::bluetooth::io::{
     DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed, open_source,
@@ -20,33 +19,6 @@ use amtptp_usb_bt::hid_string::{HidStrings, MAX_STRING_UNITS, Utf16};
 use framework::{LowerState, Model, Read, Upper, st};
 
 use super::common::{INFO_IN, to_hex};
-
-/// The `HID_XFER_PACKET` behind `Irp->UserBuffer` of a feature request.
-#[derive(Debug, Clone)]
-pub struct Feature {
-    pub rid: u8,
-    /// Physical buffer: the first `min(rblen, 2)` bytes for a SET, at least `rblen` bytes for a GET.
-    pub buf: Vec<u8>,
-    pub rblen: usize,
-    /// `reportBuffer` is NULL (`buf` is not there).
-    pub null_report_buffer: bool,
-}
-
-impl Feature {
-    /// A packet whose `reportBuffer` is `buf`, `rblen` bytes long.
-    pub fn new(rid: u8, buf: Vec<u8>, rblen: usize) -> Self {
-        Self {
-            rid,
-            buf,
-            rblen,
-            null_report_buffer: false,
-        }
-    }
-
-    fn report_buffer_len(&self) -> u32 {
-        u32::try_from(self.rblen).expect("reportBufferLen")
-    }
-}
 
 /// What the filter adds to the framework model.
 #[derive(Debug, Default)]
@@ -76,8 +48,6 @@ pub struct BtFramework {
     pub flushed_configured: Vec<bool>,
     /// How many `WdfDeviceSetFailed` calls were made.
     pub failed: usize,
-    /// The feature packets of the upper requests that carry one (none: a NULL `UserBuffer`).
-    pub features: BTreeMap<Upper, Feature>,
     /// The strings read from the data source (default: the source has not been opened).
     pub strings: Option<HidStrings>,
     /// The `Type3InputBuffer` of every `IOCTL_HID_GET_STRING`.
@@ -224,92 +194,6 @@ pub fn source_opens(m: &mut Bt, state: &DeviceState) {
 }
 
 impl UpperRequests for Bt {
-    type OutputMemory = Upper;
-
-    fn retrieve_output_memory(&mut self, request: Upper) -> Result<Upper, NtStatus> {
-        self.fw.retrieve_output_memory(request)
-    }
-
-    fn copy_to_memory(&mut self, memory: Upper, bytes: &[u8]) -> NtStatus {
-        self.fw.copy_to_memory(memory, bytes)
-    }
-
-    fn set_information(&mut self, request: Upper, information: usize) {
-        self.fw.set_information(request, information);
-    }
-
-    fn retrieve_output_buffer(
-        &mut self,
-        request: Upper,
-        minimum_length: usize,
-    ) -> Result<&mut [u8], NtStatus> {
-        let length = self.fw.uppers[&request].output.len();
-        let status = if length == 0 || length < minimum_length {
-            STATUS_BUFFER_TOO_SMALL
-        } else {
-            0
-        };
-        self.call(format!(
-            "WdfRequestRetrieveOutputBuffer(u{request},min={minimum_length})={}",
-            st(status)
-        ));
-        if status != 0 {
-            return Err(status);
-        }
-        // The whole buffer: the driver gets at least `minimum_length` bytes.
-        Ok(&mut self
-            .fw
-            .uppers
-            .get_mut(&request)
-            .expect("an upper request")
-            .output)
-    }
-
-    fn get_feature_packet(&mut self, request: Upper) -> Option<GetFeaturePacket> {
-        self.ext
-            .features
-            .get(&request)
-            .map(|feature| GetFeaturePacket {
-                report_id: feature.rid,
-                report_buffer_len: feature.report_buffer_len(),
-                report_buffer_present: !feature.null_report_buffer,
-            })
-    }
-
-    fn write_feature_report(&mut self, request: Upper, report: &[u8]) -> bool {
-        let feature = self
-            .ext
-            .features
-            .get_mut(&request)
-            .expect("the packet of a GET_FEATURE");
-        if feature.null_report_buffer || report.len() > feature.rblen {
-            return false;
-        }
-        // A buffer shorter than the report it declares cannot take it either.
-        feature
-            .buf
-            .get_mut(..report.len())
-            .map(|dst| dst.copy_from_slice(report))
-            .is_some()
-    }
-
-    fn set_feature_packet(&mut self, request: Upper) -> Option<SetFeaturePacket> {
-        self.ext.features.get(&request).map(|feature| {
-            // The glue copies min(reportBufferLen, 2) bytes; the buffer holds them.
-            let take = feature.rblen.min(SET_FEATURE_READ_LEN);
-            let report = (!feature.null_report_buffer).then(|| {
-                let mut prefix = [0; SET_FEATURE_READ_LEN];
-                prefix[..take].copy_from_slice(&feature.buf[..take]);
-                prefix
-            });
-            SetFeaturePacket {
-                report_id: feature.rid,
-                report_buffer_len: feature.report_buffer_len(),
-                report,
-            }
-        })
-    }
-
     fn string_request(&mut self, request: Upper) -> usize {
         self.call(format!("WdfRequestGetParameters(u{request})"));
         self.ext.string_request

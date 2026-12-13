@@ -6,19 +6,18 @@ mod reader;
 mod recovery;
 
 use super::common;
+use super::dispatch::{get_feature_into, set_report};
 use amtptp_core::hid::feature::HQA_REPORT;
 
 use super::fake::FakeHw;
 use super::model::Usb;
 use amtptp_core::domain::ContactTracker;
 use amtptp_core::domain::Reporting;
-use amtptp_core::hid::feature::SetFeaturePacket;
 use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE};
 use amtptp_usb_bt::usb::config::{FALLBACK_CONFIG, config_for_pid};
-use amtptp_usb_bt::usb::feature::set_feature;
 use amtptp_usb_bt::usb::hid::{
     HID_DESCRIPTOR, REPORT_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, REPORT_DESCRIPTOR_T2_13,
-    get_device_attributes, get_report_descriptor, get_report_descriptor_for,
+    device_attributes, report_descriptor_for,
 };
 use amtptp_usb_bt::usb::input::{PacketAction, parse_packet};
 use amtptp_usb_bt::usb::lifecycle;
@@ -26,7 +25,7 @@ use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 use amtptp_usb_bt::usb::wellspring::{
     ControlTransfer as _, set_wellspring_mode, wellspring_read_setup, wellspring_write_setup,
 };
-use common::{get_feature_into, hex, to_legacy_c_u32};
+use common::{hex, to_legacy_c_u32};
 
 /// Appendix A (legacy C, 493 bytes).
 const APPENDIX_A: &str = "\
@@ -73,19 +72,13 @@ fn appendix_a_report_descriptor() {
         hex(&APPENDIX_A.to_ascii_lowercase()),
         to_legacy_c_u32(&REPORT_DESCRIPTOR, false)
     );
-    let mut out = vec![0_u8; REPORT_DESCRIPTOR_LEN];
-    assert_eq!(
-        get_report_descriptor(Ok(&mut out)),
-        Completion::success(REPORT_DESCRIPTOR_LEN)
-    );
-    assert_eq!(out, REPORT_DESCRIPTOR.to_vec());
+    assert_eq!(report_descriptor_for(&FALLBACK_CONFIG), &REPORT_DESCRIPTOR);
 
     // 13-inch T2 (0x027a / 0x027b) selects the 12992x7855 descriptor.
     assert_eq!(
-        get_report_descriptor_for(config_for_pid(0x027a), Ok(&mut out)),
-        Completion::success(REPORT_DESCRIPTOR_LEN)
+        report_descriptor_for(config_for_pid(0x027a)),
+        &REPORT_DESCRIPTOR_T2_13
     );
-    assert_eq!(out, REPORT_DESCRIPTOR_T2_13.to_vec());
     assert_eq!(
         hex(&APPENDIX_A.to_ascii_lowercase()),
         to_legacy_c_u32(&REPORT_DESCRIPTOR_T2_13, true)
@@ -250,26 +243,14 @@ fn feature_reports_5_5_and_5_6() {
     hw.take_logs();
 
     assert_eq!(
-        set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x04, &[0x04])),
-            &state,
-            &mut hw,
-            &mut Usb::default(),
-        ),
+        set_report(&mut Usb::default(), &state, &mut hw, 0x04, &[0x04]),
         Completion::status(STATUS_INVALID_BUFFER_SIZE)
     );
     assert_eq!(hw.take_logs().1, "-");
 
     let mode0 = [0x04_u8, 0x00];
     assert_eq!(
-        set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x04, &mode0)),
-            &state,
-            &mut hw,
-            &mut Usb::default(),
-        ),
+        set_report(&mut Usb::default(), &state, &mut hw, 0x04, &mode0),
         Completion::status(0)
     );
     assert!(!state.wellspring_mode_on());
@@ -280,13 +261,7 @@ fn feature_reports_5_5_and_5_6() {
 
     let mode3 = [0x04_u8, 0x03];
     assert_eq!(
-        set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x04, &mode3)),
-            &state,
-            &mut hw,
-            &mut Usb::default(),
-        ),
+        set_report(&mut Usb::default(), &state, &mut hw, 0x04, &mode3),
         Completion::status(0)
     );
     assert!(state.wellspring_mode_on());
@@ -297,26 +272,14 @@ fn feature_reports_5_5_and_5_6() {
 
     for mode in [3_u8, 7] {
         let report = [0x04, mode];
-        let c = set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x04, &report)),
-            &state,
-            &mut hw,
-            &mut Usb::default(),
-        );
+        let c = set_report(&mut Usb::default(), &state, &mut hw, 0x04, &report);
         assert_eq!(c, Completion::status(0), "mode {mode}");
         assert_eq!(hw.take_logs().1, "-");
     }
 
     for bits in [0_u8, 1, 2, 3] {
         let report = [0x06, bits];
-        let c = set_feature(
-            16,
-            || Some(SetFeaturePacket::from_report(0x06, &report)),
-            &state,
-            &mut hw,
-            &mut Usb::default(),
-        );
+        let c = set_report(&mut Usb::default(), &state, &mut hw, 0x06, &report);
         assert_eq!(c, Completion::status(0));
         assert_eq!(
             state.reporting(),
@@ -327,13 +290,7 @@ fn feature_reports_5_5_and_5_6() {
             "switch byte {bits}"
         );
     }
-    let c = set_feature(
-        16,
-        || Some(SetFeaturePacket::from_report(0x06, &[0x06])),
-        &state,
-        &mut hw,
-        &mut Usb::default(),
-    );
+    let c = set_report(&mut Usb::default(), &state, &mut hw, 0x06, &[0x06]);
     assert_eq!(c, Completion::status(0));
     assert_eq!(state.reporting(), Reporting::POWER_ON);
 }
@@ -345,11 +302,7 @@ fn attributes_5_3() {
         product_id: 0x0273,
         bcd_device: 0x0905,
     };
-    let mut out = [0x11_u8; 32];
-    assert_eq!(
-        get_device_attributes(Ok(&mut out), ids),
-        Completion::success(32)
-    );
+    let out = device_attributes(ids).to_bytes();
     assert_eq!(
         out[..10],
         [0x20, 0, 0, 0, 0xac, 0x05, 0x73, 0x02, 0x01, 0x00]

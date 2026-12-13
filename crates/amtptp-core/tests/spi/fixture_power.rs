@@ -35,7 +35,7 @@ const REPLAYED: &str = "replayed";
 const REWRITTEN: &str = "superseded (SPI-B12/B13, rewritten below)";
 
 /// Framework calls the port makes and the C driver did not, or that the C harness did not record.
-const PORT_ONLY_CALLS: [&str; 8] = [
+const PORT_ONLY_CALLS: [&str; 9] = [
     // The backlog after a transition to configured (SPI-B13).
     "WdfIoQueueGetState",
     // SelfManagedIoSuspend stops the timers and cancels the reads in flight (SPI-B12/B14).
@@ -48,6 +48,7 @@ const PORT_ONLY_CALLS: [&str; 8] = [
     "WdfIoTargetSendInternalIoctlSynchronously(enabled=0)",
     // Made by the C driver too, but not recorded by its harness.
     "WdfRequestRetrieveOutputMemory",
+    "WdfRequestRetrieveOutputBuffer",
     "WdfMemoryCopyFromBuffer",
 ];
 

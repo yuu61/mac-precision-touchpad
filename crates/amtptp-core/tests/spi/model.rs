@@ -4,22 +4,25 @@
 #[path = "../support/framework.rs"]
 pub mod framework;
 
+use amtptp_core::hid::ioctl::{IOCTL_HID_GET_FEATURE, IOCTL_HID_READ_REPORT};
 use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_OVERFLOW, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
 };
-use amtptp_core::io::pipeline::CompletedRead;
+use amtptp_core::io::pipeline::{CompletedRead, UpperReads as _};
 use amtptp_core::spi::device::{
     APPLE_VENDOR_ID, DESIRED_REPORT_TYPE_VALUE_LEN, DeviceConfig, PARAMETERS_KEY_ACCESS,
     SharedDeviceConfig,
 };
 use amtptp_core::spi::io::{
-    Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, lower_read_completed, prepare_hardware,
-    read_report, recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
+    Dispatched, Escalation, ReadCompletion, SpiIo, d0_entry, d0_exit, dispatch_internal_ioctl,
+    lower_read_completed, prepare_hardware, recovery_timer, self_managed_io_init_or_restart,
+    self_managed_io_suspend,
 };
 use amtptp_core::spi::runtime::DeviceRuntime;
 use amtptp_core::spi::session::{DeviceStatus, SpiSession};
 use amtptp_core::spi::wire::{LOWER_ATTRIBUTES_IOCTL, LOWER_ATTRIBUTES_LEN, LOWER_READ_BUFFER_LEN};
-use framework::{Model, st};
+use framework::requests::XferPacket;
+use framework::{Model, Upper, st};
 
 use super::common::{prefill, to_hex};
 
@@ -56,6 +59,10 @@ pub struct SpiFramework {
     /// `DesiredReportType` in the fixtures' notation: `nokey` (the key does not open), `novalue`,
     /// `dword:N` and `binary4:N` (4 bytes), `qword:N` (8 bytes, too many for the 4-byte buffer).
     pub registry: String,
+    /// What `WdfRequestGetStatus` returns for a `GET_STRING` whose send failed.
+    pub forward_status: NtStatus,
+    /// The `GET_STRING` requests the lower driver took, in order.
+    pub forwarded: Vec<Upper>,
 }
 
 pub type Spi = Model<SpiFramework, SpiSession>;
@@ -157,6 +164,24 @@ impl SpiIo for Spi {
         ));
         self.call("WdfRegistryClose".to_owned());
         Some(status)
+    }
+
+    fn forward_to_lower(&mut self, request: Upper) {
+        self.call(format!(
+            "WdfRequestFormatRequestUsingCurrentType(u{request})"
+        ));
+        let sent = !self.faults.send;
+        self.call(format!(
+            "WdfRequestSend(u{request},target=lower,opts(size=16,flags=0x8,timeout=0))={}",
+            u8::from(sent)
+        ));
+        if sent {
+            self.ext.forwarded.push(request);
+        } else {
+            let status = self.ext.forward_status;
+            self.call(format!("WdfRequestGetStatus(u{request})={}", st(status)));
+            self.complete_upper(request, status);
+        }
     }
 }
 
@@ -315,10 +340,8 @@ impl Device {
         )
     }
 
-    /// Runs one event (fixture notation) with the framework failures of `wdf` (the record's `wdf`
-    /// field) and returns the callback's `ret` field.
-    pub fn step(&mut self, ev: &str, wdf: &[(String, String)]) -> String {
-        let (name, args) = call(ev);
+    /// Makes the framework calls of `wdf` (a record's `wdf` field) fail in the next step.
+    pub fn inject(&mut self, wdf: &[(String, String)]) {
         for (function, status) in wdf {
             let failure = (status != "false").then(|| hex_status(status));
             match function.as_str() {
@@ -327,11 +350,77 @@ impl Device {
                 "WdfMemoryCreateFromLookaside" => self.io.faults.memory = failure,
                 "WdfIoTargetFormatRequestForInternalIoctl" => self.io.faults.format = failure,
                 "WdfRequestSend" => self.io.faults.send = true,
-                // The event's `lower_setfeature` argument carries the same status.
-                "WdfIoTargetSendInternalIoctlSynchronously" => {}
+                // The event's `lower_setfeature` argument carries the same status of the first;
+                // the model's KMDF fails the others by the request's buffer.
+                "WdfIoTargetSendInternalIoctlSynchronously"
+                | "WdfRequestRetrieveOutputMemory"
+                | "WdfRequestRetrieveOutputBuffer"
+                | "WdfMemoryCopyFromBuffer" => {}
                 other => panic!("no fault injection for {other}"),
             }
         }
+    }
+
+    /// The driver's dispatcher runs internal IOCTL `code` on upper request `request`, with the
+    /// buffer lengths of the callback.
+    pub fn ioctl(
+        &mut self,
+        request: Upper,
+        code: u32,
+        output_buffer_length: usize,
+        input_buffer_length: usize,
+    ) -> Dispatched {
+        let dispatched = self.dispatch(request, code, output_buffer_length, input_buffer_length);
+        self.io.faults = framework::Faults::default();
+        self.calls = self.io.take_calls();
+        dispatched
+    }
+
+    /// A feature request `code` (GET or SET) through the driver's dispatcher: `packet` behind its
+    /// `UserBuffer` (`None`: NULL) and an IOCTL buffer of `length` bytes. Returns the request and
+    /// the status it was completed with.
+    pub fn feature(
+        &mut self,
+        code: u32,
+        length: usize,
+        packet: Option<XferPacket>,
+    ) -> (Upper, NtStatus) {
+        let request = self.io.new_feature_request(packet);
+        let (output, input) = if code == IOCTL_HID_GET_FEATURE {
+            (length, 0)
+        } else {
+            (0, length)
+        };
+        let _answered = self.ioctl(request, code, output, input);
+        let status = self.io.fw.uppers[&request]
+            .completed
+            .expect("a feature request is completed");
+        (request, status)
+    }
+
+    fn dispatch(
+        &mut self,
+        request: Upper,
+        code: u32,
+        output_buffer_length: usize,
+        input_buffer_length: usize,
+    ) -> Dispatched {
+        dispatch_internal_ioctl(
+            &mut self.io,
+            &self.rt,
+            &self.config.load(),
+            request,
+            output_buffer_length,
+            input_buffer_length,
+            code,
+        )
+    }
+
+    /// Runs one event (fixture notation) with the framework failures of `wdf` (the record's `wdf`
+    /// field) and returns the callback's `ret` field.
+    pub fn step(&mut self, ev: &str, wdf: &[(String, String)]) -> String {
+        let (name, args) = call(ev);
+        self.inject(wdf);
         self.completion = None;
         let ret = match name {
             "D0Entry" => {
@@ -355,7 +444,8 @@ impl Device {
                 let outlen: usize = arg(args, "outlen").parse().expect("outlen");
                 let upper = self.io.new_upper(prefill(outlen));
                 assert_eq!(format!("u{upper}"), label, "upper reads arrive in order");
-                let _parked = read_report(&mut self.io, upper);
+                let dispatched = self.dispatch(upper, IOCTL_HID_READ_REPORT, outlen, 0);
+                assert!(matches!(dispatched, Dispatched::Read(_)), "{dispatched:?}");
                 "queued".to_owned()
             }
             "LowerReadComplete" => {
