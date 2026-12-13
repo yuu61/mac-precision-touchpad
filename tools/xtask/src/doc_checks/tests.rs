@@ -184,7 +184,7 @@ fn crate_paths_resolve_in_this_repository() {
         "amtptp_core::domain::ContactTracker",
         "amtptp_core::spi::io::SpiIo::query_lower_attributes",
         "amtptp_usb_bt::usb::config::CONFIG_TABLE",
-        "wdf_support::hid::read_xfer_packet",
+        "wdf_support::hid::XferPacket::read",
     ] {
         check(good).unwrap();
     }

@@ -2,6 +2,7 @@
 
 mod common;
 mod descriptors;
+mod dispatch;
 mod fake;
 mod feature;
 mod golden;

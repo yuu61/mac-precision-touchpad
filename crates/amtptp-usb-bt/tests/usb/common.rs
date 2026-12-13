@@ -10,17 +10,18 @@
 use std::collections::BTreeMap;
 
 use amtptp_core::hid::descriptor::{FINGER_SEPARATOR_LEN, TOUCHPAD_TLC_HEADER_LEN};
-use amtptp_core::hid::hidport::HID_DEVICE_ATTRIBUTES_LEN;
 use amtptp_core::hid::ioctl::InternalIoctl;
-use amtptp_core::hid::status::{Completion, STATUS_BUFFER_TOO_SMALL};
+use amtptp_core::hid::status::Completion;
+use amtptp_core::io::requests::{Answer, Failure, Step};
 use amtptp_usb_bt::ptp::descriptor::{FINGER_COLLECTION_U32_ID_LEN, FINGER_HEAD_U32_ID_LEN};
 use amtptp_usb_bt::usb::config::{UsbModel, config_index_for_pid};
-use amtptp_usb_bt::usb::hid::{self, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, route_internal_ioctl};
+use amtptp_usb_bt::usb::dispatch::{Dispatched, dispatch_internal_ioctl};
+use amtptp_usb_bt::usb::hid::{self, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN};
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::{DeviceState, UsbDeviceIds};
 
 use super::fake::FakeHw;
-use super::model::Usb;
+use super::model::{Usb, completion};
 
 #[path = "../../../amtptp-core/tests/support/fixture.rs"]
 mod format;
@@ -151,15 +152,54 @@ pub fn to_legacy_c_u32(bytes: &[u8], is_t2_13: bool) -> Vec<u8> {
     undo_shared_fixes(&patched, FINGER_COLLECTION_U32_ID_LEN)
 }
 
-/// Replays one descriptor/attributes IOCTL through the dispatcher. Returns the bucket.
+/// The calls of the model in the records' notation (README "ops"): `c_outlen` is the record's
+/// output length, and `c_len` gives C's length for one of the port's (the report descriptor's).
+pub fn c_ops(calls: &[String], c_outlen: usize, c_len: impl Fn(usize) -> usize) -> String {
+    calls
+        .iter()
+        .map(|call| {
+            let (name, rest) = call.split_once('(').expect("a call");
+            let (args, result) = rest.split_once(')').expect("a call");
+            let args: Vec<&str> = args.split(',').collect();
+            let result = result.strip_prefix('=').unwrap_or_default();
+            let ok = result == "00000000";
+            let arg = |key: &str| {
+                args.iter()
+                    .find_map(|a| a.strip_prefix(key)?.parse::<usize>().ok())
+                    .unwrap_or_else(|| panic!("{call}: {key}"))
+            };
+            match name {
+                "WdfRequestRetrieveOutputMemory" if ok => format!("retrieve_outmem:len={c_outlen}"),
+                "WdfRequestRetrieveOutputMemory" => format!("retrieve_outmem:st=0x{result}"),
+                "WdfRequestRetrieveOutputBuffer" if ok => {
+                    format!("retrieve_outbuf:min={},len={c_outlen}", arg("min="))
+                }
+                "WdfRequestRetrieveOutputBuffer" => {
+                    format!("retrieve_outbuf:min={},st=0x{result}", arg("min="))
+                }
+                "WdfMemoryCopyFromBuffer" => {
+                    format!("mem_copy_from:off=0,n={},st=0x{result}", c_len(arg("len=")))
+                }
+                "WdfRequestSetInformation" => format!("set_info:{}", c_len(arg(""))),
+                "WdfRequestComplete" => {
+                    format!("complete:st=0x{},info={}", args[1], c_len(arg("info=")))
+                }
+                other => panic!("{other}: not a call of the records"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// Replays one descriptor/attributes IOCTL through the dispatcher on the model. Returns the bucket.
 ///
 /// The output-buffer retrieval is the framework's: `WdfRequestRetrieveOutputMemory` fails with
 /// `STATUS_BUFFER_TOO_SMALL` for a zero-length buffer, `WdfRequestRetrieveOutputBuffer(.., 32, ..)` below
-/// 32 bytes (README "Fake framework"). Those records are replayed with that modelled status.
+/// 32 bytes (README "Fake framework"); the model does the same.
 pub fn replay_descriptor_ioctl(r: &Record) -> &'static str {
     let id = r.id();
     let code = num(r.req("ioctl")) as u32;
-    let route = route_internal_ioctl(code);
+    let route = InternalIoctl::from_code(code);
     let c_outlen = num(r.req("outlen")) as usize;
     let outlen = if route == InternalIoctl::GetReportDescriptor
         && (C_REPORT_DESCRIPTOR_LEN - 1..=C_REPORT_DESCRIPTOR_LEN + 1).contains(&c_outlen)
@@ -169,7 +209,6 @@ pub fn replay_descriptor_ioctl(r: &Record) -> &'static str {
         c_outlen
     };
     let prefill = hex(r.req("prefill"))[0];
-    let mut out = vec![prefill; outlen];
     let state = DeviceState::new();
     state.on_device_create();
     if r.req("prepared") == "1" {
@@ -193,38 +232,33 @@ pub fn replay_descriptor_ioctl(r: &Record) -> &'static str {
             "{id}"
         );
     }
-    let mut framework = false;
-    let completion = match route {
-        InternalIoctl::GetDeviceDescriptor | InternalIoctl::GetReportDescriptor => {
-            let output = if outlen == 0 {
-                framework = true;
-                Err(STATUS_BUFFER_TOO_SMALL)
-            } else {
-                Ok(&mut *out)
-            };
-            if route == InternalIoctl::GetDeviceDescriptor {
-                hid::get_hid_descriptor(output)
-            } else {
-                hid::get_report_descriptor_for(state.config(), output)
-            }
-        }
-        InternalIoctl::GetDeviceAttributes => {
-            let output = if outlen < HID_DEVICE_ATTRIBUTES_LEN {
-                framework = true;
-                Err(STATUS_BUFFER_TOO_SMALL)
-            } else {
-                Ok(&mut *out)
-            };
-            hid::get_device_attributes(output, state.usb_device_ids())
-        }
-        other @ (InternalIoctl::ReadReport
-        | InternalIoctl::GetFeature
-        | InternalIoctl::GetString
-        | InternalIoctl::SetFeature
-        | InternalIoctl::NotSupported) => {
-            panic!("{id}: unexpected route {other:?}");
+    let mut io = Usb::default();
+    let request = io.new_upper(vec![prefill; outlen]);
+    let dispatched = dispatch_internal_ioctl(&mut io, &state, request, outlen, code);
+    let Dispatched::Answered(Answer::Output(answer)) = dispatched else {
+        panic!("{id}: {dispatched:?}");
+    };
+    let completion = completion(&io, request).expect("completed");
+    let out = io.fw.uppers[&request].output.clone();
+    let c_len = |n| {
+        if route == InternalIoctl::GetReportDescriptor && n == REPORT_DESCRIPTOR_LEN {
+            C_REPORT_DESCRIPTOR_LEN
+        } else {
+            n
         }
     };
+    assert_eq!(
+        c_ops(&io.take_calls(), c_outlen, c_len),
+        r.req("ops"),
+        "{id}: ops"
+    );
+    let framework = matches!(
+        answer,
+        Err(Failure {
+            step: Step::RetrieveOutputMemory | Step::RetrieveOutputBuffer,
+            ..
+        })
+    );
     assert_eq!(r.req("completed"), "1", "{id}");
     let expected_info = if completion.status == 0 && route == InternalIoctl::GetReportDescriptor {
         num(r.req("info")) as usize + REPORT_DESCRIPTOR_DELTA

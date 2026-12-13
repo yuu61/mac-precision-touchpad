@@ -6,10 +6,13 @@
 //! and calls these functions from its callbacks. The host tests implement
 //! the same traits with a recording model, so they run what the driver runs.
 //!
-//! The read path is here; `PrepareHardware`, PnP, power and the timers are in `power`.
+//! The read path is here; the internal IOCTLs are in `dispatch`, and `PrepareHardware`, PnP, power
+//! and the timers in `power`.
 
+mod dispatch;
 mod power;
 
+pub use dispatch::{Dispatched, dispatch_internal_ioctl};
 pub use power::{
     D0Exited, RecoveryTimer, SelfManagedIo, Suspended, d0_entry, d0_exit, prepare_hardware,
     read_retry_timer, recovery_timer, self_managed_io_init_or_restart, self_managed_io_suspend,
@@ -22,7 +25,6 @@ use crate::io::pipeline::{
 };
 use crate::io::read_tracker::LowerReadOrigin;
 use crate::spi::device::{DESIRED_REPORT_TYPE_VALUE_LEN, SpiTrackpadInfo};
-use crate::spi::feature;
 use crate::spi::runtime::DeviceRuntime;
 use crate::spi::session::{ReadFailure, ReplenishAction, SpiSession};
 use crate::spi::wire::LOWER_ATTRIBUTES_LEN;
@@ -72,6 +74,11 @@ pub trait SpiIo: LowerReads<Target = (), Session = SpiSession> {
         &mut self,
         value: &mut [u8; DESIRED_REPORT_TYPE_VALUE_LEN],
     ) -> Option<NtStatus>;
+
+    /// `IOCTL_HID_GET_STRING`: `WdfRequestFormatRequestUsingCurrentType`, then a send-and-forget
+    /// to the local I/O target. The request is the lower driver's after a send that succeeds; after
+    /// one that fails it is completed with `WdfRequestGetStatus`.
+    fn forward_to_lower(&mut self, request: Self::Upper);
 }
 
 /// What [`read_report`] did with an upper read.
@@ -156,22 +163,6 @@ pub(crate) fn note_read_failure<Io: SpiIo>(io: &mut Io, action: ReplenishAction)
         ReplenishAction::Retry(due_time) => io.start_read_retry_timer(due_time),
         ReplenishAction::FailDevice => io.fail_device(Escalation::ReadReplenish),
     }
-}
-
-/// `IOCTL_HID_SET_FEATURE`: updates the PTP flags ([`feature::set_feature`]). While surface
-/// reports are off the host is sent no contacts, so the contacts it last saw are forgotten too.
-pub fn set_feature<Io: SpiIo>(
-    io: &mut Io,
-    runtime: &DeviceRuntime,
-    report_id: u8,
-    report_buffer_len: u32,
-    report: Option<&[u8]>,
-) -> NtStatus {
-    let status = feature::set_feature(runtime.reporting(), report_id, report_buffer_len, report);
-    if !runtime.reporting().effective().surface {
-        io.with_pipeline(|_, pipeline| pipeline.delivery.contacts.reset());
-    }
-    status
 }
 
 /// What [`lower_read_completed`] did with a lower read.

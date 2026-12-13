@@ -1,31 +1,26 @@
 //! The framework calls on requests from HIDCLASS that the dispatcher answers itself.
 
 use amtptp_core::domain::FeatureChange;
-use amtptp_core::hid::feature::decode_set_feature;
-use amtptp_core::hid::hidport::{
-    HID_STRING_ID_IMANUFACTURER, HID_STRING_ID_IPRODUCT, HID_STRING_ID_ISERIALNUMBER,
-};
-use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
-use amtptp_core::hid::status::{
-    NtStatus, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_DEVICE_STATE,
-};
+use amtptp_core::hid::feature::{GetFeaturePacket, SetFeaturePacket, decode_set_feature_packet};
+use amtptp_core::hid::status::NtStatus;
+use amtptp_core::io::requests::{HidRequests, RequestOutput};
 use amtptp_usb_bt::bluetooth::io::UpperRequests;
+use amtptp_usb_bt::hid_string::HidStrings;
 use tracelogging as tlg;
-use wdf_support::hid as wdf_hid;
 use wdf_support::init::request_parameters_init;
-use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_PARAMETER};
-use wdf_support::pipeline::RequestHandle;
-use wdk_sys::{ULONG_PTR, WDFMEMORY, call_unsafe_wdf_function_binding};
+use wdf_support::ntstatus::NT_SUCCESS;
+use wdf_support::pipeline::{MemoryHandle, RequestHandle};
+use wdk_sys::call_unsafe_wdf_function_binding;
 
 use super::Filter;
 use crate::{KW_HID, KW_INPUT, PROVIDER};
 
-impl UpperRequests for Filter<'_> {
-    type OutputMemory = WDFMEMORY;
+impl RequestOutput for Filter<'_> {
+    type Request = RequestHandle;
+    type Memory = MemoryHandle;
 
-    fn retrieve_output_memory(&mut self, request: RequestHandle) -> Result<WDFMEMORY, NtStatus> {
-        // SAFETY: the dispatcher owns the live request; its output memory is used before completion.
-        let output = unsafe { wdf_hid::retrieve_output_memory(request.get()) };
+    fn retrieve_output_memory(&mut self, request: RequestHandle) -> Result<MemoryHandle, NtStatus> {
+        let output = self.requests.retrieve_output_memory(request);
         if let Err(status) = output {
             tlg::write_event!(
                 PROVIDER,
@@ -38,10 +33,8 @@ impl UpperRequests for Filter<'_> {
         output
     }
 
-    fn copy_to_memory(&mut self, memory: WDFMEMORY, bytes: &[u8]) -> NtStatus {
-        // SAFETY: the memory belongs to the pending request and is writable. The source is a
-        // static descriptor that cannot overlap it.
-        let status = unsafe { wdf_hid::copy_to_output_memory(memory, bytes) };
+    fn copy_to_memory(&mut self, memory: MemoryHandle, bytes: &[u8]) -> NtStatus {
+        let status = self.requests.copy_to_memory(memory, bytes);
         if !NT_SUCCESS(status) {
             tlg::write_event!(
                 PROVIDER,
@@ -55,72 +48,49 @@ impl UpperRequests for Filter<'_> {
     }
 
     fn set_information(&mut self, request: RequestHandle, information: usize) {
-        // ULONG_PTR is u64 on x64/ARM64 (the only targets): lossless.
-        let information = information as ULONG_PTR;
-        // SAFETY: `request` is a live request owned by the core (not yet completed).
-        unsafe {
-            call_unsafe_wdf_function_binding!(WdfRequestSetInformation, request.get(), information);
-        };
+        self.requests.set_information(request, information);
     }
+}
 
+impl HidRequests for Filter<'_> {
     fn retrieve_output_buffer(
         &mut self,
         request: RequestHandle,
         minimum_length: usize,
     ) -> Result<&mut [u8], NtStatus> {
-        // SAFETY: the dispatcher owns this live request and keeps it pending while the output is used.
-        let (buffer, _) =
-            unsafe { wdf_hid::retrieve_output_buffer(request.get(), minimum_length) }?;
-        if buffer.is_null() {
-            // Defensive (P2): KMDF does not return success with a NULL buffer for a non-zero
-            // minimum length; C would write through it.
-            return Err(STATUS_INVALID_DEVICE_REQUEST);
-        }
-        // SAFETY: on success WDF guarantees an output buffer of at least `minimum_length` bytes
-        // that belongs to the request until it is completed; the slice is used before completion
-        // (it borrows `self`) and nothing else references that memory meanwhile.
-        Ok(unsafe { core::slice::from_raw_parts_mut(buffer, minimum_length) })
+        self.requests
+            .retrieve_output_buffer(request, minimum_length)
     }
 
-    fn get_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacketMut<'_>> {
-        // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
-        let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
-        let report_id = packet.reportId;
-        // SAFETY: `reportBuffer`/`reportBufferLen` describe the caller's report buffer, which the C
-        // code trusts the same way (kernel caller, HIDCLASS). It stays valid until the request is
-        // completed, after the slice's last use.
-        let report_buffer = unsafe { wdf_hid::report_buffer_mut(&packet) };
+    fn get_feature_packet(&mut self, request: RequestHandle) -> Option<GetFeaturePacket> {
+        let packet = self.requests.get_feature_packet(request)?;
         // Hid.c:217, 240, 253: with the status of `RequestCompleted` this tells "buffer too small"
         // from "unsupported ID".
-        let report_buffer_len = report_buffer.len();
+        let report_buffer_len = packet.report_buffer_len as usize;
         tlg::write_event!(
             PROVIDER,
             "GetFeature",
             level(Informational),
             keyword(KW_HID),
-            u8_hex("ReportId", &report_id),
+            u8_hex("ReportId", &packet.report_id),
             usize("ReportBufferLen", &report_buffer_len)
         );
-        Some(XferPacketMut {
-            report_id,
-            report_buffer,
-        })
+        Some(packet)
     }
 
-    fn set_feature_packet(&mut self, request: RequestHandle) -> Option<XferPacket<'_>> {
-        // SAFETY: the core checks the IOCTL buffer size before requesting the live HIDCLASS packet.
-        let packet = unsafe { wdf_hid::read_xfer_packet(request.get()) }?;
-        let report_id = packet.reportId;
-        // SAFETY: as in `get_feature_packet` (read-only view).
-        let report_buffer = unsafe { wdf_hid::report_buffer(&packet) };
-        trace_set_feature(report_id, report_buffer);
-        Some(XferPacket {
-            report_id,
-            report_buffer,
-        })
+    fn write_feature_report(&mut self, request: RequestHandle, report: &[u8]) -> bool {
+        self.requests.write_feature_report(request, report)
     }
 
-    fn copy_string(&mut self, request: RequestHandle) -> Result<usize, NtStatus> {
+    fn set_feature_packet(&mut self, request: RequestHandle) -> Option<SetFeaturePacket> {
+        let packet = self.requests.set_feature_packet(request)?;
+        trace_set_feature(packet);
+        Some(packet)
+    }
+}
+
+impl UpperRequests for Filter<'_> {
+    fn string_request(&mut self, request: RequestHandle) -> usize {
         let mut params = request_parameters_init();
         // SAFETY: live owned request; initialized parameters structure.
         unsafe {
@@ -131,59 +101,30 @@ impl UpperRequests for Filter<'_> {
             );
         }
         // SAFETY: an internal device-control request: KMDF fills `DeviceIoControl`, whose
-        // Type3InputBuffer carries the string ID (low 16 bits) and language ID (high 16 bits).
-        let id_and_language =
-            unsafe { params.Parameters.DeviceIoControl.Type3InputBuffer } as usize;
-        let id = (id_and_language & 0xFFFF) as u16;
-        let mut units = [0_u16; crate::context::MAX_STRING_UNITS];
-        // SAFETY: the spin lock was created in AddDevice; the closure does not call back into WDF.
-        let found = unsafe {
-            self.ctx.strings.with(|strings| {
-                if !strings.known {
-                    return Err(STATUS_INVALID_DEVICE_STATE);
-                }
-                let text = match id {
-                    HID_STRING_ID_IMANUFACTURER => &strings.manufacturer,
-                    HID_STRING_ID_IPRODUCT => &strings.product,
-                    HID_STRING_ID_ISERIALNUMBER => &strings.serial_number,
-                    _ => return Err(STATUS_INVALID_PARAMETER),
-                };
-                let text = text.as_slice();
-                if let Some(dst) = units.get_mut(..text.len()) {
-                    dst.copy_from_slice(text);
-                }
-                Ok(text.len())
-            })
-        }?;
-        // The string and its NUL, little-endian UTF-16.
-        let bytes = (found + 1) * 2;
-        let output = self.retrieve_output_buffer(request, bytes)?;
-        let output = output.get_mut(..bytes).ok_or(STATUS_INVALID_PARAMETER)?;
-        let (pairs, _) = output.as_chunks_mut::<2>();
-        for (pair, unit) in pairs
-            .iter_mut()
-            .zip(units.iter().take(found).chain(core::iter::once(&0)))
-        {
-            *pair = unit.to_le_bytes();
-        }
-        Ok(bytes)
+        // Type3InputBuffer carries the string ID and the language ID.
+        unsafe { params.Parameters.DeviceIoControl.Type3InputBuffer }.addr()
+    }
+
+    fn with_source_strings<R>(&mut self, f: impl FnOnce(Option<&HidStrings>) -> R) -> R {
+        // SAFETY: the spin lock was created in AddDevice; `f` makes no framework call.
+        unsafe { self.ctx.strings.with(|strings| f(strings.as_ref())) }
     }
 }
 
 /// Traces a `SET_FEATURE` (Hid.c:298-336): the report, then the change the core will apply (decoded
 /// the same way, from the same bytes) or the rejection. The core reaches `set_feature_packet` only
 /// after its length and NULL `UserBuffer` checks, as in C.
-fn trace_set_feature(report_id: u8, report_buffer: &[u8]) {
-    let report_buffer_len = report_buffer.len();
+fn trace_set_feature(packet: SetFeaturePacket) {
+    let report_buffer_len = packet.report_buffer_len as usize;
     tlg::write_event!(
         PROVIDER,
         "SetFeature",
         level(Informational),
         keyword(KW_HID),
-        u8_hex("ReportId", &report_id),
+        u8_hex("ReportId", &packet.report_id),
         usize("ReportBufferLen", &report_buffer_len)
     );
-    match decode_set_feature(report_id, report_buffer) {
+    match decode_set_feature_packet(&packet) {
         Ok(FeatureChange::InputMode { ptp_input_on }) => {
             tlg::write_event!(
                 PROVIDER,
@@ -210,7 +151,7 @@ fn trace_set_feature(report_id: u8, report_buffer: &[u8]) {
                 "SetFeatureNotSupported",
                 level(Informational),
                 keyword(KW_HID),
-                u8_hex("ReportId", &report_id),
+                u8_hex("ReportId", &packet.report_id),
                 win_ntstatus("Status", &status)
             );
         }

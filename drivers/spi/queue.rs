@@ -3,8 +3,7 @@
 use core::ptr::null_mut;
 
 use amtptp_core::hid::ioctl::InternalIoctl;
-use amtptp_core::spi::io::{ReadReport, read_report};
-use amtptp_core::spi::ioctl::{NOT_SUPPORTED_STATUS, classify_internal_ioctl};
+use amtptp_core::spi::io::{Dispatched, ReadReport, dispatch_internal_ioctl};
 use tracelogging as tlg;
 use wdf_support::handle::WdfHandle;
 use wdf_support::hid as wdf_hid;
@@ -88,14 +87,15 @@ fn trace_queue_create_failure(queue: &[u8], status: NTSTATUS) {
 /// mshidkmdf sends down. Runs at IRQL <= `DISPATCH_LEVEL` (no synchronization scope, dispatch execution
 /// level), so nothing reachable from here is pageable or blocks.
 ///
-/// Every request is completed exactly once here or handed on exactly once: `IOCTL_HID_READ_REPORT` to
-/// `HidQueue`, `IOCTL_HID_GET_STRING` to the lower driver. Unknown codes complete with
-/// `STATUS_NOT_SUPPORTED` and are not forwarded (SPI-B16, preserved).
+/// The core's dispatcher ([`dispatch_internal_ioctl`]) completes every request exactly once or hands
+/// it on exactly once: `IOCTL_HID_READ_REPORT` to `HidQueue`, `IOCTL_HID_GET_STRING` to the lower
+/// driver. Unknown codes complete with `STATUS_NOT_SUPPORTED` and are not forwarded (SPI-B16,
+/// preserved). What it did is traced here.
 unsafe extern "C" fn evt_io_internal_device_control(
     queue: WDFQUEUE,
     request: WDFREQUEST,
-    _output_buffer_length: usize,
-    _input_buffer_length: usize,
+    output_buffer_length: usize,
+    input_buffer_length: usize,
     io_control_code: ULONG,
 ) {
     // SAFETY: `request` was presented to this callback, so the driver owns it
@@ -111,38 +111,24 @@ unsafe extern "C" fn evt_io_internal_device_control(
         return;
     };
 
-    match classify_internal_ioctl(io_control_code) {
-        InternalIoctl::GetDeviceDescriptor => {
-            let status = hid::get_hid_descriptor(context, &request);
-            request.complete(status);
+    // SAFETY: `context` belongs to the request's live device; IRQL <= DISPATCH_LEVEL; the core
+    // completes or hands on the request, so the guard gives it up here.
+    let mut io = unsafe { Io::new(context) };
+    match dispatch_internal_ioctl(
+        &mut io,
+        &context.runtime,
+        &context.config.load(),
+        WdfHandle::new(request.into_raw()),
+        output_buffer_length,
+        input_buffer_length,
+        io_control_code,
+    ) {
+        Dispatched::Answered(answer) => {
+            hid::trace_answer(InternalIoctl::from_code(io_control_code), answer);
         }
-        InternalIoctl::GetDeviceAttributes => {
-            let status = hid::get_device_attribs(context, &request);
-            request.complete(status);
-        }
-        InternalIoctl::GetReportDescriptor => {
-            let status = hid::get_report_descriptor(context, &request);
-            request.complete(status);
-        }
-        InternalIoctl::GetString => hid::get_strings(context, request),
-        InternalIoctl::ReadReport => {
-            // SAFETY: `context` belongs to the request's live device; IRQL <= DISPATCH_LEVEL.
-            let mut io = unsafe { Io::new(context) };
-            // The core parks the read or completes it: the guard gives it up here.
-            let upper = WdfHandle::new(request.into_raw());
-            if let ReadReport::Issued(issued) = read_report(&mut io, upper) {
-                trace_read_report(issued);
-            }
-        }
-        InternalIoctl::GetFeature => {
-            let status = hid::report_features(&request);
-            request.complete(status);
-        }
-        InternalIoctl::SetFeature => {
-            let status = hid::set_features(context, &request);
-            request.complete(status);
-        }
-        InternalIoctl::NotSupported => {
+        Dispatched::Read(ReadReport::Issued(issued)) => trace_read_report(issued),
+        Dispatched::Read(ReadReport::NotParked | ReadReport::Parked) | Dispatched::Forwarded => {}
+        Dispatched::NotSupported => {
             tlg::write_event!(
                 PROVIDER,
                 "IoctlNotSupported",
@@ -150,7 +136,6 @@ unsafe extern "C" fn evt_io_internal_device_control(
                 keyword(keyword::QUEUE),
                 u32_hex("IoControlCode", &io_control_code)
             );
-            request.complete(NOT_SUPPORTED_STATUS);
         }
     }
 }

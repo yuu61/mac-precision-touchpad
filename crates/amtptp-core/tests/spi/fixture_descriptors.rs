@@ -1,13 +1,19 @@
 //! Replays `descriptors.txt`: `IOCTL_HID_GET_DEVICE_DESCRIPTOR`, `IOCTL_HID_GET_REPORT_DESCRIPTOR` and
 //! `IOCTL_HID_GET_DEVICE_ATTRIBUTES` for every PID and `ReportType`, buffer sizes and injected states.
 //!
-//! The device config is built through [`DeviceConfig::identify`] / [`DeviceConfig::apply_desired_report_type`]
-//! where the record says the real `PrepareHardware` set it (`inj=-`); `inj=pid|rt` records write the field
-//! directly, as the harness did. The output-buffer steps are the KMDF model from the fixture README:
-//! `WdfRequestRetrieveOutputMemory` fails for length 0, `WdfMemoryCopyFromBuffer` for a buffer shorter
-//! than the copy, `WdfRequestRetrieveOutputBuffer(32)` for a buffer shorter than 32.
+//! Each record runs the driver's dispatcher ([`amtptp_core::spi::io::dispatch_internal_ioctl`]) on
+//! the recording model ([`Device`]). The device config is built through [`DeviceConfig::identify`] /
+//! [`DeviceConfig::apply_desired_report_type`] where the record says the real `PrepareHardware` set
+//! it (`inj=-`); `inj=pid|rt` records write the field directly, as the harness did. The
+//! output-buffer steps are the model's KMDF, the one of the fixture README:
+//! `WdfRequestRetrieveOutputMemory` fails for length 0, `WdfMemoryCopyFromBuffer` for a buffer
+//! shorter than the copy, `WdfRequestRetrieveOutputBuffer(32)` for a buffer shorter than 32. The
+//! step that failed is the one the record's `wdf` names, and the framework calls are compared with
+//! C's (`ops`).
 
 use super::common;
+use crate::fixture_power::{c_calls, port_calls};
+use crate::model::Device;
 
 #[path = "../support/legacy_descriptor.rs"]
 mod legacy_descriptor;
@@ -17,13 +23,11 @@ use amtptp_core::hid::descriptor::{
     FINGER_COLLECTION_SPI_LEN, FINGER_HEAD_SPI_LEN, FINGER_SEPARATOR_LEN, TOUCHPAD_TLC_HEADER_LEN,
 };
 use amtptp_core::hid::ioctl::InternalIoctl;
-use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_SUCCESS};
-use amtptp_core::spi::descriptors::{
-    DEVICE_ATTRIBUTES_INFORMATION, HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, device_attributes,
-    hid_descriptor_for, report_descriptor_for,
-};
+use amtptp_core::hid::status::STATUS_SUCCESS;
+use amtptp_core::io::requests::{Answer, Step};
+use amtptp_core::spi::descriptors::{HID_DESCRIPTOR, REPORT_DESCRIPTOR_LEN, report_descriptor_for};
 use amtptp_core::spi::device::{DeviceConfig, Family, ReportType, family_for_product};
-use amtptp_core::spi::ioctl::classify_internal_ioctl;
+use amtptp_core::spi::io::Dispatched;
 use common::{Tally, load, prefill, to_hex, wdf_failures};
 
 const OK: &str = "driver result: success";
@@ -80,7 +84,7 @@ fn descriptors_and_attributes() {
     for r in &recs {
         let ctx = format!("descriptors.txt:{} {}", r.line, r.case());
         let code = r.hex32("code");
-        let kind = classify_internal_ioctl(code);
+        let kind = InternalIoctl::from_code(code);
         let cfg = config_for(r.hex16("pid"), r.dec("rt"), r.hex16("ver"), r.get("inj"));
         let c_outlen: usize = r.dec("outlen");
         // Shift the exact-fit boundary probes (500..=502) by the +18-byte descriptor cleanup delta.
@@ -91,60 +95,58 @@ fn descriptors_and_attributes() {
         } else {
             c_outlen
         };
-        let mut out = prefill(outlen);
         let wdf = wdf_failures(r);
-        let wdf_fn = wdf.first().map(|(f, _)| f.as_str());
 
-        let (status, info): (NtStatus, usize) = match kind {
-            InternalIoctl::GetDeviceDescriptor | InternalIoctl::GetReportDescriptor => {
-                if outlen == 0 {
-                    // WdfRequestRetrieveOutputMemory fails before the PID switch.
-                    assert_eq!(wdf_fn, Some("WdfRequestRetrieveOutputMemory"), "{ctx}");
-                    tally.add(FW_RETRIEVE);
-                    (STATUS_BUFFER_TOO_SMALL, 0)
-                } else {
-                    let reply = if kind == InternalIoctl::GetDeviceDescriptor {
-                        hid_descriptor_for(&cfg)
-                    } else {
-                        report_descriptor_for(&cfg)
-                    };
-                    match reply {
-                        Ok(bytes) if bytes.len() > outlen => {
-                            assert_eq!(wdf_fn, Some("WdfMemoryCopyFromBuffer"), "{ctx}");
-                            tally.add(FW_COPY);
-                            (STATUS_BUFFER_TOO_SMALL, 0)
-                        }
-                        Ok(bytes) => {
-                            out[..bytes.len()].copy_from_slice(bytes);
-                            tally.add(OK);
-                            (STATUS_SUCCESS, bytes.len())
-                        }
-                        Err(s) => {
-                            tally.add(NOT_FOUND);
-                            (s, 0)
-                        }
-                    }
-                }
-            }
-            InternalIoctl::GetDeviceAttributes => {
-                if outlen < 32 {
-                    assert_eq!(wdf_fn, Some("WdfRequestRetrieveOutputBuffer"), "{ctx}");
-                    tally.add(FW_RETRIEVE);
-                    (STATUS_BUFFER_TOO_SMALL, 0)
-                } else {
-                    device_attributes(&cfg)
-                        .write_to(&mut out)
-                        .expect("buffer >= 32");
-                    tally.add(OK);
-                    (STATUS_SUCCESS, DEVICE_ATTRIBUTES_INFORMATION)
-                }
-            }
-            other @ (InternalIoctl::ReadReport
-            | InternalIoctl::GetString
-            | InternalIoctl::GetFeature
-            | InternalIoctl::SetFeature
-            | InternalIoctl::NotSupported) => panic!("{ctx}: unexpected {other:?}"),
+        let mut dev = Device::unprepared();
+        dev.config.store(&cfg);
+        let upper = dev.io.new_upper(prefill(outlen));
+        dev.inject(&wdf);
+        let Dispatched::Answered(Answer::Output(result)) = dev.ioctl(upper, code, outlen, 0) else {
+            panic!("{ctx}: not answered from the output buffer");
         };
+        assert_eq!(
+            port_calls(&dev),
+            c_calls(r.get("ops"), None),
+            "{ctx}: calls"
+        );
+        let request = &dev.io.fw.uppers[&upper];
+        let status = request.completed.expect("completed");
+        let info = request.information;
+        let out = request.output.clone();
+        match result {
+            Ok(()) => {
+                assert!(wdf.is_empty(), "{ctx}");
+                tally.add(OK);
+            }
+            Err(failure) => {
+                assert_eq!(failure.status, status, "{ctx}");
+                if failure.step == Step::Descriptor {
+                    assert!(wdf.is_empty(), "{ctx}");
+                    tally.add(NOT_FOUND);
+                } else {
+                    // The framework call that failed is the one the record names.
+                    let named = [(
+                        failure.step.name().to_owned(),
+                        format!("{:08x}", status as u32),
+                    )];
+                    assert_eq!(wdf, named, "{ctx}: wdf");
+                    tally.add(if failure.step == Step::CopyToMemory {
+                        FW_COPY
+                    } else {
+                        FW_RETRIEVE
+                    });
+                }
+            }
+        }
+        assert!(
+            matches!(
+                kind,
+                InternalIoctl::GetDeviceDescriptor
+                    | InternalIoctl::GetReportDescriptor
+                    | InternalIoctl::GetDeviceAttributes
+            ),
+            "{ctx}: {kind:?}"
+        );
         if status != STATUS_SUCCESS && wdf.is_empty() {
             // Driver-decided errors only come from injected (unreachable) context states.
             assert_ne!(r.get("inj"), "-", "{ctx}");

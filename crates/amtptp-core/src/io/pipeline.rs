@@ -17,6 +17,7 @@
 
 use super::delivery::{CompletionQueue, EnqueueOutcome};
 use super::read_tracker::{PostSendAction, ReadTicket, ReadTracker, SuspendedReads};
+use super::requests::RequestOutput;
 use crate::domain::ContactTracker;
 use crate::hid::status::{NtStatus, STATUS_SUCCESS, nt_success};
 
@@ -94,31 +95,15 @@ pub trait Clock {
     fn query_performance_frequency(&mut self) -> i64;
 }
 
-/// The framework calls allowed while the pipeline lock is held.
-pub trait LockedIo: Clock {
-    /// A parked upper read.
-    type Upper: Copy;
-    /// The output memory of an upper read.
-    type Output: Copy;
-
+/// The framework calls allowed while the pipeline lock is held: the output of a parked upper read
+/// ([`RequestOutput`], whose `Request` is the read), and taking the next parked read.
+pub trait LockedIo: Clock + RequestOutput {
     /// `WdfIoQueueRetrieveNextRequest` on the manual queue of parked reads. The caller owns the
     /// request it returns and must complete it (outside the lock).
     ///
     /// # Errors
     /// The status of the call when no read is parked.
-    fn retrieve_parked_read(&mut self) -> Result<Self::Upper, NtStatus>;
-
-    /// `WdfRequestRetrieveOutputMemory`.
-    ///
-    /// # Errors
-    /// The status of the call.
-    fn retrieve_output_memory(&mut self, upper: Self::Upper) -> Result<Self::Output, NtStatus>;
-
-    /// `WdfMemoryCopyFromBuffer(memory, 0, report)`.
-    fn copy_to_memory(&mut self, memory: Self::Output, report: &[u8]) -> NtStatus;
-
-    /// `WdfRequestSetInformation`.
-    fn set_information(&mut self, upper: Self::Upper, information: usize);
+    fn retrieve_parked_read(&mut self) -> Result<Self::Request, NtStatus>;
 }
 
 /// [`LockedIo`] of a driver that issues lower reads.
@@ -141,7 +126,7 @@ pub trait UpperReads: Clock {
     /// A parked upper read.
     type Upper: Copy;
     /// The calls available under the lock.
-    type Locked: LockedIo<Upper = Self::Upper>;
+    type Locked: LockedIo<Request = Self::Upper>;
 
     /// `WdfRequestForwardToIoQueue` to the manual queue of parked reads.
     fn park_read(&mut self, upper: Self::Upper) -> NtStatus;
@@ -165,7 +150,7 @@ pub trait LowerReads: UpperReads {
     /// The memory a lower read reads into.
     type Memory: Copy;
     /// The calls available under the lock: [`UpperReads::Locked`] of the same driver.
-    type LockedReads: LockedReads<Upper = Self::Upper, Read = Self::Read>;
+    type LockedReads: LockedReads<Request = Self::Upper, Read = Self::Read>;
     /// The driver's own state under the lock ([`ReadPipeline::session`]).
     type Session;
 
@@ -461,9 +446,9 @@ pub enum Delivered<U> {
 /// the host miss a liftoff. On success `Information` is the report length.
 pub fn deliver_to_parked_read<L, B, const N: usize>(
     locked: &mut L,
-    delivery: &mut Delivery<L::Upper>,
+    delivery: &mut Delivery<L::Request>,
     build: B,
-) -> Delivered<L::Upper>
+) -> Delivered<L::Request>
 where
     L: LockedIo,
     B: FnOnce(&mut L, &mut ContactTracker) -> Result<[u8; N], NtStatus>,

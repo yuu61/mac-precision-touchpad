@@ -12,13 +12,13 @@ use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
 use wdf_support::ntstatus::NT_SUCCESS;
 use wdk_sys::ntddk::IoGetDevicePropertyData;
 use wdk_sys::{
-    DEVPROPKEY, DEVPROPTYPE, GUID, PDEVICE_OBJECT, ULONG, ULONG_PTR, WDFDEVICE, WDFIOTARGET,
+    DEVPROPKEY, DEVPROPTYPE, GUID, PDEVICE_OBJECT, ULONG, WDFDEVICE, WDFIOTARGET,
     call_unsafe_wdf_function_binding,
 };
 
 use amtptp_usb_bt::bluetooth::io::source::MAX_LINK_UNITS;
+use amtptp_usb_bt::hid_string::{HidStrings, MAX_STRING_UNITS, Utf16};
 
-use crate::context::{MAX_STRING_UNITS, SourceStrings, Utf16};
 use crate::{KW_DEVICE, PROVIDER};
 
 /// `DEVPKEY_Device_Parent` {4340a6c5-93fa-4706-972c-7b648008a5a7}, 8 (devpkey.h).
@@ -88,30 +88,30 @@ unsafe fn parent_of(pdo: PDEVICE_OBJECT, buffer: &mut [u16; MAX_LINK_UNITS]) -> 
 ///
 /// # Safety
 /// `PASSIVE_LEVEL`; an open target.
-pub(super) unsafe fn read_strings(target: WDFIOTARGET) -> SourceStrings {
+pub(super) unsafe fn read_strings(target: WDFIOTARGET) -> HidStrings {
     // SAFETY: forwarded.
     let read = |code| unsafe { read_string(target, code) };
-    SourceStrings {
-        known: true,
+    HidStrings {
         manufacturer: read(IOCTL_HID_GET_MANUFACTURER_STRING),
         product: read(IOCTL_HID_GET_PRODUCT_STRING),
         serial_number: read(IOCTL_HID_GET_SERIALNUMBER_STRING),
     }
 }
 
-/// One string IOCTL (`METHOD_OUT_DIRECT`, a NUL-terminated UTF-16 string); empty on failure.
+/// One string IOCTL (`METHOD_OUT_DIRECT`, a NUL-terminated UTF-16 string); empty on failure. The
+/// string ends at its NUL ([`Utf16::from_buffer`]): `HidBth` completes these IOCTLs with
+/// `Information` 0.
 ///
 /// # Safety
 /// `PASSIVE_LEVEL`; an open target.
 unsafe fn read_string(target: WDFIOTARGET, code: ULONG) -> Utf16 {
-    let mut out = Utf16::EMPTY;
+    let mut units = [0_u16; MAX_STRING_UNITS];
     let mut descriptor = memory_descriptor_init_buffer(
-        out.units.as_mut_ptr().cast::<c_void>(),
+        units.as_mut_ptr().cast::<c_void>(),
         (MAX_STRING_UNITS * 2) as ULONG,
     );
     let mut options = sync_send_options(0);
-    let mut returned: ULONG_PTR = 0;
-    // SAFETY: PASSIVE_LEVEL; open target; the descriptor covers `out.units`, which outlives the
+    // SAFETY: PASSIVE_LEVEL; open target; the descriptor covers `units`, which outlives the
     // synchronous call (on a timeout the framework waits for the cancelled request).
     let status = unsafe {
         call_unsafe_wdf_function_binding!(
@@ -122,25 +122,19 @@ unsafe fn read_string(target: WDFIOTARGET, code: ULONG) -> Utf16 {
             null_mut(),
             &raw mut descriptor,
             &raw mut options,
-            &raw mut returned
+            null_mut()
         )
     };
     if NT_SUCCESS(status) {
-        let units = (returned as usize / 2).min(MAX_STRING_UNITS);
-        out.len = out
-            .units
-            .get(..units)
-            .and_then(|u| u.iter().position(|&c| c == 0))
-            .unwrap_or(units);
-    } else {
-        tlg::write_event!(
-            PROVIDER,
-            "SourceStringFailed",
-            level(Warning),
-            keyword(KW_DEVICE),
-            u32_hex("IoControlCode", &code),
-            win_ntstatus("Status", &status)
-        );
+        return Utf16::from_buffer(&units);
     }
-    out
+    tlg::write_event!(
+        PROVIDER,
+        "SourceStringFailed",
+        level(Warning),
+        keyword(KW_DEVICE),
+        u32_hex("IoControlCode", &code),
+        win_ntstatus("Status", &status)
+    );
+    Utf16::EMPTY
 }

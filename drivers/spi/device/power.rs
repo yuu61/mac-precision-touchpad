@@ -89,7 +89,7 @@ pub(super) unsafe extern "C" fn evt_device_d0_exit(
         keyword(keyword::DRIVER),
         i32("TargetState", &target_state),
         i32("SystemPowerAction", &system_power_action),
-        u32("CancelledReads", &count(exited.drained))
+        u32("DrainedReads", &count(exited.drained))
     );
     STATUS_SUCCESS
 }

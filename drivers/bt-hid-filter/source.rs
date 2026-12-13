@@ -437,7 +437,7 @@ unsafe fn open(ctx: &DeviceContext, link: &[u16]) -> OpenOutcome {
     // SAFETY: PASSIVE_LEVEL; the open target.
     let strings = unsafe { read_strings(target) };
     // SAFETY: the spin lock was created in AddDevice; the closure does not call back into WDF.
-    unsafe { ctx.strings.with(|s| *s = strings) };
+    unsafe { ctx.strings.with(|s| *s = Some(strings)) };
     OpenOutcome::Opened
 }
 

@@ -22,6 +22,7 @@ use wdf_support::device::fail_and_restart;
 use wdf_support::init::{memory_descriptor_init_buffer, sync_send_options};
 use wdf_support::ntstatus::NT_SUCCESS;
 use wdf_support::pipeline::{self, LockedQueue, MemoryHandle, RequestHandle};
+use wdf_support::requests::Requests;
 use wdf_support::time;
 use wdk_sys::{
     _WDF_DEVICE_FAILED_ACTION, NTSTATUS, ULONG, ULONG_PTR, WDFIOTARGET, WDFMEMORY_OFFSET,
@@ -38,6 +39,8 @@ const _: () = assert!(size_of::<ULONG_PTR>() == size_of::<usize>());
 /// e.g. when a lower read completes synchronously inside `WdfRequestSend` on the dispatch path.
 pub(crate) struct Filter<'a> {
     ctx: &'a DeviceContext,
+    /// The calls on a request from HIDCLASS that the dispatcher answers (`upper`).
+    requests: Requests,
 }
 
 impl<'a> Filter<'a> {
@@ -46,7 +49,13 @@ impl<'a> Filter<'a> {
     /// The value is used inside one callback of that device (or of an object parented to it), at
     /// IRQL <= `DISPATCH_LEVEL`; `ctx` is the context of a live device set up by `create_device`.
     pub(crate) const fn new(ctx: &'a DeviceContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            // SAFETY: the core passes only the request of the dispatcher's callback to these
+            // calls, which the driver owns until the core completes it; a feature request is
+            // HIDCLASS's.
+            requests: unsafe { Requests::new() },
+        }
     }
 
     /// The device context.

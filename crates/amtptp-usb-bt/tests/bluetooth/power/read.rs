@@ -9,6 +9,7 @@ use crate::model::{
     Bt, class_of, complete_read, completed, count, pending_reads, read_buffer, upper,
 };
 
+use amtptp_core::hid::feature::decode_set_feature;
 use amtptp_core::hid::ioctl::IOCTL_HID_READ_REPORT;
 use amtptp_core::hid::status::{
     NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_SUCCESS,
@@ -333,7 +334,11 @@ fn a_padded_report_of_the_data_source_is_delivered() {
         ReadCompletion::Handled {
             class: LowerReadClass::Report { length: 13 },
             length: 13,
-            delivery: Some(ReportDelivery::Completed(None)),
+            delivery: Some(ReportDelivery::Completed {
+                contact_count: 1,
+                button: 0,
+                failure: None,
+            }),
         }
     );
     assert_eq!(completed(&m, upper), Some((0, PTP_REPORT_LEN)));
@@ -401,10 +406,11 @@ fn per_request_buffer_error_does_not_fail_device_or_consume_liftoff() {
         ReadCompletion::Handled {
             class: LowerReadClass::Report { length: 4 },
             length: 4,
-            delivery: Some(ReportDelivery::Completed(Some((
-                DeliveryStep::Copy,
-                STATUS_BUFFER_TOO_SMALL
-            )))),
+            delivery: Some(ReportDelivery::Completed {
+                contact_count: 1,
+                button: 0,
+                failure: Some((DeliveryStep::Copy, STATUS_BUFFER_TOO_SMALL)),
+            }),
         }
     );
     assert_eq!(
@@ -458,5 +464,79 @@ fn one_upper_read_gets_one_lower_read_when_the_backlog_runs_meanwhile() {
         count(&m.fw.calls, "WdfObjectDelete"),
         2,
         "the refused read and its memory"
+    );
+}
+
+/// A Bluetooth packet of report `0x31` with `fingers` touching (hardware IDs 1 and up) and the
+/// button pressed or not.
+fn touch_packet(fingers: u8, button: bool) -> Vec<u8> {
+    let mut packet = vec![0x31, u8::from(button), 0, 0];
+    for id in 1..=fingers {
+        let mut record = [0_u8; 9];
+        record[4] = 30; // tip pressure > 0
+        record[8] = id;
+        packet.extend_from_slice(&record);
+    }
+    packet
+}
+
+/// A delivered report carries the `ContactCount` and `IsButtonClicked` of the report the host got
+/// (traced as `InputReport`), not the decoded count and button: a liftoff reports the lifted
+/// contact, more than five contacts report five, and selective reporting clears what it turns off.
+#[test]
+fn a_delivered_report_carries_what_the_host_got() {
+    let (state, mut m) = bluetooth();
+    start(&state, &mut m);
+    let mut deliver = |state: &DeviceState, packet: &[u8]| {
+        let upper = read_report(state, &mut m);
+        let _calls = m.take_calls();
+        let completion = complete_newest(&mut m, state, STATUS_SUCCESS, packet);
+        let output = &m.fw.uppers[&upper].output;
+        let host = (output[48], output[49]);
+        let ReadCompletion::Handled {
+            delivery:
+                Some(ReportDelivery::Completed {
+                    contact_count,
+                    button,
+                    failure: None,
+                }),
+            ..
+        } = completion
+        else {
+            panic!("{completion:?}");
+        };
+        assert_eq!((contact_count, button), host, "the report the host got");
+        host
+    };
+    // (decoded contacts, decoded button) -> (ContactCount, IsButtonClicked).
+    assert_eq!(deliver(&state, &touch_packet(1, true)), (1, 1), "a click");
+    assert_eq!(
+        deliver(&state, &touch_packet(0, false)),
+        (1, 0),
+        "the liftoff"
+    );
+    assert_eq!(deliver(&state, &touch_packet(0, false)), (0, 0), "nothing");
+    assert_eq!(
+        deliver(&state, &touch_packet(6, false)),
+        (5, 0),
+        "six contacts"
+    );
+    // Surface off, button on.
+    state
+        .reporting()
+        .apply(decode_set_feature(0x06, &[0x06, 2]).unwrap());
+    assert_eq!(
+        deliver(&state, &touch_packet(2, true)),
+        (0, 1),
+        "surface off"
+    );
+    // Surface on, button off.
+    state
+        .reporting()
+        .apply(decode_set_feature(0x06, &[0x06, 1]).unwrap());
+    assert_eq!(
+        deliver(&state, &touch_packet(2, true)),
+        (2, 0),
+        "button off"
     );
 }

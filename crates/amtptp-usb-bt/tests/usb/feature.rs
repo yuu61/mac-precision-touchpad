@@ -2,19 +2,18 @@
 //! including the wire bytes and WDF call order of the wellspring mode switch.
 
 use super::common;
+use super::dispatch;
 
 use super::fake::{FakeHw, normalize_ops};
 use super::model::Usb;
+use super::model::framework::requests::XferPacket;
 use amtptp_core::domain::Reporting;
 use amtptp_core::hid::common::{REPORTID_FUNCSWITCH, REPORTID_PTPHQA, REPORTID_REPORTMODE};
-use amtptp_core::hid::feature::{HQA_REPORT, HQA_REPORT_LEN, switches_from_byte};
-use amtptp_core::hid::hidport::{
-    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
+use amtptp_core::hid::feature::{
+    DEVICE_CAPS_REPORT, HQA_REPORT, HQA_REPORT_LEN, switches_from_byte,
 };
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::{Completion, STATUS_INVALID_BUFFER_SIZE, STATUS_NOT_SUPPORTED};
-use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
-use amtptp_usb_bt::usb::hid::route_internal_ioctl;
 use amtptp_usb_bt::usb::lifecycle;
 use amtptp_usb_bt::usb::state::DeviceState;
 use common::{Record, Tally, hex, kv, load, num, status, status_str, to_hex};
@@ -70,47 +69,32 @@ fn run(r: &Record, mode_override: Option<u8>) -> Outcome {
     if let Some(m) = mode_override {
         buf[1] = m;
     }
-    // The glue builds the slice from (reportBuffer, reportBufferLen); never longer than the allocation.
-    let len = rblen.min(actual);
     let null_user_buffer = r.req("userbuffer") == "null";
-    let mut irp_read = false;
+    // The glue writes a reply to the start of reportBuffer, inside reportBufferLen, and copies
+    // min(reportBufferLen, 2) bytes of a SET; the allocation holds them (set-mode-rblen-64-*: 8
+    // bytes for a declared 64). The model fails a write past either and panics on such a read.
+    let packet = (!null_user_buffer).then(|| XferPacket::new(report_id, rblen, buf.clone()));
 
     let code = num(r.req("ioctl")) as u32;
-    let completion = match (r.req("kind"), route_internal_ioctl(code)) {
+    let mut io = Usb::default();
+    let (request, completion) = match (r.req("kind"), InternalIoctl::from_code(code)) {
         ("get_feature", InternalIoctl::GetFeature) => {
-            assert!(rblen <= actual, "{id}: GET never needs a clamped slice");
             let outlen = num(r.req("outlen")) as usize;
-            get_feature(outlen, || {
-                irp_read = true;
-                (!null_user_buffer).then(|| GetFeaturePacket {
-                    report_id,
-                    report_buffer: &mut buf[..len],
-                })
-            })
+            dispatch::get_feature(&mut io, &state, outlen, packet)
         }
         ("set_feature", InternalIoctl::SetFeature) => {
             let inlen = num(r.req("inlen")) as usize;
-            let report = buf[..len].to_vec();
-            set_feature(
-                inlen,
-                || {
-                    irp_read = true;
-                    (!null_user_buffer).then_some(SetFeaturePacket {
-                        report_id,
-                        report_buffer: &report,
-                    })
-                },
-                &state,
-                &mut hw,
-                &mut Usb::default(),
-            )
+            dispatch::set_feature(&mut io, &state, &mut hw, inlen, packet)
         }
         (kind, route) => panic!("{id}: {kind} routed to {route:?}"),
     };
+    if let Some(written) = io.report_buffer(request) {
+        buf = written.to_vec();
+    }
 
     let (hw_ops, wire) = hw.take_logs();
-    let mut ops = vec!["get_params".to_owned()];
-    if irp_read {
+    let mut ops = Vec::new();
+    if io.fw.packet_reads > 0 {
         ops.push("wdm_get_irp".to_owned());
     }
     ops.extend(hw_ops);
@@ -150,6 +134,26 @@ fn expected_gates(r: &Record, st_out: &std::collections::BTreeMap<String, String
     switches_from_byte(hex(r.req("buf_in"))[1])
 }
 
+/// The `Information` of a request the port completes like C: the report's length for a GET that
+/// succeeds (KM-B13: C left it 0), 0 otherwise.
+fn information(r: &Record) -> usize {
+    let id = r.id();
+    assert_eq!(
+        num(r.req("info")),
+        0,
+        "{id}: C never set Information (KM-B13)"
+    );
+    if r.req("kind") != "get_feature" || status(r.req("status")) != 0 {
+        return 0;
+    }
+    match u8::try_from(num(r.req("report_id"))) {
+        // The device capabilities report, 0x07.
+        Ok(0x07) => DEVICE_CAPS_REPORT.len(),
+        Ok(REPORTID_PTPHQA) => HQA_REPORT_LEN,
+        _ => panic!("{id}: another GET succeeded"),
+    }
+}
+
 fn check(r: &Record, o: &Outcome) {
     let id = r.id();
     assert_eq!(r.req("completed"), "1", "{id}");
@@ -157,11 +161,10 @@ fn check(r: &Record, o: &Outcome) {
         o.completion,
         Completion {
             status: status(r.req("status")),
-            information: num(r.req("info")) as usize,
+            information: information(r),
         },
         "{id}"
     );
-    assert_eq!(o.completion.information, 0, "{id}: B13");
     let mut expected = hex(r.req("buf_out"));
     if r.req("kind") == "get_feature"
         && num(r.req("report_id")) == u64::from(REPORTID_PTPHQA)
@@ -174,7 +177,10 @@ fn check(r: &Record, o: &Outcome) {
     assert_eq!(o.wsm_out, st_out["wsm"] == "1", "{id}: wsm");
     assert_eq!(o.gates_out, expected_gates(r, &st_out), "{id}: gates");
     assert_eq!(o.wire, r.req("wire"), "{id}: wire");
-    assert_eq!(o.ops, normalize_ops(r.req("ops")), "{id}: ops");
+    // C read the lengths with WdfRequestGetParameters; the port has them from the callback.
+    let mut c_ops = normalize_ops(r.req("ops"));
+    assert_eq!(c_ops.remove(0), "get_params", "{id}");
+    assert_eq!(o.ops, c_ops, "{id}: ops");
 }
 
 #[test]
@@ -285,4 +291,30 @@ fn record_line(r: &Record) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// KM-B16: a SET whose `reportBuffer` is NULL follows the rule all three drivers share. The ID is
+/// checked first, then the NULL buffer fails where byte 1 is inside `reportBufferLen`; a shorter
+/// length is decided as with a buffer. Nothing is sent and no gate changes. No C record has one.
+#[test]
+fn a_null_set_report_buffer_follows_the_shared_rule() {
+    use amtptp_core::hid::status::{STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
+
+    for (report_id, report_buffer_len, expected) in [
+        (REPORTID_REPORTMODE, 2, STATUS_INVALID_DEVICE_REQUEST),
+        (REPORTID_FUNCSWITCH, 2, STATUS_INVALID_DEVICE_REQUEST),
+        (REPORTID_REPORTMODE, 1, STATUS_INVALID_BUFFER_SIZE),
+        (REPORTID_FUNCSWITCH, 1, STATUS_SUCCESS),
+        (0x09, 2, STATUS_NOT_SUPPORTED),
+    ] {
+        let (state, mut hw) = super::mode::started();
+        let (mode, gates) = (state.mode(), state.reporting());
+        let packet = XferPacket::null_report_buffer(report_id, report_buffer_len);
+        let (_, completion) =
+            dispatch::set_feature(&mut Usb::default(), &state, &mut hw, 16, Some(packet));
+        let case = format!("0x{report_id:02x} reportBufferLen {report_buffer_len}");
+        assert_eq!(completion, Completion::status(expected), "{case}");
+        assert_eq!(hw.take_logs().1, "-", "{case}: no transfer");
+        assert_eq!((state.mode(), state.reporting()), (mode, gates), "{case}");
+    }
 }

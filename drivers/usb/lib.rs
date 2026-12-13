@@ -32,6 +32,7 @@ mod context;
 mod device;
 mod interrupt;
 mod queue;
+mod requests;
 mod trace;
 mod usb;
 

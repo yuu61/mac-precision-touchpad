@@ -23,6 +23,7 @@ use wdf_support::ntstatus::{NT_SUCCESS, STATUS_INVALID_DEVICE_STATE};
 use wdf_support::pipeline::{
     self, LockedQueue, LowerReadCompletion, LowerReadOwner, MemoryHandle, RequestHandle,
 };
+use wdf_support::requests::Requests;
 use wdf_support::time;
 use wdk_sys::{NTSTATUS, ULONG, call_unsafe_wdf_function_binding};
 
@@ -32,6 +33,8 @@ use crate::{PROVIDER, keyword};
 /// The device's framework calls, for one callback.
 pub(crate) struct Io<'a> {
     ctx: &'a DeviceContext,
+    /// The calls on a request from HIDCLASS that the dispatcher answers ([`crate::hid`]).
+    pub(crate) requests: Requests,
 }
 
 impl<'a> Io<'a> {
@@ -40,8 +43,14 @@ impl<'a> Io<'a> {
     /// # Safety
     /// `ctx` is the context of a live device set up by `create_device`, and the value is used inside
     /// one callback of that device (or of an object parented to it), at IRQL <= `DISPATCH_LEVEL`.
+    /// The requests the core passes to [`Io::requests`] are the one its dispatcher was given, which
+    /// the driver owns until the core completes it ([`Requests::new`]).
     pub(crate) const unsafe fn new(ctx: &'a DeviceContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            // SAFETY: caller contract.
+            requests: unsafe { Requests::new() },
+        }
     }
 }
 
@@ -340,6 +349,11 @@ impl SpiIo for Io<'_> {
         // SAFETY: a live device (`new`); the core reads it from PrepareHardware only, at
         // PASSIVE_LEVEL.
         unsafe { identify::query_desired_report_type(self.ctx.device.get(), value) }
+    }
+
+    fn forward_to_lower(&mut self, request: RequestHandle) {
+        // SAFETY: the dispatcher hands over the request it was presented.
+        unsafe { crate::hid::forward_string(self.ctx, request) };
     }
 }
 

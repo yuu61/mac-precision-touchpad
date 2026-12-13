@@ -1,33 +1,24 @@
 //! The Bluetooth filter on the recording framework model: [`FilterIo`], [`SourceIo`],
-//! [`UpperRequests`] and [`DeviceAdd`] for the model, so the tests run the driver's own callbacks
+//! [`UpperRequests`] and [`DeviceAdd`] for the model (the shared model makes the calls of
+//! `amtptp_core::io::requests`), so the tests run the driver's own callbacks
 //! (`amtptp_usb_bt::bluetooth::io`).
 
 #[path = "../../../amtptp-core/tests/support/framework.rs"]
 pub mod framework;
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use amtptp_core::hid::hidport::{XferPacket, XferPacketMut};
-use amtptp_core::hid::status::{NtStatus, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_STATE};
-use amtptp_core::io::pipeline::{CompletedRead, LockedIo as _};
+use amtptp_core::hid::status::NtStatus;
+use amtptp_core::io::pipeline::CompletedRead;
 use amtptp_usb_bt::bluetooth::io::source::{Link, OpenOutcome, SourceIo, SourceLinks};
 use amtptp_usb_bt::bluetooth::io::{
     DeviceAdd, FilterIo, ReadCompletion, UpperRequests, lower_read_completed, open_source,
 };
 use amtptp_usb_bt::bluetooth::{DeviceState, LowerReadClass, ModeSwitch, REPORT_BUFFER_SIZE};
+use amtptp_usb_bt::hid_string::{HidStrings, MAX_STRING_UNITS, Utf16};
 use framework::{LowerState, Model, Read, Upper, st};
 
 use super::common::{INFO_IN, to_hex};
-
-/// The `HID_XFER_PACKET` behind `Irp->UserBuffer` of a feature request.
-#[derive(Debug, Clone)]
-pub struct Feature {
-    pub rid: u8,
-    /// Physical buffer (at least `rblen` bytes).
-    pub buf: Vec<u8>,
-    pub rblen: usize,
-}
 
 /// What the filter adds to the framework model.
 #[derive(Debug, Default)]
@@ -57,10 +48,10 @@ pub struct BtFramework {
     pub flushed_configured: Vec<bool>,
     /// How many `WdfDeviceSetFailed` calls were made.
     pub failed: usize,
-    /// The feature packets of the upper requests that carry one (none: a NULL `UserBuffer`).
-    pub features: BTreeMap<Upper, Feature>,
-    /// What `copy_string` answers (default: the source has not been opened).
-    pub string: Option<Result<usize, NtStatus>>,
+    /// The strings read from the data source (default: the source has not been opened).
+    pub strings: Option<HidStrings>,
+    /// The `Type3InputBuffer` of every `IOCTL_HID_GET_STRING`.
+    pub string_request: usize,
     /// `AddDevice`: the create call that fails, and its status.
     pub add_fault: Option<(&'static str, NtStatus)>,
     /// `AddDevice`: the device has no WDM device object.
@@ -203,67 +194,16 @@ pub fn source_opens(m: &mut Bt, state: &DeviceState) {
 }
 
 impl UpperRequests for Bt {
-    type OutputMemory = Upper;
-
-    fn retrieve_output_memory(&mut self, request: Upper) -> Result<Upper, NtStatus> {
-        self.fw.retrieve_output_memory(request)
+    fn string_request(&mut self, request: Upper) -> usize {
+        self.call(format!("WdfRequestGetParameters(u{request})"));
+        self.ext.string_request
     }
 
-    fn copy_to_memory(&mut self, memory: Upper, bytes: &[u8]) -> NtStatus {
-        self.fw.copy_to_memory(memory, bytes)
-    }
-
-    fn set_information(&mut self, request: Upper, information: usize) {
-        self.fw.set_information(request, information);
-    }
-
-    fn retrieve_output_buffer(
-        &mut self,
-        request: Upper,
-        minimum_length: usize,
-    ) -> Result<&mut [u8], NtStatus> {
-        let length = self.fw.uppers[&request].output.len();
-        let status = if length == 0 || length < minimum_length {
-            STATUS_BUFFER_TOO_SMALL
-        } else {
-            0
-        };
-        self.call(format!(
-            "WdfRequestRetrieveOutputBuffer(u{request},min={minimum_length})={}",
-            st(status)
-        ));
-        if status != 0 {
-            return Err(status);
-        }
-        // The whole buffer: the driver gets at least `minimum_length` bytes.
-        Ok(&mut self
-            .fw
-            .uppers
-            .get_mut(&request)
-            .expect("an upper request")
-            .output)
-    }
-
-    fn get_feature_packet(&mut self, request: Upper) -> Option<XferPacketMut<'_>> {
-        self.ext
-            .features
-            .get_mut(&request)
-            .map(|feature| XferPacketMut {
-                report_id: feature.rid,
-                report_buffer: &mut feature.buf[..feature.rblen],
-            })
-    }
-
-    fn set_feature_packet(&mut self, request: Upper) -> Option<XferPacket<'_>> {
-        self.ext.features.get(&request).map(|feature| XferPacket {
-            report_id: feature.rid,
-            report_buffer: &feature.buf[..feature.rblen],
-        })
-    }
-
-    fn copy_string(&mut self, request: Upper) -> Result<usize, NtStatus> {
-        self.call(format!("CopyString(u{request})"));
-        self.ext.string.unwrap_or(Err(STATUS_INVALID_DEVICE_STATE))
+    fn with_source_strings<R>(&mut self, f: impl FnOnce(Option<&HidStrings>) -> R) -> R {
+        self.call("WdfSpinLockAcquire(strings)".to_owned());
+        let result = f(self.ext.strings.as_ref());
+        self.call("WdfSpinLockRelease(strings)".to_owned());
+        result
     }
 }
 
@@ -417,4 +357,20 @@ pub fn count(calls: &[String], name: &str) -> usize {
         .iter()
         .filter(|call| call.split(['(', '=']).next() == Some(name))
         .count()
+}
+
+/// The strings of a data source (test values, not a real device's).
+pub fn hid_strings(manufacturer: &str, product: &str, serial_number: &str) -> HidStrings {
+    let utf16 = |text: &str| {
+        let mut units = [0; MAX_STRING_UNITS];
+        for (unit, code) in units.iter_mut().zip(text.encode_utf16()) {
+            *unit = code;
+        }
+        Utf16::from_buffer(&units)
+    };
+    HidStrings {
+        manufacturer: utf16(manufacturer),
+        product: utf16(product),
+        serial_number: utf16(serial_number),
+    }
 }

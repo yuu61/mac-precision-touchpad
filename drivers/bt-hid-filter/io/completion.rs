@@ -98,7 +98,25 @@ fn trace_completion(completion: ReadCompletion, status: NtStatus) {
                 win_ntstatus("Status", &status)
             );
         }
-        Some(ReportDelivery::Completed(Some((DeliveryStep::OutputMemory, status)))) => {
+        Some(ReportDelivery::Completed {
+            contact_count,
+            button,
+            failure: None,
+        }) => {
+            // Not in C: the report the host got, as the USB driver traces it.
+            tlg::write_event!(
+                PROVIDER,
+                "InputReport",
+                level(Verbose),
+                keyword(KW_INPUT),
+                u8("ContactCount", &contact_count),
+                u8("Button", &button)
+            );
+        }
+        Some(ReportDelivery::Completed {
+            failure: Some((DeliveryStep::OutputMemory, status)),
+            ..
+        }) => {
             // Input.c:228.
             tlg::write_event!(
                 PROVIDER,
@@ -108,7 +126,10 @@ fn trace_completion(completion: ReadCompletion, status: NtStatus) {
                 win_ntstatus("Status", &status)
             );
         }
-        Some(ReportDelivery::Completed(Some((DeliveryStep::Copy, status)))) => {
+        Some(ReportDelivery::Completed {
+            failure: Some((DeliveryStep::Copy, status)),
+            ..
+        }) => {
             // Input.c:236.
             tlg::write_event!(
                 PROVIDER,
@@ -119,6 +140,10 @@ fn trace_completion(completion: ReadCompletion, status: NtStatus) {
             );
         }
         // The report is always made (`DeliveryStep::Report` cannot fail here).
-        Some(ReportDelivery::Completed(_)) | None => {}
+        Some(ReportDelivery::Completed {
+            failure: Some((DeliveryStep::Report, _)),
+            ..
+        })
+        | None => {}
     }
 }

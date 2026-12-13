@@ -2,25 +2,22 @@
 //! pend / forward failure, FIFO service of pended reads, `EvtIoStop`, `ReadersFailed`.
 
 use super::common;
+use super::dispatch;
 use amtptp_core::hid::ioctl::IOCTL_HID_GET_STRING;
 
 use super::fake::FakeHw;
 use super::model::framework::Upper;
+use super::model::framework::requests::XferPacket;
 use super::model::{Usb, UsbFramework, completion, with_parked_reads};
-use amtptp_core::hid::hidport::{
-    XferPacket as SetFeaturePacket, XferPacketMut as GetFeaturePacket,
-};
 use amtptp_core::hid::ioctl::InternalIoctl;
 use amtptp_core::hid::status::Completion;
-use amtptp_core::io::pipeline::park_upper_read;
-use amtptp_usb_bt::usb::feature::{get_feature, set_feature};
-use amtptp_usb_bt::usb::hid::{not_supported, route_internal_ioctl};
+use amtptp_usb_bt::usb::dispatch::{Dispatched, dispatch_internal_ioctl};
 use amtptp_usb_bt::usb::lifecycle::{
     self, IoStopAction, MAX_READER_RESTARTS, ReaderFailureAction, io_stop, on_readers_failed,
 };
 use amtptp_usb_bt::usb::reader::{Escalation, interrupt_packet};
 use amtptp_usb_bt::usb::state::DeviceState;
-use common::{Record, Tally, hex, kv, load, num, replay_descriptor_ioctl, status, to_hex};
+use common::{Record, Tally, c_ops, hex, kv, load, num, replay_descriptor_ioctl, status, to_hex};
 
 fn completion_of(r: &Record) -> Completion {
     Completion {
@@ -32,7 +29,9 @@ fn completion_of(r: &Record) -> Completion {
 fn replay_route(r: &Record) -> &'static str {
     let id = r.id();
     let code = num(r.req("ioctl")) as u32;
-    match route_internal_ioctl(code) {
+    let outlen = r.get("outlen").map_or(0, |n| num(n) as usize);
+    let state = DeviceState::new();
+    match InternalIoctl::from_code(code) {
         InternalIoctl::GetDeviceDescriptor
         | InternalIoctl::GetReportDescriptor
         | InternalIoctl::GetDeviceAttributes => {
@@ -43,13 +42,16 @@ fn replay_route(r: &Record) -> &'static str {
         InternalIoctl::ReadReport => {
             // The dispatcher parks the read (`park_upper_read`), with the record's injected status
             // for `WdfRequestForwardToIoQueue`.
-            let outlen = r.get("outlen").map_or(0, |n| num(n) as usize);
             let mut io = Usb::new(UsbFramework::default());
             let upper = io.new_upper(vec![0xcc; outlen]);
             let inject = r.get("inject");
             io.faults.park =
                 inject.map(|i| status(i.strip_prefix("fwd_to_queue:").expect("inject")));
-            let parked = park_upper_read(&mut io, upper);
+            let Dispatched::Read(parked) =
+                dispatch_internal_ioctl(&mut io, &state, upper, outlen, code)
+            else {
+                panic!("{id}: not parked");
+            };
             assert_eq!(
                 io.fw.parked.len(),
                 num(r.req("qdepth_after")) as usize,
@@ -79,46 +81,30 @@ fn replay_route(r: &Record) -> &'static str {
         route @ (InternalIoctl::GetFeature | InternalIoctl::SetFeature) => {
             // A valid HID_XFER_PACKET with report id 0x55 (README "route").
             let report_id = num(r.req("xfer_report_id")) as u8;
-            let outlen = num(r.req("outlen")) as usize;
             let inlen = num(r.req("inlen")) as usize;
-            let mut buf = [0_u8; 8];
-            let mut irp_read = false;
-            let completion = if route == InternalIoctl::GetFeature {
-                get_feature(outlen, || {
-                    irp_read = true;
-                    Some(GetFeaturePacket {
-                        report_id,
-                        report_buffer: &mut buf,
-                    })
-                })
+            let packet = Some(XferPacket::new(report_id, 8, vec![0; 8]));
+            let mut io = Usb::default();
+            let (_, completion) = if route == InternalIoctl::GetFeature {
+                dispatch::get_feature(&mut io, &state, outlen, packet)
             } else {
-                let state = DeviceState::new();
                 let mut hw = FakeHw::new(0x027a);
-                let c = set_feature(
-                    inlen,
-                    || {
-                        irp_read = true;
-                        Some(SetFeaturePacket {
-                            report_id,
-                            report_buffer: &buf,
-                        })
-                    },
-                    &state,
-                    &mut hw,
-                    &mut Usb::default(),
-                );
+                let answer = dispatch::set_feature(&mut io, &state, &mut hw, inlen, packet);
                 assert_eq!(hw.take_logs(), (Vec::new(), "-".to_owned()), "{id}");
-                c
+                answer
             };
-            assert!(irp_read, "{id}");
+            assert!(io.fw.packet_reads > 0, "{id}");
             assert_eq!(r.req("completed"), "1", "{id}");
             assert_eq!(completion, completion_of(r), "{id}");
+            // C read the lengths with WdfRequestGetParameters; the port has them from the
+            // callback. The move to the passive-level queue is the port's.
+            let calls: Vec<String> = io
+                .take_calls()
+                .into_iter()
+                .filter(|call| !call.ends_with(",passive)=00000000"))
+                .collect();
             assert_eq!(
                 r.req("ops"),
-                format!(
-                    "get_params|wdm_get_irp|complete:st={},info=0",
-                    r.req("status")
-                ),
+                format!("get_params|wdm_get_irp|{}", c_ops(&calls, outlen, |n| n)),
                 "{id}"
             );
             "route/feature"
@@ -128,11 +114,19 @@ fn replay_route(r: &Record) -> &'static str {
             "route/string"
         }
         InternalIoctl::NotSupported => {
-            assert_eq!(r.req("completed"), "1", "{id}");
-            assert_eq!(not_supported(), completion_of(r), "{id}");
-            let outlen = num(r.req("outlen")) as usize;
             let prefill = hex(r.req("prefill"))[0];
+            let mut io = Usb::default();
+            let request = io.new_upper(vec![prefill; outlen]);
+            assert_eq!(
+                dispatch_internal_ioctl(&mut io, &state, request, outlen, code),
+                Dispatched::NotSupported,
+                "{id}"
+            );
+            assert_eq!(r.req("completed"), "1", "{id}");
+            assert_eq!(completion(&io, request), Some(completion_of(r)), "{id}");
+            assert_eq!(c_ops(&io.take_calls(), outlen, |n| n), r.req("ops"), "{id}");
             assert_eq!(hex(r.req("out")), vec![prefill; outlen], "{id}: untouched");
+            assert_eq!(io.fw.uppers[&request].output, vec![prefill; outlen], "{id}");
             assert_eq!(r.req("qdepth_after"), "0", "{id}");
             "route/not_supported"
         }

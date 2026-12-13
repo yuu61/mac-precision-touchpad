@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 use amtptp_core::io::pipeline::ReadPipeline;
 use amtptp_usb_bt::bluetooth::DeviceState;
 use amtptp_usb_bt::bluetooth::io::source::SourceLinks;
+use amtptp_usb_bt::hid_string::HidStrings;
 
 use wdf_support::declare_context_type;
 use wdf_support::handle::WdfHandle;
@@ -26,45 +27,6 @@ use wdk_sys::{
 /// flight, the contacts the host last saw and the serialized upper completions. Both kinds of
 /// request are held as raw handles, so nothing inside the lock can complete an upper `READ_REPORT`.
 pub(crate) type BtPipeline = ReadPipeline<RequestHandle, RequestHandle>;
-
-/// Longest string kept from the data source, in UTF-16 units (HID strings hold at most 126).
-pub(crate) const MAX_STRING_UNITS: usize = 127;
-
-/// A UTF-16 string read from the data source, without its NUL.
-#[derive(Clone, Copy)]
-pub(crate) struct Utf16 {
-    pub(crate) units: [u16; MAX_STRING_UNITS],
-    pub(crate) len: usize,
-}
-
-impl Utf16 {
-    pub(crate) const EMPTY: Self = Self {
-        units: [0; MAX_STRING_UNITS],
-        len: 0,
-    };
-
-    pub(crate) fn as_slice(&self) -> &[u16] {
-        self.units.get(..self.len).unwrap_or(&[])
-    }
-}
-
-/// The data source's manufacturer, product and serial-number strings (not in C, which forwarded
-/// `IOCTL_HID_GET_STRING` through the detour). `known` is false until the source has been opened.
-pub(crate) struct SourceStrings {
-    pub(crate) known: bool,
-    pub(crate) manufacturer: Utf16,
-    pub(crate) product: Utf16,
-    pub(crate) serial_number: Utf16,
-}
-
-impl SourceStrings {
-    pub(crate) const UNKNOWN: Self = Self {
-        known: false,
-        manufacturer: Utf16::EMPTY,
-        product: Utf16::EMPTY,
-        serial_number: Utf16::EMPTY,
-    };
-}
 
 /// `DEVICE_CONTEXT` (Device.h:26-60).
 ///
@@ -102,7 +64,7 @@ pub(crate) struct DeviceContext {
     /// Lower-read epoch, contact tracker, and upper-completion queue under one spinlock.
     pub(crate) pipeline: SpinLocked<BtPipeline>,
     /// The data source's strings (not in C). The spin lock is created in `create_device`.
-    pub(crate) strings: SpinLocked<SourceStrings>,
+    pub(crate) strings: SpinLocked<Option<HidStrings>>,
     /// The links the interface notification found, for the source work item, and the retry of one
     /// that failed to open (not in C). The spin lock is created in `create_device`.
     pub(crate) links: SpinLocked<SourceLinks>,
@@ -131,7 +93,7 @@ impl DeviceContext {
             hid_transport_recovery_timer: AtomicPtr::new(null_mut()),
             hid_transport_recovery_work_item: AtomicPtr::new(null_mut()),
             pipeline: SpinLocked::new(ReadPipeline::new()),
-            strings: SpinLocked::new(SourceStrings::UNKNOWN),
+            strings: SpinLocked::new(None),
             links: SpinLocked::new(SourceLinks::new()),
             notification_entry: AtomicPtr::new(null_mut()),
             source_work_item: AtomicPtr::new(null_mut()),

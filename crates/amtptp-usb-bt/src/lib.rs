@@ -5,6 +5,8 @@
 //!   Bluetooth HID filter share.
 //! - [`usb`]: the logic of the USB driver (`AmtPtpDeviceUsbKm`).
 //! - [`bluetooth`]: the logic of the Bluetooth filters (`AmtPtpHidFilter`, `AmtPtpBthFilter`).
+//! - [`hid_string`]: `IOCTL_HID_GET_STRING`, which the USB driver and the Bluetooth HID filter
+//!   answer the same way.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -20,6 +22,7 @@
 )]
 
 pub mod bluetooth;
+pub mod hid_string;
 pub mod ptp;
 pub mod usb;
 pub mod wellspring;

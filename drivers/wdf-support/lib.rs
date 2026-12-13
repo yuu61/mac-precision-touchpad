@@ -21,6 +21,8 @@
 //!   upper reads, driver-created lower reads and their completion routine.
 //! - [`hid`]: HID minidriver helpers: output buffers, the `HID_XFER_PACKET` of a feature request
 //!   (`Irp->UserBuffer`), and the default and read queue setup.
+//! - [`requests`]: the framework calls of the requests a driver answers from its own data
+//!   (`amtptp_core::io::requests`).
 //! - [`time`]: the performance counter.
 //! - [`ntstatus`]: the NTSTATUS values the C drivers use, re-exported from
 //!   wdk-sys (which already defines all of them for KMDF) with
@@ -55,6 +57,7 @@ pub mod init;
 pub mod ntstatus;
 pub mod pipeline;
 pub mod request;
+pub mod requests;
 pub mod sync;
 pub mod time;
 

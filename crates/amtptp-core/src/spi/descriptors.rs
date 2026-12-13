@@ -5,9 +5,7 @@ use crate::hid::common::DEVICE_VID;
 use crate::hid::descriptor::{
     Axes, REPORT_DESCRIPTOR_SPI_LEN, TlcUsage, declares_report_lengths, report_descriptor_spi,
 };
-use crate::hid::hidport::{
-    HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_SPI, HID_DEVICE_ATTRIBUTES_LEN, HidDeviceAttributes,
-};
+use crate::hid::hidport::{HID_DESCRIPTOR_LEN, HID_DESCRIPTOR_SPI, HidDeviceAttributes};
 use crate::hid::input::SPI_PTP_REPORT_LEN;
 
 use crate::hid::status::{NtStatus, STATUS_NOT_FOUND};
@@ -168,14 +166,11 @@ pub fn report_descriptor_for(config: &DeviceConfig) -> Result<&'static [u8], NtS
     }
 }
 
-/// Information for a successful `IOCTL_HID_GET_DEVICE_ATTRIBUTES`: `sizeof(HID_DEVICE_ATTRIBUTES)` = 32.
-pub const DEVICE_ATTRIBUTES_INFORMATION: usize = HID_DEVICE_ATTRIBUTES_LEN;
-
 /// `AmtPtpGetDeviceAttribs` (Hid.c:306-362): `VendorID` = 0x8910 (the deliberate fake `DEVICE_VID`),
 /// `ProductID` = `HidProductID`, `VersionNumber` = `HidVersionNumber`.
 ///
-/// The glue gets the buffer with `WdfRequestRetrieveOutputBuffer(Request, 32, ...)` (failure: complete
-/// with that status), writes it with [`HidDeviceAttributes::write_to`] (including zeroed reserved fields) and sets Information to [`DEVICE_ATTRIBUTES_INFORMATION`].
+/// [`crate::io::requests::get_device_attributes`] writes them, reserved fields zeroed, with
+/// `Information` 32.
 /// Any PID is reported, even one outside the table.
 #[must_use]
 pub const fn device_attributes(config: &DeviceConfig) -> HidDeviceAttributes {

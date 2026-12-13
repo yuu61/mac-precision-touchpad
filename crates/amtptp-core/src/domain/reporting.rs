@@ -130,6 +130,39 @@ impl ReportingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hid::feature::{SetFeaturePacket, decode_set_feature_packet};
+    use crate::hid::status::{
+        NtStatus, STATUS_INVALID_BUFFER_SIZE, STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
+        STATUS_SUCCESS,
+    };
+
+    /// A `SET_FEATURE` as the drivers apply it: the packet decoded, then the change applied.
+    fn set(
+        s: &ReportingState,
+        report_id: u8,
+        report_buffer_len: u32,
+        report: Option<&[u8]>,
+    ) -> NtStatus {
+        let report = report.map(|bytes| {
+            let mut prefix = [0; 2];
+            for (dst, src) in prefix.iter_mut().zip(bytes) {
+                *dst = *src;
+            }
+            prefix
+        });
+        let packet = SetFeaturePacket {
+            report_id,
+            report_buffer_len,
+            report,
+        };
+        match decode_set_feature_packet(&packet) {
+            Ok(change) => {
+                s.apply(change);
+                STATUS_SUCCESS
+            }
+            Err(status) => status,
+        }
+    }
 
     const SURFACE_ONLY: Reporting = Reporting {
         surface: true,
@@ -167,5 +200,54 @@ mod tests {
         state.reset();
         assert!(state.input_on());
         assert_eq!(state.effective(), Reporting::POWER_ON);
+    }
+
+    #[test]
+    fn null_report_buffer_paths() {
+        // P2: C would dereference NULL here.
+        let s = ReportingState::new();
+        assert_eq!(set(&s, 4, 2, None), STATUS_INVALID_DEVICE_REQUEST);
+        assert_eq!(set(&s, 6, 2, None), STATUS_INVALID_DEVICE_REQUEST);
+        assert_eq!(set(&s, 9, 2, None), STATUS_NOT_SUPPORTED);
+        // Nothing inside reportBufferLen is read.
+        assert_eq!(set(&s, 6, 1, None), STATUS_SUCCESS);
+        assert_eq!(s.switches(), Reporting::POWER_ON);
+        assert_eq!(set(&s, 4, 0, None), STATUS_INVALID_BUFFER_SIZE);
+        assert!(s.input_on());
+    }
+
+    #[test]
+    fn selective_reporting_reads_byte_one() {
+        let s = ReportingState::new();
+        for byte in 0..4_u8 {
+            assert_eq!(set(&s, 6, 2, Some(&[6, byte])), STATUS_SUCCESS);
+            assert_eq!(
+                s.switches(),
+                Reporting {
+                    surface: byte & 1 != 0,
+                    button: byte & 2 != 0,
+                }
+            );
+        }
+        // A byte the glue did not copy reads as 0.
+        assert_eq!(set(&s, 6, 2, Some(&[6])), STATUS_SUCCESS);
+        assert_eq!(s.switches(), Reporting::OFF);
+        s.reset();
+        assert_eq!(s.switches(), Reporting::POWER_ON);
+    }
+
+    #[test]
+    fn short_mode_report_fails_and_mode_gates_reporting() {
+        let s = ReportingState::new();
+        assert_eq!(s.effective(), Reporting::POWER_ON);
+        // reportBufferLen 1: byte 1 is past the report. The request fails and changes nothing.
+        assert_eq!(set(&s, 4, 1, Some(&[4, 3])), STATUS_INVALID_BUFFER_SIZE);
+        assert!(s.input_on());
+        assert_eq!(set(&s, 4, 2, Some(&[4, 0])), STATUS_SUCCESS);
+        assert!(!s.input_on());
+        assert_eq!(s.effective(), Reporting::OFF);
+        assert_eq!(set(&s, 4, 2, Some(&[4, 3])), STATUS_SUCCESS);
+        assert!(s.input_on());
+        assert_eq!(s.effective(), Reporting::POWER_ON);
     }
 }

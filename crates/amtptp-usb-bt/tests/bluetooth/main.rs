@@ -9,4 +9,5 @@ mod ioctl;
 mod lifecycle;
 mod model;
 mod power;
+mod string;
 mod wire;

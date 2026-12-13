@@ -2,11 +2,12 @@
 //! IOCTL code on a started Bluetooth device.
 //!
 //! `IOCTL_HID_GET_STRING` changed with the data source: C forwarded it to the PDO (through the detour),
-//! the port answers it from the strings it read from the vendor collection (`copy_string`).
+//! the port answers it from the strings it read from the vendor collection (`string.rs`).
 
 use super::common;
 
-use super::model::{Feature, completed, device, upper};
+use super::model::framework::requests::XferPacket;
+use super::model::{completed, device, hid_strings, upper};
 use amtptp_usb_bt::bluetooth::io::dispatch_internal_ioctl;
 use amtptp_usb_bt::bluetooth::{DeviceState, REPORT_DESCRIPTOR};
 use common::*;
@@ -32,30 +33,26 @@ fn replay_ioctl_routing() {
         // The output buffer is `outlen` bytes prefilled with 0xCC.
         let req = upper(&mut m, outlen, 0xCC);
         let feature = match code {
-            IOCTL_HID_GET_FEATURE => Some(Feature {
-                rid: 0x07,
-                buf: vec![0; 3],
-                rblen: 3,
-            }),
-            IOCTL_HID_SET_FEATURE => Some(Feature {
-                rid: 0x04,
-                buf: vec![0x04, 0x03],
-                rblen: 2,
-            }),
+            IOCTL_HID_GET_FEATURE => Some(XferPacket::new(0x07, 3, vec![0; 3])),
+            IOCTL_HID_SET_FEATURE => Some(XferPacket::new(0x04, 2, vec![0x04, 0x03])),
             _ => None,
         };
         if let Some(feature) = feature {
-            m.ext.features.insert(req, feature);
+            m.fw.packets.insert(req, feature);
         }
         if code == IOCTL_HID_GET_STRING {
             // The source's product string, "Magic Trackpad" and its NUL in UTF-16: 30 bytes.
-            m.ext.string = Some(Ok(30));
+            m.ext.strings = Some(hid_strings("Maker", "Magic Trackpad", "SERIAL"));
+            m.ext.string_request = 0x0409_000F;
             dispatch_internal_ioctl(&mut m, &state, req, outlen, inlen, code);
             assert_eq!(r.get("disp"), "forwarded", "{}", r.case());
             assert_eq!(
                 m.fw.calls,
                 [
-                    "CopyString(u1)",
+                    "WdfRequestGetParameters(u1)",
+                    "WdfSpinLockAcquire(strings)",
+                    "WdfSpinLockRelease(strings)",
+                    "WdfRequestRetrieveOutputBuffer(u1,min=30)=00000000",
                     "WdfRequestSetInformation(u1,30)",
                     "WdfRequestComplete(u1,00000000,info=30)",
                 ],
@@ -80,6 +77,9 @@ fn replay_ioctl_routing() {
             assert_eq!(st(s), r.get("status"), "{}", r.case());
             let want_info = if code == IOCTL_HID_GET_REPORT_DESCRIPTOR && s == 0 {
                 REPORT_DESCRIPTOR.len() as i128
+            } else if code == IOCTL_HID_GET_FEATURE && s == 0 {
+                // HF-B21: the 3 bytes of report 0x07 (C left Information untouched).
+                3
             } else {
                 r.num("info")
             };
@@ -95,12 +95,21 @@ fn replay_ioctl_routing() {
         if r.opt("ev").is_some() {
             let want_ev: Vec<String> = events(r)
                 .into_iter()
-                .map(|ev| {
+                .flat_map(|ev| {
                     if code == IOCTL_HID_GET_REPORT_DESCRIPTOR {
-                        ev.replace("len=493", "len=511")
-                            .replace("info=493", "info=511")
+                        vec![
+                            ev.replace("len=493", "len=511")
+                                .replace("info=493", "info=511"),
+                        ]
+                    } else if code == IOCTL_HID_GET_FEATURE
+                        && ev == "WdfRequestComplete(req=upper1,status=0x00000000,info=23130)"
+                    {
+                        vec![
+                            "WdfRequestSetInformation(req=upper1,info=3)".to_owned(),
+                            ev.replace("info=23130", "info=3"),
+                        ]
                     } else {
-                        ev
+                        vec![ev]
                     }
                 })
                 .collect();
