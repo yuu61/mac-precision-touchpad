@@ -144,6 +144,15 @@ cargo xtask help
   and packages that the changed files reach. Every job runs on a push to main, on a manual run,
   and when xtask, the toolchain or the global configuration changes.
 
+  [`codeql.yml`](../../.github/workflows/codeql.yml) runs CodeQL code scanning with the
+  `security-and-quality` suite on the workflows and the Rust code: on pull requests and pushes
+  to main that change them, weekly, and on a manual run. Default setup offers only the default
+  and `security-extended` suites, so this is an advanced setup. The Rust job installs the x64
+  WDK, as the `drivers` job does, so that the build scripts that the extractor runs generate the
+  wdk-sys bindings, and it points the extractor's Cargo target directory into `drivers/`, where
+  wdk-build finds the workspace's `Cargo.lock`. The alerts are on the repository's code scanning
+  page, not in `cargo xtask check`.
+
   [`.cargo/config.toml`](../../.cargo/config.toml) enables the `all`, `pedantic`, `nursery`, and
   `restriction` groups and records the reasons for individual exceptions. The Cargo manifests
   enable the `cargo` group and check dependency versions at the workspace level.
