@@ -62,6 +62,13 @@ impl InterruptChannels {
         removed
     }
 
+    /// Whether any interrupt channel is open.
+    pub fn any_open(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.load(Ordering::Acquire) != 0)
+    }
+
     /// Whether `channel` is an open interrupt channel.
     pub fn contains(&self, channel: u64) -> bool {
         channel != 0
