@@ -9,39 +9,44 @@
 //!   appended to the report descriptor. HIDCLASS then exposes it as `Col03`.
 //! - [`interrupt`]: each `0x31` report on the HID interrupt channel is padded in place to the length
 //!   declared for it, with its real length in the last byte, because HIDCLASS drops shorter reports.
+//! - [`hold`]: the mode switch `HidBth` sends before the interrupt channel is open waits for it (at
+//!   most 500 ms), because the trackpad leaves a switch sent earlier unanswered for 5 s.
 //!
 //! Every other request passes through unchanged (send-and-forget). The collection filter
 //! (`AmtPtpHidFilter`) reads `Col03` like any HID client, so no reader competes with HIDCLASS.
 //!
 //! Tracing: `TraceLogging` provider `AmtPtpBthFilterTraceProvider`
 //! (`849adcb8-3936-417a-a967-0f281ec3c07f`). Keywords: 0x1 driver/device, 0x2 SDP, 0x4 interrupt
-//! channel; per-report events are `Verbose`.
+//! channel and the mode switch's hold; per-report and per-control-transfer events are `Verbose`.
 #![no_std]
 
 extern crate wdk_panic; // #[panic_handler]: a panic is a bugcheck (0x52504E43).
 
 mod brb;
+mod hold;
 mod interrupt;
 mod sdp;
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use amtptp_usb_bt::bluetooth::bth::InterruptChannels;
 use tracelogging as tlg;
 use wdf_support::declare_context_type;
+use wdf_support::device::{TimerLevel, create_one_shot_timer};
 use wdf_support::driver::create_driver;
 use wdf_support::init::{
-    io_queue_config_init_default_queue, object_attributes_init_context_type,
+    io_queue_config_init, io_queue_config_init_default_queue, object_attributes_init_context_type,
     request_parameters_init,
 };
-use wdf_support::ntstatus::{NT_SUCCESS, STATUS_SUCCESS};
+use wdf_support::ntstatus::{NT_SUCCESS, STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
 use wdf_support::request::Request;
 use wdk_sys::{
     _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT,
     PWDF_REQUEST_COMPLETION_PARAMS, PWDFDEVICE_INIT, ULONG, WDF_NO_OBJECT_ATTRIBUTES, WDFCONTEXT,
-    WDFDEVICE, WDFDRIVER, WDFIOTARGET, WDFOBJECT, WDFQUEUE, WDFREQUEST,
-    call_unsafe_wdf_function_binding,
+    WDFDEVICE, WDFDRIVER, WDFIOTARGET, WDFOBJECT, WDFQUEUE, WDFQUEUE__, WDFREQUEST, WDFTIMER,
+    WDFTIMER__, call_unsafe_wdf_function_binding,
 };
 
 use crate::brb::{Brb, IOCTL_SUBMIT_BRB};
@@ -56,12 +61,28 @@ tlg::define_provider!(
 const KW_DEVICE: u64 = 0x1;
 /// Keyword of SDP events.
 const KW_SDP: u64 = 0x2;
-/// Keyword of interrupt-channel events.
+/// Keyword of interrupt-channel events, and of the mode switch's hold.
 const KW_INTERRUPT: u64 = 0x4;
 
-/// Device context: the open HID interrupt channels.
+/// Device context: the open HID interrupt channels, and where a mode switch waits for one.
 pub(crate) struct DeviceContext {
     pub(crate) interrupt_channels: InterruptChannels,
+    /// The manual queue that parks a mode switch ([`hold`]); set once in `AddDevice`.
+    held: AtomicPtr<WDFQUEUE__>,
+    /// The one-shot timer that ends a hold ([`hold::evt_hold_cap`]); set once in `AddDevice`.
+    hold_cap: AtomicPtr<WDFTIMER__>,
+}
+
+impl DeviceContext {
+    /// The manual queue that parks a mode switch.
+    pub(crate) fn held(&self) -> WDFQUEUE {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// The timer that ends a hold.
+    pub(crate) fn hold_cap(&self) -> WDFTIMER {
+        self.hold_cap.load(Ordering::Acquire)
+    }
 }
 
 declare_context_type!(pub(crate) DeviceContext, DEVICE_CONTEXT_TYPE_INFO, device_get_context, name = "AMTPTP_BTH_DEVICE_CONTEXT");
@@ -138,16 +159,23 @@ unsafe extern "C" fn evt_device_add(
         trace_failure("WdfDeviceCreate", status);
         return status;
     }
+    // SAFETY: the live device, at PASSIVE_LEVEL.
+    let Some((held, hold_cap)) = (unsafe { create_hold(device) }) else {
+        return STATUS_UNSUCCESSFUL;
+    };
     // SAFETY: the device was just created with this context type; no callback runs before the
-    // queue below exists.
+    // queue below exists, and the hold's timer is started only from it.
     unsafe {
         device_get_context(device).write(DeviceContext {
             interrupt_channels: InterruptChannels::new(),
+            held: AtomicPtr::new(held),
+            hold_cap: AtomicPtr::new(hold_cap),
         });
     }
     let mut config =
         io_queue_config_init_default_queue(_WDF_IO_QUEUE_DISPATCH_TYPE::WdfIoQueueDispatchParallel);
-    // HidBth sends BRBs during power transitions too: never hold a request.
+    // HidBth sends BRBs during power transitions too: the framework holds none (only [`hold`]
+    // parks one, the mode switch).
     config.PowerManaged = _WDF_TRI_STATE::WdfFalse;
     config.EvtIoDeviceControl = Some(evt_io_device_control);
     config.EvtIoInternalDeviceControl = Some(evt_io_internal_device_control);
@@ -174,7 +202,42 @@ unsafe extern "C" fn evt_device_add(
     STATUS_SUCCESS
 }
 
-fn trace_failure(call: &str, status: NTSTATUS) {
+/// The manual queue and the timer of [`hold`]: a queue that is not power-managed, like the default
+/// queue, and a one-shot timer at the device's level.
+///
+/// # Safety
+/// `device` is the live device, and the caller runs at `PASSIVE_LEVEL`.
+#[unsafe(link_section = "PAGE")]
+unsafe fn create_hold(device: WDFDEVICE) -> Option<(WDFQUEUE, WDFTIMER)> {
+    wdk::paged_code!();
+    let mut config = io_queue_config_init(_WDF_IO_QUEUE_DISPATCH_TYPE::WdfIoQueueDispatchManual);
+    config.PowerManaged = _WDF_TRI_STATE::WdfFalse;
+    let mut held: WDFQUEUE = null_mut();
+    // SAFETY: the live device; an initialized manual-queue configuration and a valid out pointer.
+    let status = unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfIoQueueCreate,
+            device,
+            &raw mut config,
+            WDF_NO_OBJECT_ATTRIBUTES,
+            &raw mut held
+        )
+    };
+    if !NT_SUCCESS(status) {
+        trace_failure("WdfIoQueueCreate(held)", status);
+        return None;
+    }
+    // SAFETY: the live device, at PASSIVE_LEVEL (caller's contract).
+    match unsafe { create_one_shot_timer(device, Some(hold::evt_hold_cap), TimerLevel::Device) } {
+        Ok(timer) => Some((held, timer)),
+        Err(status) => {
+            trace_failure("WdfTimerCreate(hold)", status);
+            None
+        }
+    }
+}
+
+pub(crate) fn trace_failure(call: &str, status: NTSTATUS) {
     tlg::write_event!(
         PROVIDER,
         "CallFailed",
@@ -234,6 +297,10 @@ unsafe extern "C" fn evt_io_internal_device_control(
         let brb = unsafe { Brb::classify(request_brb(request)) };
         // SAFETY: the device's context, written in AddDevice.
         let ctx = unsafe { &*device_get_context(device) };
+        // SAFETY: the request's live device; the request is ours and `brb` is its BRB.
+        if unsafe { hold::try_hold(device, ctx, brb, request) } {
+            return;
+        }
         // SAFETY: the BRB's request is still owned.
         if let Some(tag) = unsafe { interrupt::on_submit(ctx, brb) } {
             // SAFETY: a request presented to this driver, not completed.
@@ -261,12 +328,12 @@ pub(crate) unsafe fn request_brb(request: WDFREQUEST) -> *mut u8 {
 ///
 /// # Safety
 /// `request` was presented to this driver and is not completed; `device` is its device.
-unsafe fn send_and_forget(device: WDFDEVICE, request: WDFREQUEST) {
+pub(crate) unsafe fn send_and_forget(device: WDFDEVICE, request: WDFREQUEST) {
     // SAFETY: our device's default local target.
     let target = unsafe { call_unsafe_wdf_function_binding!(WdfDeviceGetIoTarget, device) };
     // SAFETY: the request is owned (caller's contract); the fallback status is only used if the
     // guard were dropped without a terminal operation, which does not happen here.
-    let request = unsafe { Request::from_raw(request, wdf_support::ntstatus::STATUS_UNSUCCESSFUL) };
+    let request = unsafe { Request::from_raw(request, STATUS_UNSUCCESSFUL) };
     // SAFETY: `target` is live (the device's own target).
     if let Err(rejected) = unsafe { request.send_and_forget(target) } {
         trace_failure("WdfRequestSend", rejected.status);
@@ -284,7 +351,7 @@ unsafe fn forward_with_completion(device: WDFDEVICE, request: WDFREQUEST, tag: u
     let target = unsafe { call_unsafe_wdf_function_binding!(WdfDeviceGetIoTarget, device) };
     // SAFETY: the request is owned (caller's contract); the fallback status is only used if the
     // guard were dropped without a terminal operation, which does not happen here.
-    let request = unsafe { Request::from_raw(request, wdf_support::ntstatus::STATUS_UNSUCCESSFUL) };
+    let request = unsafe { Request::from_raw(request, STATUS_UNSUCCESSFUL) };
     // SAFETY: `target` is live (the device's own target); `evt_completion` completes the request;
     // `tag` is a plain integer that the completion routine never dereferences.
     let sent = unsafe {
@@ -317,13 +384,13 @@ unsafe extern "C" fn evt_completion(
         )
     };
     // SAFETY: the target is our device's local target; its device carries our context.
-    let ctx = unsafe {
-        let device = call_unsafe_wdf_function_binding!(WdfIoTargetGetDevice, target);
-        &*device_get_context(device)
-    };
+    let device = unsafe { call_unsafe_wdf_function_binding!(WdfIoTargetGetDevice, target) };
+    // SAFETY: as above.
+    let ctx = unsafe { &*device_get_context(device) };
     // SAFETY: the request is ours until completed below; its BRB stays valid until then.
     unsafe {
         interrupt::on_complete(
+            device,
             ctx,
             Brb::classify(request_brb(request)),
             context as usize,

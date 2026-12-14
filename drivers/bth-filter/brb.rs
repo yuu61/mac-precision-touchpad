@@ -304,6 +304,19 @@ impl Acl {
         Some(unsafe { core::slice::from_raw_parts_mut(data, len) })
     }
 
+    /// The first `len` bytes of the transfer's buffer, if it holds that many (`BufferSize`) and is
+    /// reachable without creating a mapping.
+    ///
+    /// # Safety
+    /// The BRB's request is still owned. The slice must not outlive the request.
+    pub(crate) unsafe fn head<'a>(&self, len: usize) -> Option<&'a [u8]> {
+        if (self.buffer_size as usize) < len {
+            return None;
+        }
+        // SAFETY: owned request; the buffer holds `BufferSize` >= `len` bytes.
+        unsafe { self.buffer_mut(len) }.map(|bytes| &*bytes)
+    }
+
     /// Sets `BufferSize` (the bytes the upper driver will see).
     ///
     /// # Safety

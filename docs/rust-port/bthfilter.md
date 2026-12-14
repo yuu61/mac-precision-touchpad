@@ -6,7 +6,7 @@ C counterpart: it replaces the HIDCLASS detour of `AmtPtpHidFilter` (see [hidfil
 "The data source").
 
 * `crates/amtptp-usb-bt/src/bluetooth/bth.rs`: the pure part, shared with `AmtPtpHidFilter` (host-tested).
-* `drivers/bth-filter`: the KMDF glue (`lib.rs`, `brb.rs`, `sdp.rs`, `interrupt.rs`).
+* `drivers/bth-filter`: the KMDF glue (`lib.rs`, `brb.rs`, `sdp.rs`, `interrupt.rs`, `hold.rs`).
 
 ## Why
 
@@ -87,7 +87,38 @@ A transfer is padded only when all of these hold:
   the upper read plus one byte, and HIDCLASS reads the declared report length (140);
 * it succeeded, and nothing of the L2CAP packet was left over (`RemainingBufferSize` 0).
 
-### 3. Everything else
+### 3. The mode switch waits for the interrupt channel
+
+After a reconnect `HidBth` sends the mode switch that `AmtPtpHidFilter` queued (`SET_REPORT` of
+feature `0xF1`, `53 F1 02 01` on the control channel) as soon as the control channel is configured,
+before the trackpad has opened the interrupt channel. The trackpad leaves such a switch unanswered:
+`HidBth` fails it after 5 s, and the switches sent right after that are refused (see the
+[HidFilter record](hidfilter.md#sleep-and-resume-on-hardware)). A switch sent once the interrupt
+channel is open was answered within 0.5 s each time.
+
+So the filter (`hold.rs`, [`hold_transfer`]) parks an outgoing ACL transfer in a manual queue when
+all of these hold:
+
+* it is not on an interrupt channel;
+* its first two bytes can be read without a mapping (`Buffer`, or an MDL with a system address) and
+  are `53 F1`;
+* no interrupt channel is open.
+
+It sends the transfer down unchanged when an interrupt channel opens (after the channel is
+recorded), when a channel open fails, or 500 ms after it was parked ([`MODE_SWITCH_HOLD_CAP_MS`], a
+one-shot timer), whichever comes first. `HidBth` times the request from when it sent it, so the hold
+uses part of its 5 s. A parked request that `HidBth` cancels, or that is still parked when the
+device goes away, is completed by the framework. The queue is not power-managed, like the default
+queue.
+
+The decision, the park and the release share no lock. A channel can open, and its release find
+nothing parked, between the decision and the park, so the filter checks again once the request is
+parked and then releases it itself (`Recheck`). That needs the completion of the open to record the
+channel before it releases (`interrupt.rs`). The crate's tests run both interleavings against a model
+of the queue; the order in `interrupt.rs` has no test, and if it were reversed the cap would still
+send the switch, 500 ms late.
+
+### 4. Everything else
 
 Every other request, BRBs included (also the undocumented types `0xC101`/`0xC102` that `HidBth`
 sends), goes down unchanged with send-and-forget. Only channel opens and the qualifying interrupt
@@ -147,6 +178,36 @@ null device. On Windows 11 the separate `Col01` installation gets its function d
 Sleep and resume ran in later sessions (PR #17, #27 and #28; see the
 [HidFilter record](hidfilter.md#sleep-and-resume-on-hardware)). Not verified: ARM64 on hardware.
 
+### The mode switch's hold
+
+Same trackpad and Windows build, with BTHPORT traced, on three builds: the hold before its logic
+moved into the crate (A), a probe without the release on open, to run the cap (B), and the code as
+committed (C). For B and C, `VerifierOn` was set for `AmtPtpBthFilter` before the driver loaded (the
+KMDF verifier's state was not confirmed with a dump).
+
+* `ControlTransferOut` showed every switch as 4 readable bytes starting `53 F1`; `SET_IDLE`
+  (`90 00`) and every switch sent with the interrupt channel open passed (A, C).
+* Two resumes in which the host's page of the trackpad succeeded, one each on A and C: the switch
+  was held 13 and 16 ms, went out when the interrupt channel opened and was answered 32 and 31 ms
+  later. The device was configured 1.23 s (A) and 0.76 s (C) after `D0Entry`, against 6.7 to 7.0 s
+  in three resumes with the 300 ms retry and no hold.
+* Three reconnects after the USB cable was unplugged: held 14 ms (A), 9 and 15 ms (C); the switch
+  took 43, 39 and 37 ms.
+* The cap (B): a switch parked 10 ms before the interrupt channel opened was sent 507 ms after it
+  was parked and succeeded.
+* When the page fails, the switch reaches this filter only once the link is up, so the hold does not
+  shorten the wait. Twice on A the host's page timed out after 5.1 s (`ConnComplete` status 0x04),
+  the switch timed out after 5.0 s, the trackpad connected on its own, and the next switch, held
+  10 ms, configured the device 6.6 and 6.0 s after `D0Entry`. Once on C the page failed at once (the
+  trackpad was connecting on its own); the switch was cancelled after 0.5 s, and
+  `AmtPtpHidFilter`'s timer sent the next one 2 s later, on the open channel (configured 2.55 s after
+  `D0Entry`). No resume ran on a build without the hold in the same session.
+* Power switch (A, C) and `Col01` disable/enable (A): the switch went out with the interrupt channel
+  open and was not held. Each switch after a hold succeeded, input came back on Bluetooth and on
+  USB (C also slept and resumed once on USB), and no WDF call failed.
+* Not run on hardware: the `OpenFailed` and `Recheck` releases, and a parked request that `HidBth`
+  cancels.
+
 ## Tracing
 
 Provider `AmtPtpBthFilterTraceProvider`, id `849adcb8-3936-417a-a967-0f281ec3c07f`. Keywords: 0x1
@@ -154,12 +215,18 @@ driver and device, 0x2 SDP, 0x4 interrupt channel.
 
 * Informational: `DriverInitialized`, `DriverContextCleanup`, `DeviceAdd`, `SdpAugmented` (original
   and augmented size, the output buffer length and `Information`), `InterruptChannelOpened` and
-  `InterruptChannelClosed` (channel handle).
+  `InterruptChannelClosed` (channel handle), `ModeSwitchHeld` (channel handle) and
+  `ModeSwitchReleased` (reason: `InterruptChannelOpened`, `OpenFailed`, `Cap` or `Recheck`).
 * Warning: `SdpPassThrough` (reason and status), `PadBufferUnavailable`.
 * Error: `CallFailed` (WDF call and status).
 * Verbose, one per report: `ReportPadded` (bytes received), `PadSkipped` (bytes received and left over).
+* Verbose, one per outgoing transfer that is not on an interrupt channel: `ControlTransferOut`
+  (channel handle, buffer size, whether the first two bytes were readable, those bytes, and whether
+  an interrupt channel was open).
 
 [`VENDOR_TLC`]: ../../crates/amtptp-usb-bt/src/bluetooth/bth/sdp.rs
 [`augment_sdp_attribute_list`]: ../../crates/amtptp-usb-bt/src/bluetooth/bth/sdp.rs
 [`pad_interrupt_payload`]: ../../crates/amtptp-usb-bt/src/bluetooth/bth/report.rs
 [`unpad_report`]: ../../crates/amtptp-usb-bt/src/bluetooth/bth/report.rs
+[`hold_transfer`]: ../../crates/amtptp-usb-bt/src/bluetooth/bth/hold.rs
+[`MODE_SWITCH_HOLD_CAP_MS`]: ../../crates/amtptp-usb-bt/src/bluetooth/bth/hold.rs

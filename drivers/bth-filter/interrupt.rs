@@ -10,13 +10,13 @@
 //! payload is a `0x31` report no longer than the declared length ([`pad_interrupt_payload`]).
 //! Other reports (`0x90`, `0x02`, ...) and other readers' transfers are left as they are.
 
-use amtptp_usb_bt::bluetooth::bth::{PADDED_PAYLOAD_LEN, pad_interrupt_payload};
+use amtptp_usb_bt::bluetooth::bth::{PADDED_PAYLOAD_LEN, Release, pad_interrupt_payload};
 use tracelogging as tlg;
 use wdf_support::ntstatus::NT_SUCCESS;
-use wdk_sys::NTSTATUS;
+use wdk_sys::{NTSTATUS, WDFDEVICE};
 
 use crate::brb::{Brb, PSM_HID_INTERRUPT, Raw};
-use crate::{DeviceContext, KW_INTERRUPT, PROVIDER};
+use crate::{DeviceContext, KW_INTERRUPT, PROVIDER, hold};
 
 /// Completion tag of a channel open.
 const TAG_OPEN: usize = 1 << 56;
@@ -59,12 +59,24 @@ pub(crate) unsafe fn on_submit(ctx: &DeviceContext, brb: Brb) -> Option<usize> {
     }
 }
 
-/// Looks at a tagged BRB on completion, before the upper driver sees it.
+/// Looks at a tagged BRB on completion, before the upper driver sees it. An interrupt channel that
+/// opens, or an open that fails, sends a held mode switch down ([`hold`]).
 ///
 /// # Safety
-/// `brb` belongs to a request this driver owns and has not completed yet.
-pub(crate) unsafe fn on_complete(ctx: &DeviceContext, brb: Brb, tag: usize, status: NTSTATUS) {
+/// `brb` belongs to a request this driver owns and has not completed yet; `device` is its live
+/// device and `ctx` that device's context.
+pub(crate) unsafe fn on_complete(
+    device: WDFDEVICE,
+    ctx: &DeviceContext,
+    brb: Brb,
+    tag: usize,
+    status: NTSTATUS,
+) {
     if !NT_SUCCESS(status) {
+        if tag & TAG_KIND == TAG_OPEN {
+            // SAFETY: the live device and its context (caller's contract).
+            unsafe { hold::release(device, ctx, Release::OpenFailed) };
+        }
         return;
     }
     match (tag & TAG_KIND, brb) {
@@ -81,6 +93,8 @@ pub(crate) unsafe fn on_complete(ctx: &DeviceContext, brb: Brb, tag: usize, stat
                     u64_hex("Channel", &open.channel),
                     bool8("FreeSlot", &free_slot)
                 );
+                // SAFETY: the live device and its context (caller's contract).
+                unsafe { hold::release(device, ctx, Release::InterruptChannelOpened) };
             }
         }
         // SAFETY: an ACL-transfer BRB of an owned request, tagged at submission.
